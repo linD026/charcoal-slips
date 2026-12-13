@@ -772,8 +772,10 @@ impl PdfViewerState {
                     && let Some(meta) = self.metadata_cache.page_metadata.get(&page_index)
                 {
                     let mut words = synctex::word_context_at(&meta.chars, char_idx, 4);
-                    if words.section_hint.is_none() && page_index > 0
-                        && let Some(prev_meta) = self.metadata_cache.page_metadata.get(&(page_index - 1))
+                    if words.section_hint.is_none()
+                        && page_index > 0
+                        && let Some(prev_meta) =
+                            self.metadata_cache.page_metadata.get(&(page_index - 1))
                         && !prev_meta.chars.is_empty()
                     {
                         words.section_hint = synctex::extract_section_hint(

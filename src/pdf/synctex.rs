@@ -159,8 +159,7 @@ pub fn extract_section_hint(chars: &[PdfCharInfo], char_idx: usize) -> Option<St
 
     for c in &chars[..end] {
         let y_mid = 0.5 * (c.rect.bottom + c.rect.top);
-        let line_break = c.ch == '\n'
-            || prev_y.is_some_and(|py| (y_mid - py).abs() > 4.0);
+        let line_break = c.ch == '\n' || prev_y.is_some_and(|py| (y_mid - py).abs() > 4.0);
         if line_break {
             let trimmed = cur.trim();
             if !trimmed.is_empty() {
@@ -199,10 +198,14 @@ fn parse_numbered_heading_title(line: &str) -> Option<String> {
     }
 
     let is_arabic = !prefix.is_empty()
-        && prefix.split('.').all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()));
+        && prefix
+            .split('.')
+            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()));
     let is_roman = !prefix.is_empty()
         && prefix.len() <= 5
-        && prefix.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C'));
+        && prefix
+            .chars()
+            .all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C'));
     let is_alpha = prefix.len() == 1 && prefix.chars().all(|c| c.is_ascii_uppercase());
 
     if is_arabic || is_roman || is_alpha {

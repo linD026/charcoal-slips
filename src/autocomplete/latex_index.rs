@@ -422,7 +422,9 @@ impl LatexWorkspaceIndex {
         }
 
         // 2. Check if `byte_pos` is on a `\cmd` prefix itself (e.g. `\cite`, `\cite[p. 1]{`, `\sys`).
-        if let Some((cmd_start, cmd_end, cmd_name)) = find_cmd_at_pos(code_line, byte_pos, inclusive_end) {
+        if let Some((cmd_start, cmd_end, cmd_name)) =
+            find_cmd_at_pos(code_line, byte_pos, inclusive_end)
+        {
             if let Some((open_brace, close_brace)) = find_braced_arg_after(bytes, cmd_end) {
                 if let Some(hit) = resolve_braced_cmd(
                     cmd_name,
@@ -453,7 +455,9 @@ impl LatexWorkspaceIndex {
         }
 
         // 3. Check if `byte_pos` is inside `[...]{...}` or on `{` of `\cite[...]{...}`.
-        if let Some((cmd_end, cmd_name)) = find_cmd_before_bracket_or_open_brace(code_line, byte_pos) {
+        if let Some((cmd_end, cmd_name)) =
+            find_cmd_before_bracket_or_open_brace(code_line, byte_pos)
+        {
             if let Some((open_brace, close_brace)) = find_braced_arg_after(bytes, cmd_end) {
                 if byte_pos >= cmd_end && byte_pos <= open_brace {
                     return resolve_braced_cmd(
@@ -543,7 +547,11 @@ fn find_cmd_before_brace(line: &str, open_brace: usize) -> Option<(usize, &str)>
     }
 }
 
-fn find_cmd_at_pos(line: &str, byte_pos: usize, inclusive_end: bool) -> Option<(usize, usize, &str)> {
+fn find_cmd_at_pos(
+    line: &str,
+    byte_pos: usize,
+    inclusive_end: bool,
+) -> Option<(usize, usize, &str)> {
     let bytes = line.as_bytes();
     if bytes.is_empty() {
         return None;
@@ -1199,8 +1207,7 @@ As shown in \ref{fig:overview}, latency improves.
         );
 
         // Regression: real multi-label keys with `:` and `-`, single-line and CRLF-flattened.
-        let multi_line =
-            r"\cite{jimenez24:swe-bench, merrill26:terminal-bench, zhou24:web-arena}";
+        let multi_line = r"\cite{jimenez24:swe-bench, merrill26:terminal-bench, zhou24:web-arena}";
         for key in [
             "jimenez24:swe-bench",
             "merrill26:terminal-bench",
@@ -1225,8 +1232,9 @@ As shown in \ref{fig:overview}, latency improves.
             );
         }
 
-        let crlf_flat = "\\cite{jimenez24:swe-bench,\r\n merrill26:terminal-bench,\r\n zhou24:web-arena}"
-            .replace(['\r', '\n'], " ");
+        let crlf_flat =
+            "\\cite{jimenez24:swe-bench,\r\n merrill26:terminal-bench,\r\n zhou24:web-arena}"
+                .replace(['\r', '\n'], " ");
         let m_pos = crlf_flat.find("merrill26:terminal-bench").unwrap() + 4;
         assert_eq!(
             idx.hover_target_at_line_col(&crlf_flat, m_pos),

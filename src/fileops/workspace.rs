@@ -66,7 +66,10 @@ pub fn sort_paths_by_workspace_priority(working_dir: &Path, paths: &mut [PathBuf
     paths.sort_by(|a, b| {
         workspace_tier(working_dir, a)
             .cmp(&workspace_tier(working_dir, b))
-            .then_with(|| relative_workspace_path(working_dir, a).cmp(&relative_workspace_path(working_dir, b)))
+            .then_with(|| {
+                relative_workspace_path(working_dir, a)
+                    .cmp(&relative_workspace_path(working_dir, b))
+            })
             .then_with(|| a.cmp(b))
     });
 }
@@ -185,12 +188,27 @@ mod tests {
         let abs_src = tmp.path().join("src/intro.tex");
         fs::write(&abs_src, "").unwrap();
 
-        assert_eq!(workspace_tier(Path::new("."), Path::new("./src/intro.tex")), 0);
+        assert_eq!(
+            workspace_tier(Path::new("."), Path::new("./src/intro.tex")),
+            0
+        );
         assert_eq!(workspace_tier(tmp.path(), &abs_src), 0);
-        assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("bib/refs.bib")), 1);
-        assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("fig/arch.tex")), 2);
-        assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("tab/res.tex")), 3);
+        assert_eq!(
+            workspace_tier(tmp.path(), &tmp.path().join("bib/refs.bib")),
+            1
+        );
+        assert_eq!(
+            workspace_tier(tmp.path(), &tmp.path().join("fig/arch.tex")),
+            2
+        );
+        assert_eq!(
+            workspace_tier(tmp.path(), &tmp.path().join("tab/res.tex")),
+            3
+        );
         assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("main.tex")), 4);
-        assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("old/intro.tex")), 5);
+        assert_eq!(
+            workspace_tier(tmp.path(), &tmp.path().join("old/intro.tex")),
+            5
+        );
     }
 }

@@ -69,59 +69,59 @@ impl CCslipsApp {
             {
                 next_card = Some(prev.clone());
             } else if let Some(target) = self.resolve_editor_target_at_char(char_idx, false) {
-                    let show_card = if target.is_definition {
-                        matches!(target.kind, SymbolKind::Label | SymbolKind::Macro)
+                let show_card = if target.is_definition {
+                    matches!(target.kind, SymbolKind::Label | SymbolKind::Macro)
+                } else {
+                    true
+                };
+                if show_card {
+                    if let Some(prev) = &self.hover_card
+                        && prev.text_generation == text_gen
+                        && prev.kind == target.kind
+                        && prev.is_definition == target.is_definition
+                        && prev.keys == target.keys
+                    {
+                        let mut reused = prev.clone();
+                        reused.source_char_idx = Some(char_idx);
+                        next_card = Some(reused);
                     } else {
-                        true
-                    };
-                    if show_card {
-                        if let Some(prev) = &self.hover_card
-                            && prev.text_generation == text_gen
-                            && prev.kind == target.kind
-                            && prev.is_definition == target.is_definition
-                            && prev.keys == target.keys
-                        {
-                            let mut reused = prev.clone();
-                            reused.source_char_idx = Some(char_idx);
-                            next_card = Some(reused);
+                        let body = if target.is_definition {
+                            let key = target.keys.first().map(String::as_str).unwrap_or("");
+                            HoverCardBody::Definition {
+                                refs: self
+                                    .workspace_intel
+                                    .latex_index
+                                    .ref_locations(target.kind, key)
+                                    .to_vec(),
+                            }
                         } else {
-                            let body = if target.is_definition {
-                                let key = target.keys.first().map(String::as_str).unwrap_or("");
-                                HoverCardBody::Definition {
-                                    refs: self
-                                        .workspace_intel
-                                        .latex_index
-                                        .ref_locations(target.kind, key)
-                                        .to_vec(),
-                                }
-                            } else {
-                                let entries = target
-                                    .keys
-                                    .iter()
-                                    .map(|k| {
-                                        let loc = self.resolve_definition(
-                                            target.kind,
-                                            k,
-                                            Some(&current_file),
-                                        );
-                                        (k.clone(), loc)
-                                    })
-                                    .collect();
-                                HoverCardBody::References { entries }
-                            };
-                            changed_card = true;
-                            next_card = Some(HoverCardState {
-                                kind: target.kind,
-                                is_definition: target.is_definition,
-                                keys: target.keys,
-                                body,
-                                anchor_pos: pos + egui::vec2(0.0, 14.0),
-                                source_char_idx: Some(char_idx),
-                                text_generation: text_gen,
-                            });
-                        }
+                            let entries = target
+                                .keys
+                                .iter()
+                                .map(|k| {
+                                    let loc = self.resolve_definition(
+                                        target.kind,
+                                        k,
+                                        Some(&current_file),
+                                    );
+                                    (k.clone(), loc)
+                                })
+                                .collect();
+                            HoverCardBody::References { entries }
+                        };
+                        changed_card = true;
+                        next_card = Some(HoverCardState {
+                            kind: target.kind,
+                            is_definition: target.is_definition,
+                            keys: target.keys,
+                            body,
+                            anchor_pos: pos + egui::vec2(0.0, 14.0),
+                            source_char_idx: Some(char_idx),
+                            text_generation: text_gen,
+                        });
                     }
                 }
+            }
         }
 
         if next_card.is_none() && self.hover_card.is_some() {
@@ -309,10 +309,10 @@ impl CCslipsApp {
         let line_idx = self.editor.char_to_line(char_idx);
         let col = char_idx.saturating_sub(self.editor.line_to_char(line_idx));
         let line_text = self.editor.line_str_trimmed(line_idx);
-        if let Some(hit) = self
-            .workspace_intel
-            .latex_index
-            .target_at_line_col(&line_text, col, inclusive_end)
+        if let Some(hit) =
+            self.workspace_intel
+                .latex_index
+                .target_at_line_col(&line_text, col, inclusive_end)
         {
             return Some(hit);
         }

@@ -227,7 +227,11 @@ fn find_section_byte_span(
         .iter()
         .find(|(_, lvl, _)| lvl <= match_level)
         .map_or(source.len(), |(b, _, _)| *b);
-    let base_line = source[..*start_byte].bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+    let base_line = source[..*start_byte]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count() as u32
+        + 1;
     Some((*start_byte, end_byte, base_line))
 }
 

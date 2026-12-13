@@ -407,10 +407,11 @@ impl CCslipsApp {
     pub fn jump_to_symbol_location(&mut self, loc: &SymbolLocation, ctx: &egui::Context) {
         if let Some(cur_file) = self.current_file.clone() {
             let (_, cur_char) = self.editor.cursor_range();
-            self.tag_stack.push(crate::shortcuts::vim_tags::TagLocation {
-                file: cur_file,
-                char_idx: cur_char,
-            });
+            self.tag_stack
+                .push(crate::shortcuts::vim_tags::TagLocation {
+                    file: cur_file,
+                    char_idx: cur_char,
+                });
         }
         self.open_file(loc.file.clone(), true);
         let char_idx = if loc.char_start > 0 {
@@ -534,11 +535,8 @@ impl CCslipsApp {
                 let start_char = menu.start_char;
                 let end_char = menu.end_char;
                 self.active_menu = None;
-                local_jump_request = Some(self.apply_completion_item(
-                    &item_insert,
-                    start_char,
-                    end_char,
-                ));
+                local_jump_request =
+                    Some(self.apply_completion_item(&item_insert, start_char, end_char));
                 autocomplete_handled = true;
             } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 self.dismissed_prefix = Some(menu.prefix);
