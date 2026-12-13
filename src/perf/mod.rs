@@ -17,7 +17,7 @@ use std::time::Instant;
 
 const ROLLING_WINDOW_FRAMES: usize = 120;
 
-static ENABLED: AtomicBool = AtomicBool::new(true);
+static ENABLED: AtomicBool = AtomicBool::new(false);
 
 fn store() -> &'static Mutex<PerfRegistry> {
     static STORE: OnceLock<Mutex<PerfRegistry>> = OnceLock::new();

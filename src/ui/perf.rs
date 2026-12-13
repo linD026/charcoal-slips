@@ -82,15 +82,25 @@ impl Default for PerfPanelState {
 }
 
 impl PerfPanelState {
-    /// Renders profiler controls, summary strip, and grouped disjoint phase table (throttled at 4 Hz).
+    /// Renders minimal `⏸ Pause` control while recording, and full metrics/controls when paused.
     pub fn render(&mut self, ui: &mut egui::Ui) {
+        let enabled = is_enabled();
+        if enabled {
+            ui.horizontal(|ui| {
+                if ui.button("⏸ Pause").clicked() {
+                    set_enabled(false);
+                    self.last_refresh = None;
+                }
+                ui.weak("Recording… pause to inspect detailed metrics.");
+            });
+            return;
+        }
+
         let mut force_refresh = false;
 
         ui.horizontal_wrapped(|ui| {
-            let enabled = is_enabled();
-            let toggle_label = if enabled { "⏸ Pause" } else { "▶ Record" };
-            if ui.button(toggle_label).clicked() {
-                set_enabled(!enabled);
+            if ui.button("▶ Start").clicked() {
+                set_enabled(true);
                 force_refresh = true;
             }
             if ui
