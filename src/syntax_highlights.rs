@@ -1,362 +1,567 @@
 use crate::config::{SyntaxTheme, TerminalTheme, parse_hex};
 use eframe::egui;
+use std::collections::HashSet;
 
 // ==========================================
 // SYNTAX HIGHLIGHTERS
 // ==========================================
 
-#[derive(Clone, Copy, PartialEq)]
-enum LexerState {
+/// Persistent multi-line lexer state carried across line boundaries in `VirtualCodeEditor`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LexerState {
+    #[default]
     Normal,
-    Backslash,         // Just saw '\', waiting to decide what's next
-    Command,           // Reading alphabetic characters or '@'
-    Comment,           // Locked until '\n'
     InlineMath,        // Locked until unescaped '$'
     DisplayMath,       // Locked until '$$' or '\]'
-    VerbatimCmdWait,   // Saw \verb, waiting for the delimiter (e.g., '|')
-    VerbatimCmd(char), // Locked until the saved delimiter is seen again
-    VerbatimBlock,     // Locked until exactly \end{verbatim}, lstlisting, or minted
-    EnvNameWait(bool), // Saw \begin or \end, waiting for '{'. bool = is_begin
-    EnvName(bool),     // Inside \begin{...}. bool = is_begin
+    VerbatimBlock,     // Locked until \end{verbatim}, \end{lstlisting}, or \end{minted}
     LabelWait,         // Waiting for '{' after a citation/label command
     LabelOptArg,       // Inside an optional argument [...]
     LabelBody,         // Inside {...} processing the actual labels
+    EnvNameWait(bool), // Saw \begin or \end, waiting for '{'. bool = is_begin
+    EnvName(bool),     // Inside \begin{...}. bool = is_begin
+    VerbatimCmdWait,   // Saw \verb, waiting for delimiter
+    VerbatimCmd(char), // Locked until saved delimiter
 }
 
-//pub fn highlight_latex(text: &str, font_size: f32, theme: &SyntaxTheme) -> egui::text::LayoutJob {
-pub fn highlight_latex(
-    text: &str,
+/// Pre-parsed [`egui::Color32`] palette for fast per-line highlighting without repeated hex parsing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyntaxColors {
+    pub normal: egui::Color32,
+    pub command: egui::Color32,
+    pub comment: egui::Color32,
+    pub bracket: egui::Color32,
+    pub math: egui::Color32,
+    pub label: egui::Color32,
+}
+
+impl SyntaxColors {
+    /// Parses a [`SyntaxTheme`] into [`egui::Color32`] values once per theme change.
+    pub fn from_theme(theme: &SyntaxTheme) -> Self {
+        Self {
+            normal: parse_hex(&theme.normal),
+            command: parse_hex(&theme.command),
+            comment: parse_hex(&theme.comment),
+            bracket: parse_hex(&theme.bracket),
+            math: parse_hex(&theme.math),
+            label: parse_hex(&theme.label),
+        }
+    }
+}
+
+#[inline]
+fn append_merged(
+    job: &mut egui::text::LayoutJob,
+    line: &str,
+    pending_range: &mut Option<(usize, usize, egui::Color32)>,
+    start: usize,
+    end: usize,
+    color: egui::Color32,
+    font: &egui::FontId,
+) {
+    if start >= end {
+        return;
+    }
+    if let Some((p_start, p_end, p_color)) = pending_range {
+        if *p_color == color && *p_end == start {
+            *p_end = end;
+            return;
+        }
+        job.append(
+            &line[*p_start..*p_end],
+            0.0,
+            egui::TextFormat::simple(font.clone(), *p_color),
+        );
+    }
+    *pending_range = Some((start, end, color));
+}
+
+#[inline]
+fn flush_pending(
+    job: &mut egui::text::LayoutJob,
+    line: &str,
+    pending_range: &mut Option<(usize, usize, egui::Color32)>,
+    font: &egui::FontId,
+) {
+    if let Some((p_start, p_end, p_color)) = pending_range.take() {
+        job.append(
+            &line[p_start..p_end],
+            0.0,
+            egui::TextFormat::simple(font.clone(), p_color),
+        );
+    }
+}
+
+/// Highlights a single line (without trailing `\n` or `\r\n`) using `start_state`,
+/// returning the `LayoutJob` wrapped at `wrap_width` and the resulting `LexerState`.
+pub fn highlight_latex_line(
+    line: &str,
+    start_state: LexerState,
     font_size: f32,
-    theme: &SyntaxTheme,
-    label_cmds: &[String],
-) -> egui::text::LayoutJob {
+    wrap_width: f32,
+    colors: &SyntaxColors,
+    label_cmds: &HashSet<&str>,
+) -> (egui::text::LayoutJob, LexerState) {
     let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap_width;
     let font = egui::FontId::monospace(font_size);
 
-    let c_norm = parse_hex(&theme.normal);
-    let c_cmd = parse_hex(&theme.command);
-    let c_comment = parse_hex(&theme.comment);
-    let c_bracket = parse_hex(&theme.bracket);
-    let c_math = parse_hex(&theme.math);
-    let c_label = parse_hex(&theme.label);
+    if line.is_empty() {
+        return (job, start_state);
+    }
 
-    let mut state = LexerState::Normal;
-    let mut token = String::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
+    let mut state = start_state;
+    let mut pending: Option<(usize, usize, egui::Color32)> = None;
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
 
-    // Helper closure to instantly dump the current token to the LayoutJob
-    let flush = |job: &mut egui::text::LayoutJob, text: &mut String, color: egui::Color32| {
-        if !text.is_empty() {
-            job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
-            text.clear();
-        }
-    };
-
-    while i < chars.len() {
-        let c = chars[i];
+    while i < len {
+        let ch = line[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
 
         match state {
             LexerState::Normal => {
-                if c == '%' {
-                    flush(&mut job, &mut token, c_norm);
-                    token.push(c);
-                    state = LexerState::Comment;
-                } else if c == '\\' {
-                    flush(&mut job, &mut token, c_norm);
-                    token.push(c);
-                    state = LexerState::Backslash;
-                } else if c == '$' {
-                    flush(&mut job, &mut token, c_norm);
-                    token.push(c);
-                    if i + 1 < chars.len() && chars[i + 1] == '$' {
-                        token.push(chars[i + 1]);
-                        i += 1;
+                if ch == '%' {
+                    append_merged(&mut job, line, &mut pending, i, len, colors.comment, &font);
+                    i = len;
+                } else if ch == '\\' {
+                    let cmd_start = i;
+                    i += ch_len;
+                    if i < len {
+                        let next = line[i..].chars().next().unwrap();
+                        if next.is_alphabetic() || next == '@' {
+                            i += next.len_utf8();
+                            while i < len {
+                                let c = line[i..].chars().next().unwrap();
+                                if c.is_alphabetic() || c == '@' {
+                                    i += c.len_utf8();
+                                } else {
+                                    break;
+                                }
+                            }
+                            if i < len && bytes[i] == b'*' {
+                                i += 1;
+                                let cmd = &line[cmd_start..i];
+                                append_merged(
+                                    &mut job,
+                                    line,
+                                    &mut pending,
+                                    cmd_start,
+                                    i,
+                                    colors.command,
+                                    &font,
+                                );
+                                if cmd == "\\verb*" {
+                                    state = LexerState::VerbatimCmdWait;
+                                }
+                            } else {
+                                let cmd = &line[cmd_start..i];
+                                append_merged(
+                                    &mut job,
+                                    line,
+                                    &mut pending,
+                                    cmd_start,
+                                    i,
+                                    colors.command,
+                                    &font,
+                                );
+                                if cmd == "\\verb" {
+                                    state = LexerState::VerbatimCmdWait;
+                                } else if cmd == "\\begin" {
+                                    state = LexerState::EnvNameWait(true);
+                                } else if cmd == "\\end" {
+                                    state = LexerState::EnvNameWait(false);
+                                } else if label_cmds.contains(cmd) {
+                                    state = LexerState::LabelWait;
+                                }
+                            }
+                        } else if next == '[' {
+                            i += 1;
+                            append_merged(
+                                &mut job,
+                                line,
+                                &mut pending,
+                                cmd_start,
+                                i,
+                                colors.math,
+                                &font,
+                            );
+                            state = LexerState::DisplayMath;
+                        } else {
+                            i += next.len_utf8();
+                            append_merged(
+                                &mut job,
+                                line,
+                                &mut pending,
+                                cmd_start,
+                                i,
+                                colors.command,
+                                &font,
+                            );
+                        }
+                    } else {
+                        append_merged(
+                            &mut job,
+                            line,
+                            &mut pending,
+                            cmd_start,
+                            i,
+                            colors.command,
+                            &font,
+                        );
+                    }
+                } else if ch == '$' {
+                    if i + 1 < len && bytes[i + 1] == b'$' {
+                        append_merged(&mut job, line, &mut pending, i, i + 2, colors.math, &font);
+                        i += 2;
                         state = LexerState::DisplayMath;
                     } else {
+                        append_merged(&mut job, line, &mut pending, i, i + 1, colors.math, &font);
+                        i += 1;
                         state = LexerState::InlineMath;
                     }
-                } else if c == '{' || c == '}' || c == '[' || c == ']' {
-                    flush(&mut job, &mut token, c_norm);
-                    token.push(c);
-                    flush(&mut job, &mut token, c_bracket);
+                } else if matches!(ch, '{' | '}' | '[' | ']') {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.bracket,
+                        &font,
+                    );
+                    i += ch_len;
                 } else {
-                    token.push(c);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.normal,
+                        &font,
+                    );
+                    i += ch_len;
                 }
-                i += 1;
-            }
-            LexerState::Backslash => {
-                if c.is_alphabetic() || c == '@' {
-                    token.push(c);
-                    state = LexerState::Command;
-                    i += 1;
-                } else if c == '[' {
-                    // Start of Display Math: \[
-                    token.push(c);
-                    state = LexerState::DisplayMath;
-                    i += 1;
-                } else {
-                    // Single character escape (e.g., \%, \\, \ )
-                    token.push(c);
-                    flush(&mut job, &mut token, c_cmd);
-                    state = LexerState::Normal;
-                    i += 1;
-                }
-            }
-            LexerState::Command => {
-                if c.is_alphabetic() || c == '@' {
-                    token.push(c);
-                    i += 1;
-                } else if c == '*' {
-                    // Starred command variants (e.g., \section*)
-                    token.push(c);
-                    i += 1;
-
-                    let is_verb = token == "\\verb*";
-                    flush(&mut job, &mut token, c_cmd);
-
-                    if is_verb {
-                        state = LexerState::VerbatimCmdWait;
-                    } else {
-                        state = LexerState::Normal;
-                    }
-                } else {
-                    // End of command
-                    let cmd = token.clone();
-                    flush(&mut job, &mut token, c_cmd);
-
-                    if cmd == "\\verb" {
-                        state = LexerState::VerbatimCmdWait;
-                    } else if cmd == "\\begin" {
-                        state = LexerState::EnvNameWait(true);
-                    } else if cmd == "\\end" {
-                        state = LexerState::EnvNameWait(false);
-                    } else if label_cmds.contains(&cmd) {
-                        // Caught a citation or label command
-                        state = LexerState::LabelWait;
-                    } else {
-                        state = LexerState::Normal;
-                    }
-                    // IMPORTANT: Do not increment 'i'.
-                    // We must re-evaluate this character in the new state.
-                }
-            }
-            LexerState::Comment => {
-                token.push(c);
-                if c == '\n' {
-                    flush(&mut job, &mut token, c_comment);
-                    state = LexerState::Normal;
-                }
-                i += 1;
             }
             LexerState::InlineMath => {
-                token.push(c);
-                // Exit on unescaped $
-                if c == '$' && token.len() >= 2 && !token.ends_with("\\$") {
-                    flush(&mut job, &mut token, c_math);
+                if ch == '\\' && i + 1 < len {
+                    let next_len = line[i + 1..].chars().next().unwrap().len_utf8();
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + 1 + next_len,
+                        colors.math,
+                        &font,
+                    );
+                    i += 1 + next_len;
+                } else if ch == '$' {
+                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.math, &font);
+                    i += 1;
                     state = LexerState::Normal;
+                } else {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.math,
+                        &font,
+                    );
+                    i += ch_len;
                 }
-                i += 1;
             }
             LexerState::DisplayMath => {
-                token.push(c);
-                // Exit on unescaped $$ or \]
-                let is_dollar_end = c == '$' && token.ends_with("$$") && !token.ends_with("\\$$");
-                let is_bracket_end =
-                    c == ']' && token.ends_with("\\]") && !token.ends_with("\\\\]");
-
-                if is_dollar_end || is_bracket_end {
-                    flush(&mut job, &mut token, c_math);
+                if ch == '\\' && i + 1 < len && bytes[i + 1] == b']' {
+                    append_merged(&mut job, line, &mut pending, i, i + 2, colors.math, &font);
+                    i += 2;
                     state = LexerState::Normal;
+                } else if ch == '\\' && i + 1 < len {
+                    let next_len = line[i + 1..].chars().next().unwrap().len_utf8();
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + 1 + next_len,
+                        colors.math,
+                        &font,
+                    );
+                    i += 1 + next_len;
+                } else if ch == '$' && i + 1 < len && bytes[i + 1] == b'$' {
+                    append_merged(&mut job, line, &mut pending, i, i + 2, colors.math, &font);
+                    i += 2;
+                    state = LexerState::Normal;
+                } else {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.math,
+                        &font,
+                    );
+                    i += ch_len;
                 }
-                i += 1;
             }
             LexerState::VerbatimCmdWait => {
-                if c == '*' {
-                    token.push(c);
-                    flush(&mut job, &mut token, c_cmd);
+                if ch == '*' {
+                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.command, &font);
                     i += 1;
-                } else if c.is_whitespace() {
-                    token.push(c);
-                    flush(&mut job, &mut token, c_norm);
-                    i += 1;
+                } else if ch.is_whitespace() {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.normal,
+                        &font,
+                    );
+                    i += ch_len;
                 } else {
-                    state = LexerState::VerbatimCmd(c);
-                    token.push(c);
-                    flush(&mut job, &mut token, c_bracket);
-                    i += 1;
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.bracket,
+                        &font,
+                    );
+                    i += ch_len;
+                    state = LexerState::VerbatimCmd(ch);
                 }
             }
             LexerState::VerbatimCmd(delim) => {
-                token.push(c);
-                if c == delim {
-                    // Paint the verbatim content as math (code), and the delim as a bracket
-                    let content = token[..token.len() - 1].to_string();
-                    if !content.is_empty() {
-                        job.append(
-                            &content,
-                            0.0,
-                            egui::TextFormat::simple(font.clone(), c_math),
-                        );
-                    }
-                    job.append(
-                        &c.to_string(),
-                        0.0,
-                        egui::TextFormat::simple(font.clone(), c_bracket),
+                if ch == delim {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.bracket,
+                        &font,
                     );
-                    token.clear();
                     state = LexerState::Normal;
+                } else {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.math,
+                        &font,
+                    );
                 }
-                i += 1;
+                i += ch_len;
             }
             LexerState::EnvNameWait(is_begin) => {
-                if c.is_whitespace() {
-                    token.push(c);
-                    flush(&mut job, &mut token, c_norm);
+                if ch.is_whitespace() {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.normal,
+                        &font,
+                    );
+                    i += ch_len;
+                } else if ch == '{' {
+                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
                     i += 1;
-                } else if c == '{' {
-                    token.push(c);
-                    flush(&mut job, &mut token, c_bracket);
                     state = LexerState::EnvName(is_begin);
-                    i += 1;
                 } else {
                     state = LexerState::Normal;
                 }
             }
             LexerState::EnvName(is_begin) => {
-                if c == '}' {
-                    let env_name = token.clone();
-
-                    // Highlight the environment name aggressively
-                    flush(&mut job, &mut token, c_cmd);
-                    token.push(c);
-                    flush(&mut job, &mut token, c_bracket);
-
-                    if env_name == "verbatim" || env_name == "lstlisting" || env_name == "minted" {
-                        if is_begin {
-                            state = LexerState::VerbatimBlock;
-                        } else {
-                            state = LexerState::Normal;
-                        }
+                let name_start = i;
+                while i < len {
+                    let c = line[i..].chars().next().unwrap();
+                    if matches!(c, '}' | '\\' | '{') {
+                        break;
+                    }
+                    i += c.len_utf8();
+                }
+                let env_name = &line[name_start..i];
+                if i < len && bytes[i] == b'}' {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        name_start,
+                        i,
+                        colors.command,
+                        &font,
+                    );
+                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
+                    i += 1;
+                    if is_begin && matches!(env_name, "verbatim" | "lstlisting" | "minted") {
+                        state = LexerState::VerbatimBlock;
                     } else {
                         state = LexerState::Normal;
                     }
-                    i += 1;
-                } else if c == '\\' || c == '{' || c == '\n' {
-                    // Typo or invalid characters inside the environment name, abort
-                    flush(&mut job, &mut token, c_norm);
-                    state = LexerState::Normal;
                 } else {
-                    token.push(c);
-                    i += 1;
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        name_start,
+                        i,
+                        colors.normal,
+                        &font,
+                    );
+                    state = LexerState::Normal;
                 }
             }
             LexerState::VerbatimBlock => {
-                token.push(c);
                 let ends = ["\\end{verbatim}", "\\end{lstlisting}", "\\end{minted}"];
-                let mut found_end = false;
-
-                for e in ends {
-                    if token.ends_with(e) {
-                        // Flush the raw code block content
-                        let content = token[..token.len() - e.len()].to_string();
-                        if !content.is_empty() {
-                            job.append(
-                                &content,
-                                0.0,
-                                egui::TextFormat::simple(font.clone(), c_math),
-                            );
+                let mut earliest: Option<(usize, &str)> = None;
+                for pat in ends {
+                    if let Some(rel) = line[i..].find(pat) {
+                        let abs = i + rel;
+                        if earliest.is_none_or(|(best, _)| abs < best) {
+                            earliest = Some((abs, pat));
                         }
-                        token.clear();
-
-                        // Manually construct and highlight the \end tag to keep it clean
-                        job.append("\\end", 0.0, egui::TextFormat::simple(font.clone(), c_cmd));
-                        job.append("{", 0.0, egui::TextFormat::simple(font.clone(), c_bracket));
-
-                        let env_name = &e[5..e.len() - 1];
-                        job.append(env_name, 0.0, egui::TextFormat::simple(font.clone(), c_cmd));
-                        job.append("}", 0.0, egui::TextFormat::simple(font.clone(), c_bracket));
-
-                        state = LexerState::Normal;
-                        found_end = true;
-                        break;
                     }
                 }
-
-                if !found_end {
-                    i += 1;
+                if let Some((end_pos, pat)) = earliest {
+                    append_merged(&mut job, line, &mut pending, i, end_pos, colors.math, &font);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        end_pos,
+                        end_pos + 4,
+                        colors.command,
+                        &font,
+                    );
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        end_pos + 4,
+                        end_pos + 5,
+                        colors.bracket,
+                        &font,
+                    );
+                    let env_end = end_pos + pat.len() - 1;
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        end_pos + 5,
+                        env_end,
+                        colors.command,
+                        &font,
+                    );
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        env_end,
+                        env_end + 1,
+                        colors.bracket,
+                        &font,
+                    );
+                    i = end_pos + pat.len();
+                    state = LexerState::Normal;
                 } else {
-                    i += 1;
+                    append_merged(&mut job, line, &mut pending, i, len, colors.math, &font);
+                    i = len;
                 }
             }
             LexerState::LabelWait => {
-                if c.is_whitespace() {
-                    token.push(c);
-                    flush(&mut job, &mut token, c_norm);
+                if ch.is_whitespace() {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.normal,
+                        &font,
+                    );
+                    i += ch_len;
+                } else if ch == '[' {
+                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
                     i += 1;
-                } else if c == '[' {
-                    token.push(c);
-                    flush(&mut job, &mut token, c_bracket);
                     state = LexerState::LabelOptArg;
+                } else if ch == '{' {
+                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
                     i += 1;
-                } else if c == '{' {
-                    token.push(c);
-                    flush(&mut job, &mut token, c_bracket);
                     state = LexerState::LabelBody;
-                    i += 1;
                 } else {
-                    state = LexerState::Normal; // Invalid syntax, abort label checking
+                    state = LexerState::Normal;
                 }
             }
             LexerState::LabelOptArg => {
-                if c == ']' {
-                    flush(&mut job, &mut token, c_norm); // Flush inner [text] as normal
-                    token.push(c);
-                    flush(&mut job, &mut token, c_bracket);
-                    state = LexerState::LabelWait; // Return to waiting for {
+                if ch == ']' {
+                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
+                    state = LexerState::LabelWait;
                 } else {
-                    token.push(c);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.normal,
+                        &font,
+                    );
                 }
-                i += 1;
+                i += ch_len;
             }
             LexerState::LabelBody => {
-                if c == '}' {
-                    flush(&mut job, &mut token, c_label); // Highlight the text
-                    token.push(c);
-                    flush(&mut job, &mut token, c_bracket);
+                if ch == '}' {
+                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
                     state = LexerState::Normal;
-                } else if c == ',' || c.is_whitespace() {
-                    flush(&mut job, &mut token, c_label); // Highlight the text
-                    token.push(c);
-                    flush(&mut job, &mut token, c_norm); // Leave commas/spaces normal
+                } else if ch == ',' || ch.is_whitespace() {
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.normal,
+                        &font,
+                    );
                 } else {
-                    token.push(c);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + ch_len,
+                        colors.label,
+                        &font,
+                    );
                 }
-                i += 1;
+                i += ch_len;
             }
         }
     }
 
-    // Ensure anything left in the buffer at EOF gets painted
-    match state {
-        LexerState::Normal
-        | LexerState::EnvNameWait(_)
-        | LexerState::LabelWait
-        | LexerState::LabelOptArg => flush(&mut job, &mut token, c_norm),
+    flush_pending(&mut job, line, &mut pending, &font);
 
-        LexerState::Backslash | LexerState::Command | LexerState::EnvName(_) => {
-            flush(&mut job, &mut token, c_cmd)
-        }
-        LexerState::Comment => flush(&mut job, &mut token, c_comment),
-        LexerState::LabelBody => flush(&mut job, &mut token, c_label),
-        LexerState::InlineMath
-        | LexerState::DisplayMath
+    // Single-line transient states don't leak across newlines.
+    let end_state = match state {
+        LexerState::EnvNameWait(_)
+        | LexerState::EnvName(_)
         | LexerState::VerbatimCmdWait
-        | LexerState::VerbatimCmd(_)
-        | LexerState::VerbatimBlock => flush(&mut job, &mut token, c_math),
-    }
+        | LexerState::VerbatimCmd(_) => LexerState::Normal,
+        other => other,
+    };
 
-    job
+    (job, end_state)
 }
 
 pub fn highlight_logs(text: &str, font_size: f32, theme: &TerminalTheme) -> egui::text::LayoutJob {

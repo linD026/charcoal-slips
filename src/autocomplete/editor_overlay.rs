@@ -3,16 +3,17 @@
 
 use crate::CCslipsApp;
 use crate::autocomplete::latex_index::SymbolKind;
+use crate::editor::VirtualEditorOutput;
 use eframe::egui;
 use std::path::Path;
 
 impl CCslipsApp {
     /// Renders pointer hover preview cards on definition tokens (e.g., `\label{...}`) showing
-    /// numbered references across the workspace without altering `TextEdit` cursor indices.
+    /// numbered references across the workspace without altering editor cursor indices.
     pub fn render_editor_intelligence_overlays(
         &self,
         ui: &mut egui::Ui,
-        output: &egui::text_edit::TextEditOutput,
+        output: &VirtualEditorOutput,
     ) {
         let Some(current_file) = self.current_file.as_deref() else {
             return;
@@ -24,13 +25,13 @@ impl CCslipsApp {
     fn render_definition_hover_card(
         &self,
         ui: &mut egui::Ui,
-        output: &egui::text_edit::TextEditOutput,
+        output: &VirtualEditorOutput,
         current_file: &Path,
     ) {
-        if self.active_menu.is_some() || output.response.changed() || !output.response.hovered() {
+        if self.active_menu.is_some() || output.changed || !output.response.hovered() {
             return;
         }
-        let Some(hover_pos) = output.response.hover_pos() else {
+        let Some(char_idx) = output.hovered_char_idx else {
             return;
         };
         let Some(file_data) = self.workspace_intel.latex_index.per_file.get(current_file) else {
@@ -39,10 +40,6 @@ impl CCslipsApp {
         if !file_data.has_definitions {
             return;
         }
-
-        let rel_pos = hover_pos - output.galley_pos;
-        let ccursor = output.galley.cursor_from_pos(rel_pos);
-        let char_idx = ccursor.ccursor.index;
 
         let Some(tok) = self
             .workspace_intel

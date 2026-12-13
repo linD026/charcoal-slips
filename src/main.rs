@@ -2,6 +2,7 @@ mod actions;
 mod ai;
 mod autocomplete;
 mod config;
+mod editor;
 mod fileops;
 mod monitor;
 mod pdf;
@@ -67,7 +68,7 @@ pub struct CCslipsApp {
     /// Triggers a PDF reload on the next `update()` frame after saving `CONFIG_PATH` in the editor.
     pub pending_pdf_reload: bool,
     pub current_file: Option<PathBuf>,
-    pub editor_text: String,
+    pub editor: editor::VirtualCodeEditor,
     pub terminal_log: String,
     pub active_right_tab: RightTab,
     pub index_entries: Vec<IndexEntry>,
@@ -101,7 +102,6 @@ pub struct CCslipsApp {
     pub show_help_window: bool,
     pub settings_state: SettingsState,
     pub perf_panel: ui::perf::PerfPanelState,
-    pub editor_galley_cache: ui::central_panel::EditorGalleyCache,
     pub frame_was_edit: bool,
 
     // FIle Operation States
@@ -147,7 +147,7 @@ impl CCslipsApp {
             last_config_check: Instant::now(),
             pending_pdf_reload: false,
             current_file: None,
-            editor_text: String::new(),
+            editor: editor::VirtualCodeEditor::new(),
             terminal_log: String::new(),
             active_right_tab: RightTab::Index,
             index_entries: Vec::new(),
@@ -173,7 +173,6 @@ impl CCslipsApp {
             show_help_window: false,
             settings_state: SettingsState::default(),
             perf_panel: ui::perf::PerfPanelState::default(),
-            editor_galley_cache: ui::central_panel::EditorGalleyCache::default(),
             frame_was_edit: false,
             active_file_op: FileOperation::None,
             file_op_input: String::new(),
@@ -187,7 +186,7 @@ impl CCslipsApp {
             let path = PathBuf::from(last_file);
             if path.exists() && path.is_file() {
                 if let Ok(content) = fs::read_to_string(&path) {
-                    app.editor_text = content;
+                    app.editor.set_text(&content);
                     app.current_file = Some(path.clone());
                     app.append_log(&format!("[SYSTEM] 📂 Restored session: {}", path.display()));
                 }
@@ -346,15 +345,18 @@ impl eframe::App for CCslipsApp {
             );
             if !inv.used_fallback {
                 // SyncTeX inverse hits can land mid-word; step back to the start of that word on the line.
-                let chars: Vec<char> = self.editor_text.chars().collect();
-                while char_idx > 0 {
-                    let prev = chars[char_idx - 1];
+                let (line_start, line_prefix) = self.editor.current_line_prefix(char_idx);
+                let chars: Vec<char> = line_prefix.chars().collect();
+                let mut local = chars.len();
+                while local > 0 {
+                    let prev = chars[local - 1];
                     if prev.is_alphanumeric() || prev == '_' || prev == '-' {
-                        char_idx -= 1;
+                        local -= 1;
                     } else {
                         break;
                     }
                 }
+                char_idx = line_start + local;
             }
             // Place cursor at the start of the matched word/sentence without selecting text.
             self.jump_request = Some((char_idx, char_idx));

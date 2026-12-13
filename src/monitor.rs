@@ -5,7 +5,7 @@
 //! supports one-click cleanup from `RightTab::Monitor` (`src/ui/right_panel.rs`).
 //!
 //! Tracked subsystems and owning files:
-//! - Editor Buffer (`src/main.rs`, `src/ui/central_panel.rs`)
+//! - Editor Buffer & Line Galleys (`src/editor/mod.rs`: `VirtualCodeEditor`)
 //! - Terminal Output Log (`src/main.rs`, `src/actions.rs`, `src/ui/right_panel.rs`)
 //! - BibTeX, Label & Intelligence Index (`src/autocomplete/mod.rs`: `BibCache`, `LabelCache`, `WorkspaceIntelState`)
 //! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/search_window.rs`)
@@ -79,37 +79,6 @@ pub trait MonitoredResource {
 // ==========================================
 // SUBSYSTEM RESOURCE ADAPTERS
 // ==========================================
-
-/// Monitors `CCslipsApp::editor_text` (`src/main.rs`, `src/ui/central_panel.rs`).
-/// Read-only in Monitor so users never accidentally wipe unsaved `.tex` buffer content.
-pub struct EditorBufferResource<'a>(pub &'a str);
-
-impl MonitoredResource for EditorBufferResource<'_> {
-    fn resource_name(&self) -> &str {
-        "Editor Buffer"
-    }
-
-    fn resource_category(&self) -> ResourceCategory {
-        ResourceCategory::Buffers
-    }
-
-    fn is_clearable(&self) -> bool {
-        false
-    }
-
-    fn metrics(&self) -> ResourceMetrics {
-        let lines = self.0.lines().count();
-        let chars = self.0.chars().count();
-        ResourceMetrics {
-            item_count: lines,
-            item_label: "lines",
-            bytes: self.0.len(),
-            detail: Some(format!("{} chars", chars)),
-        }
-    }
-
-    fn clear_resource(&mut self) {}
-}
 
 /// Monitors `CCslipsApp::terminal_log` (`src/main.rs`, `src/actions.rs`, `src/ui/right_panel.rs`).
 /// Cleanup clears accumulated build/AI/system log history.

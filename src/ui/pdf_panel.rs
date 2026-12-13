@@ -579,13 +579,14 @@ impl CCslipsApp {
         }
 
         if let Some((page_idx, synctex_x, synctex_y, pdf_pt)) = inverse_sync_request {
+            let text_snapshot = self.editor.flat_text().to_string();
             self.pdf_state.trigger_pdf_to_editor_jump(
                 page_idx,
                 synctex_x,
                 synctex_y,
                 pdf_pt,
                 self.current_file.as_deref(),
-                &self.editor_text,
+                &text_snapshot,
                 Path::new(&self.config.build.working_directory),
             );
         }

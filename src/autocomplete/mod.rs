@@ -7,6 +7,7 @@ pub mod latex_index;
 
 use crate::CCslipsApp;
 use crate::config::{AutocompleteEntry, parse_hex};
+use crate::editor::VirtualEditorOutput;
 use crate::fileops::{
     FileEvent, FileOpHook, collect_workspace_files, list_sorted_dir_entries,
 };
@@ -75,8 +76,8 @@ pub struct CompletionMenuState {
     pub prefix: String,
     pub items: Vec<CompletionItem>,
     pub selected_idx: usize,
-    pub start_byte: usize,
-    pub end_byte: usize,
+    pub start_char: usize,
+    pub end_char: usize,
     pub scroll_to_selected: bool,
 }
 
@@ -575,18 +576,6 @@ pub fn detect_context(text_up_to_cursor: &str) -> AutocompleteContext {
     AutocompleteContext::None
 }
 
-/// Fast UTF-8 character index to byte index conversion (O(1) for ASCII buffers).
-fn char_to_byte_index_fast(s: &str, c_idx: usize) -> usize {
-    if s.is_ascii() {
-        c_idx.min(s.len())
-    } else {
-        s.char_indices()
-            .nth(c_idx)
-            .map(|(i, _)| i)
-            .unwrap_or(s.len())
-    }
-}
-
 /// Filters, ranks, dedups, and truncates pre-lowercased keys to the top 12 BEFORE building
 /// expensive `CompletionDetail` / `SymbolLocation` payloads.
 fn top_matching_keys<'a>(keys: &'a [CachedKey], search_term: &str) -> Vec<&'a CachedKey> {
@@ -700,17 +689,11 @@ impl CCslipsApp {
     }
 
     /// Resolves and opens the definition of the token under the editor cursor (`Ctrl+Enter`).
-    pub fn go_to_definition_at_cursor(&mut self, ctx: &egui::Context, editor_id: egui::Id) -> bool {
+    pub fn go_to_definition_at_cursor(&mut self, ctx: &egui::Context, _editor_id: egui::Id) -> bool {
         let Some(file) = self.current_file.clone() else {
             return false;
         };
-        let Some(state) = egui::TextEdit::load_state(ctx, editor_id) else {
-            return false;
-        };
-        let Some(range) = state.cursor.char_range() else {
-            return false;
-        };
-        let char_idx = range.primary.index;
+        let (_, char_idx) = self.editor.cursor_range();
         let Some(tok) = self
             .workspace_intel
             .latex_index
@@ -766,8 +749,8 @@ impl CCslipsApp {
                 let item = &menu.items[menu.selected_idx];
                 local_jump_request = Some(self.apply_completion_item(
                     &item.insert.clone(),
-                    menu.start_byte,
-                    menu.end_byte,
+                    menu.start_char,
+                    menu.end_char,
                 ));
                 autocomplete_handled = true;
             } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -783,22 +766,22 @@ impl CCslipsApp {
     fn apply_completion_item(
         &mut self,
         insert_raw: &str,
-        start_byte: usize,
-        end_byte: usize,
+        start_char: usize,
+        end_char: usize,
     ) -> (usize, usize) {
         let mut insert_str = insert_raw.to_string();
-        let cursor_offset = if let Some(idx) = insert_str.find("$CURSOR$") {
-            let offset = insert_str.len() - (idx + "$CURSOR$".len());
+        let cursor_offset_chars = if let Some(idx) = insert_str.find("$CURSOR$") {
+            let suffix_chars = insert_str[idx + "$CURSOR$".len()..].chars().count();
             insert_str = insert_str.replace("$CURSOR$", "");
-            offset
+            suffix_chars
         } else {
             0
         };
 
-        self.editor_text
-            .replace_range(start_byte..end_byte, &insert_str);
-        let new_byte_pos = start_byte + insert_str.len() - cursor_offset;
-        let new_char_pos = self.editor_text[..new_byte_pos].chars().count();
+        let inserted_chars = insert_str.chars().count();
+        self.editor
+            .replace_char_range(start_char, end_char, &insert_str, true);
+        let new_char_pos = start_char + inserted_chars.saturating_sub(cursor_offset_chars);
 
         self.active_menu = None;
         self.dismissed_prefix = None;
@@ -807,34 +790,32 @@ impl CCslipsApp {
 
     pub fn update_autocomplete_state(
         &mut self,
-        output: &egui::text_edit::TextEditOutput,
+        output: &VirtualEditorOutput,
         autocomplete_handled: bool,
     ) {
         let just_hydrated = std::mem::take(&mut self.workspace_intel.just_hydrated);
 
-        if let Some(cursor_range) = output.cursor_range
-            && cursor_range.primary.ccursor.index != cursor_range.secondary.ccursor.index
+        if let Some((anchor, head)) = output.cursor_range
+            && anchor != head
         {
             self.active_menu = None;
         }
 
         let evaluate_autocomplete =
-            self.active_menu.is_some() || output.response.changed() || just_hydrated;
-        if !(evaluate_autocomplete && output.response.has_focus() && !autocomplete_handled) {
+            self.active_menu.is_some() || output.changed || just_hydrated;
+        if !(evaluate_autocomplete && output.has_focus && !autocomplete_handled) {
             return;
         }
 
-        let Some(cursor_range) = output.cursor_range else {
+        let Some((anchor, head)) = output.cursor_range else {
             return;
         };
-        if cursor_range.primary.ccursor.index != cursor_range.secondary.ccursor.index {
+        if anchor != head {
             return;
         }
 
-        let c_idx = cursor_range.primary.ccursor.index;
-        let byte_idx = char_to_byte_index_fast(&self.editor_text, c_idx);
-        let text_up_to_cursor = &self.editor_text[..byte_idx];
-        let context = detect_context(text_up_to_cursor);
+        let (_, line_prefix) = self.editor.current_line_prefix(head);
+        let context = detect_context(&line_prefix);
 
         let current_prefix = match &context {
             AutocompleteContext::Macro(p)
@@ -847,7 +828,7 @@ impl CCslipsApp {
         if !just_hydrated
             && let Some(menu) = &self.active_menu
             && menu.prefix == current_prefix
-            && menu.end_byte == byte_idx
+            && menu.end_char == head
         {
             return;
         }
@@ -889,7 +870,7 @@ impl CCslipsApp {
                         }
                     })
                     .collect();
-                self.set_completion_menu(prefix, items, byte_idx);
+                self.set_completion_menu(prefix, items, head);
             }
             AutocompleteContext::Label(prefix) => {
                 if !self.workspace_intel.hydrated {
@@ -925,7 +906,7 @@ impl CCslipsApp {
                         }
                     })
                     .collect();
-                self.set_completion_menu(prefix, items, byte_idx);
+                self.set_completion_menu(prefix, items, head);
             }
             AutocompleteContext::File(prefix) => {
                 if !self.workspace_intel.hydrated {
@@ -975,7 +956,7 @@ impl CCslipsApp {
                         }
                     })
                     .collect();
-                self.set_completion_menu(prefix, items, byte_idx);
+                self.set_completion_menu(prefix, items, head);
             }
             AutocompleteContext::Macro(prefix) => {
                 if self.dismissed_prefix.as_ref() != Some(&prefix) {
@@ -1059,7 +1040,7 @@ impl CCslipsApp {
                             }
                         })
                         .collect();
-                    self.set_completion_menu(prefix, items, byte_idx);
+                    self.set_completion_menu(prefix, items, head);
                 }
             }
             AutocompleteContext::None => {
@@ -1069,17 +1050,17 @@ impl CCslipsApp {
         }
     }
 
-    fn set_completion_menu(&mut self, prefix: String, items: Vec<CompletionItem>, byte_idx: usize) {
+    fn set_completion_menu(&mut self, prefix: String, items: Vec<CompletionItem>, end_char: usize) {
         if items.is_empty() {
             self.active_menu = None;
         } else {
-            let prefix_len = prefix.len();
+            let prefix_chars = prefix.chars().count();
             self.active_menu = Some(CompletionMenuState {
                 prefix,
                 items,
                 selected_idx: 0,
-                start_byte: byte_idx.saturating_sub(prefix_len),
-                end_byte: byte_idx,
+                start_char: end_char.saturating_sub(prefix_chars),
+                end_char,
                 scroll_to_selected: true,
             });
         }
@@ -1091,12 +1072,12 @@ impl CCslipsApp {
     pub fn draw_autocomplete_popup(
         &mut self,
         ui: &mut egui::Ui,
-        output: &egui::text_edit::TextEditOutput,
+        output: &VirtualEditorOutput,
     ) {
         let Some(menu) = &mut self.active_menu else {
             return;
         };
-        let Some(cursor_range) = output.cursor_range else {
+        let Some(caret_pos) = output.caret_screen_pos else {
             return;
         };
 
@@ -1106,14 +1087,10 @@ impl CCslipsApp {
         let detail_size = (self.config.editor.font_size * 0.95).max(13.0);
         let selected_idx = menu.selected_idx;
         let should_scroll = menu.scroll_to_selected;
-        let start_byte = menu.start_byte;
-        let end_byte = menu.end_byte;
+        let start_char = menu.start_char;
+        let end_char = menu.end_char;
 
-        let galley = &output.galley;
-        let pos_in_galley = galley.pos_from_ccursor(cursor_range.primary.ccursor);
-        let screen_pos = output.galley_pos
-            + pos_in_galley.min.to_vec2()
-            + egui::vec2(0.0, self.config.editor.font_size * 1.5);
+        let screen_pos = caret_pos + egui::vec2(0.0, output.line_height);
 
         let (list_rect, _, clicked_insert, clicked_def) = render_two_panel_completion_popout(
             ui.ctx(),
@@ -1133,7 +1110,7 @@ impl CCslipsApp {
             self.dismissed_prefix = None;
             self.jump_to_symbol_location(&loc, ui.ctx());
         } else if let Some(insert_raw) = clicked_insert {
-            let jump = self.apply_completion_item(&insert_raw, start_byte, end_byte);
+            let jump = self.apply_completion_item(&insert_raw, start_char, end_char);
             self.jump_request = Some(jump);
         }
     }

@@ -1,0 +1,336 @@
+//! Viewport-virtualized soft-wrapped rendering, lockstep gutter painting, selection/caret
+//! drawing, and pointer hit-testing for [`VirtualCodeEditor`].
+
+use super::{VirtualCodeEditor, VirtualEditorOutput};
+use crate::config::SyntaxTheme;
+use eframe::egui;
+
+impl VirtualCodeEditor {
+    /// Renders the virtualized, soft-wrapped code editor + lockstep line-number gutter inside `ui`.
+    ///
+    /// Only lines intersecting the visible viewport are shaped (`Arc<Galley>`) and painted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor_id: egui::Id,
+        font_size: f32,
+        dark_mode: bool,
+        syntax_theme: &SyntaxTheme,
+        label_cmds: &[String],
+        gutter_color: egui::Color32,
+        selection_bg: egui::Color32,
+        cursor_color: egui::Color32,
+        hide_caret_and_selection: bool,
+    ) -> VirtualEditorOutput {
+        let pixels_per_point = ui.ctx().pixels_per_point();
+        let font = egui::FontId::monospace(font_size);
+        let row_height = ui.fonts(|f| f.row_height(&font)).max(font_size * 1.2);
+        let gutter_width = {
+            let _g = crate::perf_scope!("editor.gutter_count");
+            self.gutter_width(ui, &font)
+        };
+
+        let avail_w = ui.available_width();
+        let wrap_width = (avail_w - gutter_width - 12.0).max(80.0);
+        self.sync_style(
+            font_size,
+            pixels_per_point,
+            wrap_width,
+            row_height,
+            dark_mode,
+            syntax_theme,
+            label_cmds,
+        );
+        self.ensure_offsets();
+
+        let total_lines = self.line_count();
+        let bottom_padding = row_height * 40.0;
+        let total_height = *self.line_y_offsets.last().unwrap_or(&0.0) + bottom_padding;
+
+        let mut output_opt: Option<VirtualEditorOutput> = None;
+
+        egui::ScrollArea::vertical()
+            .id_source("editor_virtual_scroll")
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, viewport| {
+                let desired_width = avail_w.max(gutter_width + 80.0);
+                let (_, full_rect) =
+                    ui.allocate_space(egui::vec2(desired_width, total_height));
+                let mut response =
+                    ui.interact(full_rect, editor_id, egui::Sense::click_and_drag());
+
+                let text_origin = egui::pos2(full_rect.min.x + gutter_width, full_rect.min.y);
+                let first_line = self
+                    .line_y_offsets
+                    .partition_point(|&y| y <= viewport.min.y)
+                    .saturating_sub(1)
+                    .min(total_lines.saturating_sub(1));
+                let last_line = self
+                    .line_y_offsets
+                    .partition_point(|&y| y < viewport.max.y)
+                    .min(total_lines.saturating_sub(1));
+                let visible_lines_count = last_line.saturating_sub(first_line) + 1;
+
+                // Ensure visible galleys are laid out and heights/offsets are up to date before hit-testing.
+                for line_idx in first_line..=last_line {
+                    self.ensure_line_galley(ui, line_idx);
+                }
+                self.ensure_offsets();
+
+                if response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                }
+
+                if response.clicked() || response.drag_started() {
+                    response.request_focus();
+                }
+
+                let has_focus = response.has_focus();
+                let mut drag_scroll_to_pointer = false;
+
+                if let Some(pointer_pos) = response.interact_pointer_pos() {
+                    let hit_char = self.char_at_pos(ui, text_origin, row_height, pointer_pos);
+                    if response.triple_clicked() {
+                        let line_idx = self.char_to_line(hit_char);
+                        let ls = self.line_to_char(line_idx);
+                        let le = ls + self.line_len_chars_trimmed(line_idx);
+                        self.set_cursor(ls, le, false);
+                    } else if response.double_clicked() {
+                        let (ws, we) = self.word_bounds_at(hit_char);
+                        self.set_cursor(ws, we, false);
+                    } else if response.drag_started() {
+                        self.is_dragging_selection = true;
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        if shift {
+                            self.head_char = hit_char;
+                        } else {
+                            self.set_cursor(hit_char, hit_char, false);
+                        }
+                    } else if response.dragged() && self.is_dragging_selection {
+                        self.head_char = hit_char;
+                        self.preferred_x = None;
+                        let rel_y = pointer_pos.y - text_origin.y;
+                        if rel_y < viewport.min.y || rel_y > viewport.max.y {
+                            drag_scroll_to_pointer = true;
+                        }
+                    } else if response.clicked() {
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        if shift {
+                            self.head_char = hit_char;
+                        } else {
+                            self.set_cursor(hit_char, hit_char, false);
+                        }
+                    }
+                }
+                if response.drag_stopped() {
+                    self.is_dragging_selection = false;
+                }
+
+                let changed = self.handle_keyboard_and_clipboard(
+                    ui,
+                    editor_id,
+                    has_focus,
+                    visible_lines_count,
+                );
+                if changed {
+                    response.mark_changed();
+                }
+                self.ensure_offsets();
+
+                let updated_total = self.line_count();
+                let first_vis = first_line.min(updated_total.saturating_sub(1));
+                let last_vis = last_line.min(updated_total.saturating_sub(1));
+
+                let (sel_start, sel_end) = self.selection_bounds();
+                let has_selection = sel_start < sel_end;
+
+                {
+                    let _g_ui = crate::perf_scope!("editor.text_edit_ui");
+                    let painter = ui.painter();
+
+                    // Paint visible wrapped lines and per-row selection rects in one pass.
+                    for line_idx in first_vis..=last_vis {
+                        let line_y = text_origin.y + self.line_y_offsets[line_idx];
+                        let line_pos = egui::pos2(text_origin.x, line_y);
+                        let galley = self.ensure_line_galley(ui, line_idx);
+
+                        if has_selection && !hide_caret_and_selection {
+                            let line_start = self.line_to_char(line_idx);
+                            let line_len = self.line_len_chars_trimmed(line_idx);
+                            let line_end = line_start + line_len;
+
+                            if sel_end > line_start && sel_start <= line_end {
+                                let local_start = sel_start.saturating_sub(line_start).min(line_len);
+                                let local_end = sel_end.saturating_sub(line_start).min(line_len);
+                                let mut row_char_offset = 0usize;
+                                for row in &galley.rows {
+                                    let row_chars = row.char_count_excluding_newline();
+                                    let row_start = row_char_offset;
+                                    let row_end = row_start + row_chars;
+                                    row_char_offset = row_end;
+
+                                    if local_end >= row_start && local_start <= row_end {
+                                        let rs = local_start.max(row_start) - row_start;
+                                        let re = local_end.min(row_end) - row_start;
+                                        let x0 = row.x_offset(rs);
+                                        let mut x1 = row.x_offset(re);
+                                        if sel_end > line_end && row_end == line_len {
+                                            x1 += font_size * 0.5;
+                                        }
+                                        if x1 > x0 {
+                                            let sel_rect = egui::Rect::from_min_max(
+                                                egui::pos2(line_pos.x + x0, line_pos.y + row.rect.min.y),
+                                                egui::pos2(line_pos.x + x1, line_pos.y + row.rect.max.y),
+                                            );
+                                            painter.rect_filled(sel_rect, 0.0, selection_bg);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        painter.galley(line_pos, galley, egui::Color32::TRANSPARENT);
+                    }
+                }
+
+                // Lockstep gutter painting only for visible logical lines (top row of each wrapped line).
+                {
+                    let _g_gutter = crate::perf_scope!("editor.gutter_paint");
+                    let painter = ui.painter();
+                    let gutter_x = full_rect.min.x + gutter_width - 10.0;
+                    for line_idx in first_vis..=last_vis {
+                        let line_y = text_origin.y + self.line_y_offsets[line_idx];
+                        painter.text(
+                            egui::pos2(gutter_x, line_y),
+                            egui::Align2::RIGHT_TOP,
+                            (line_idx + 1).to_string(),
+                            font.clone(),
+                            gutter_color,
+                        );
+                    }
+                }
+
+                // Compute & paint caret + IME anchor + scroll-to-cursor.
+                let head_line = self.char_to_line(self.head_char);
+                let head_col = self.head_char.saturating_sub(self.line_to_char(head_line));
+                let head_galley = self.ensure_line_galley(ui, head_line);
+                self.ensure_offsets();
+                let caret_in_galley = head_galley
+                    .pos_from_ccursor(egui::text::CCursor::new(head_col))
+                    .min;
+                let caret_y = text_origin.y + self.line_y_offsets[head_line] + caret_in_galley.y;
+                let caret_pos = egui::pos2(text_origin.x + caret_in_galley.x, caret_y);
+                let caret_rect = egui::Rect::from_min_size(caret_pos, egui::vec2(2.0, row_height));
+                let caret_screen_pos = Some(caret_pos);
+                self.last_caret_screen_pos = Some(caret_pos);
+
+                if has_focus && !hide_caret_and_selection {
+                    let time = ui.input(|i| i.time);
+                    let blink_on = changed || (time * 2.0).fract() < 0.55;
+                    if blink_on {
+                        ui.painter().line_segment(
+                            [caret_rect.left_top(), caret_rect.left_bottom()],
+                            egui::Stroke::new(1.5, cursor_color),
+                        );
+                    }
+                    ui.ctx().output_mut(|o| {
+                        o.ime = Some(egui::output::IMEOutput {
+                            rect: full_rect,
+                            cursor_rect: caret_rect,
+                        });
+                    });
+                }
+
+                if let Some((target_char, align)) = self.pending_scroll_char.take() {
+                    let rect = self.rect_for_char(ui, text_origin, row_height, target_char);
+                    ui.scroll_to_rect(rect.expand(4.0), align);
+                } else if self.scroll_to_cursor || drag_scroll_to_pointer {
+                    self.scroll_to_cursor = false;
+                    ui.scroll_to_rect(caret_rect.expand(4.0), None);
+                }
+
+                // Hovered character index from the single visible wrapped line under pointer.
+                let hovered_char_idx = if response.hovered()
+                    && !changed
+                    && let Some(hover_pos) = response.hover_pos()
+                {
+                    Some(self.char_at_pos(ui, text_origin, row_height, hover_pos))
+                } else {
+                    None
+                };
+
+                self.evict_distant_galleys(first_vis, last_vis);
+
+                output_opt = Some(VirtualEditorOutput {
+                    response,
+                    changed,
+                    has_focus,
+                    cursor_range: Some((self.anchor_char, self.head_char)),
+                    hovered_char_idx,
+                    caret_screen_pos,
+                    line_height: row_height,
+                    text_origin,
+                    visible_lines: first_vis..=last_vis,
+                });
+            });
+
+        output_opt.expect("ScrollArea::show_viewport always runs closure")
+    }
+
+    /// Maps a screen position inside the editor viewport to the nearest rope character index.
+    pub fn char_at_pos(
+        &mut self,
+        ui: &egui::Ui,
+        text_origin: egui::Pos2,
+        _row_height: f32,
+        pos: egui::Pos2,
+    ) -> usize {
+        self.ensure_offsets();
+        let total = self.line_count();
+        let rel_y = (pos.y - text_origin.y).max(0.0);
+        let line_idx = self
+            .line_y_offsets
+            .partition_point(|&y| y <= rel_y)
+            .saturating_sub(1)
+            .min(total.saturating_sub(1));
+        let local_y = (rel_y - self.line_y_offsets[line_idx]).max(0.0);
+        let rel_x = (pos.x - text_origin.x).max(0.0);
+        let galley = self.ensure_line_galley(ui, line_idx);
+        let ccursor = galley.cursor_from_pos(egui::vec2(rel_x, local_y));
+        let col = ccursor
+            .ccursor
+            .index
+            .min(self.line_len_chars_trimmed(line_idx));
+        self.line_to_char(line_idx) + col
+    }
+
+    /// Returns the 1-character caret rect for `char_idx` using its cached wrapped line galley.
+    pub fn rect_for_char(
+        &mut self,
+        ui: &egui::Ui,
+        text_origin: egui::Pos2,
+        row_height: f32,
+        char_idx: usize,
+    ) -> egui::Rect {
+        self.ensure_offsets();
+        let clamped = char_idx.min(self.len_chars());
+        let line_idx = self.char_to_line(clamped);
+        let line_start = self.line_to_char(line_idx);
+        let col = clamped.saturating_sub(line_start);
+        let galley = self.ensure_line_galley(ui, line_idx);
+        let p0 = galley.pos_from_ccursor(egui::text::CCursor::new(col));
+        let p1 = galley.pos_from_ccursor(egui::text::CCursor::new(col + 1));
+        let line_y = text_origin.y + self.line_y_offsets[line_idx];
+        let x0 = p0.min.x;
+        let x1 = if (p1.min.y - p0.min.y).abs() < 1.0 && p1.min.x > p0.min.x {
+            p1.min.x
+        } else {
+            p0.min.x + row_height * 0.55
+        };
+        egui::Rect::from_min_max(
+            egui::pos2(text_origin.x + x0, line_y + p0.min.y),
+            egui::pos2(text_origin.x + x1, line_y + p0.max.y.max(p0.min.y + row_height)),
+        )
+    }
+}

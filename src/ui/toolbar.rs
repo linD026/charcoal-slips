@@ -150,8 +150,9 @@ impl CCslipsApp {
         }
     }
 
-    fn render_toolbar_ai_action(&mut self, ui: &mut egui::Ui, editor_id: egui::Id) {
-        let current_selection = selected_editor_range(ui.ctx(), editor_id);
+    fn render_toolbar_ai_action(&mut self, ui: &mut egui::Ui, _editor_id: egui::Id) {
+        let (sel_start, sel_end) = self.editor.selection_bounds();
+        let current_selection = (sel_start < sel_end).then_some((sel_start, sel_end));
         let ai_triggered = self.shortcuts.check_action(ui.ctx(), AppAction::SendToAi);
 
         let (Some((start, end)), Some(path)) = (current_selection, self.current_file.as_ref()) else {
@@ -171,12 +172,7 @@ impl CCslipsApp {
         .fill(parse_hex(&active_ui.ai_button_bg));
 
         if ui.add(ai_btn).clicked() || ai_triggered {
-            let selected_str: String = self
-                .editor_text
-                .chars()
-                .skip(start)
-                .take(end - start)
-                .collect();
+            let selected_str = self.editor.slice_chars_string(start, end);
             trigger_ai_indexing(
                 self.config.ai.clone(),
                 path.clone(),
@@ -307,13 +303,4 @@ impl CCslipsApp {
             let _ = open::that(p);
         }
     }
-}
-
-/// Returns the non-empty `(start, end)` character selection range of `editor_id`, if any.
-fn selected_editor_range(ctx: &egui::Context, editor_id: egui::Id) -> Option<(usize, usize)> {
-    let state = egui::TextEdit::load_state(ctx, editor_id)?;
-    let range = state.cursor.char_range()?;
-    let start = range.primary.index.min(range.secondary.index);
-    let end = range.primary.index.max(range.secondary.index);
-    (start != end).then_some((start, end))
 }

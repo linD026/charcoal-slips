@@ -40,7 +40,7 @@ impl CCslipsApp {
 
     pub fn save_current_file(&mut self) {
         if let Some(path) = self.current_file.clone() {
-            match fs::write(&path, &self.editor_text) {
+            match fs::write(&path, self.editor.flat_text()) {
                 Ok(_) => {
                     self.append_log(&format!("[FILE] 💾 Saved: {}", path.display()));
                     if path == self.config_path
@@ -197,7 +197,7 @@ impl CCslipsApp {
             }
 
             if let Ok(content) = fs::read_to_string(&path) {
-                self.editor_text = content;
+                self.editor.set_text(&content);
                 self.current_file = Some(path.clone());
                 self.config.editor.last_opened_file = Some(path.to_string_lossy().to_string());
                 self.save_config();
@@ -208,7 +208,7 @@ impl CCslipsApp {
     pub fn close_file(&mut self) {
         if self.current_file.is_some() {
             self.save_current_file();
-            self.editor_text.clear();
+            self.editor.clear();
             self.current_file = None;
             self.config.editor.last_opened_file = None;
             self.save_config();
@@ -299,28 +299,13 @@ impl CCslipsApp {
     // ==========================================
 
     fn char_index_to_line_col(&self, index: usize) -> (usize, usize) {
-        let mut current_idx = 0;
-        for (line_idx, line) in self.editor_text.split('\n').enumerate() {
-            let line_len = line.chars().count();
-            if current_idx + line_len >= index {
-                return (line_idx, index - current_idx);
-            }
-            current_idx += line_len + 1; // +1 accounts for the \n char
-        }
-        (0, 0)
+        let line = self.editor.char_to_line(index);
+        let col = index.saturating_sub(self.editor.line_to_char(line));
+        (line, col)
     }
 
     pub fn line_col_to_char_index(&self, line_idx: usize, col: usize) -> usize {
-        let mut abs_index = 0;
-        for (i, line) in self.editor_text.split('\n').enumerate() {
-            if i < line_idx {
-                abs_index += line.chars().count() + 1;
-            } else if i == line_idx {
-                abs_index += line.chars().count().min(col);
-                break;
-            }
-        }
-        abs_index
+        self.editor.line_col_to_char(line_idx, col)
     }
 
     pub fn handle_vertical_edit_input(&mut self, ctx: &egui::Context, editor_id: egui::Id) {
@@ -340,30 +325,23 @@ impl CCslipsApp {
             if let Some(vc) = self.vertical_cursor {
                 // Restore the native cursor state to the active column before toggling off.
                 let active_idx = self.line_col_to_char_index(vc.active_line, vc.col);
-                set_editor_cursor(ctx, editor_id, active_idx);
-                // Request focus back to the editor immediately
+                self.editor.set_cursor(active_idx, active_idx, true);
                 ctx.memory_mut(|mem| mem.request_focus(editor_id));
 
                 self.vertical_cursor = None;
                 self.append_log("[SYSTEM] Vertical edit mode deactivated.");
             } else {
-                if let Some(state) = egui::TextEdit::load_state(ctx, editor_id) {
-                    let cursor_index = state
-                        .cursor
-                        .char_range()
-                        .map(|r| r.primary.index)
-                        .unwrap_or(0);
-                    let (line, col) = self.char_index_to_line_col(cursor_index);
+                let (_, cursor_index) = self.editor.cursor_range();
+                let (line, col) = self.char_index_to_line_col(cursor_index);
 
-                    self.vertical_cursor = Some(VerticalCursor {
-                        anchor_line: line,
-                        active_line: line,
-                        col,
-                    });
-                    self.scroll_to_vc = true;
-                    self.last_vc_action_time = ctx.input(|i| i.time);
-                    self.append_log("[SYSTEM] Vertical edit mode activated.");
-                }
+                self.vertical_cursor = Some(VerticalCursor {
+                    anchor_line: line,
+                    active_line: line,
+                    col,
+                });
+                self.scroll_to_vc = true;
+                self.last_vc_action_time = ctx.input(|i| i.time);
+                self.append_log("[SYSTEM] Vertical edit mode activated.");
             }
             return;
         }
@@ -377,7 +355,7 @@ impl CCslipsApp {
         let mut restore_focus = false; // Track if we need to manually refocus
         let mut cursor_moved = false;
         let mut text_changed = false;
-        let total_lines = self.editor_text.split('\n').count().max(1);
+        let total_lines = self.editor.line_count();
 
         ctx.input_mut(|i| {
             let mut unhandled = Vec::new();
@@ -462,7 +440,7 @@ impl CCslipsApp {
         if clear_vc {
             // Restore the native cursor position before dropping the state
             let active_idx = self.line_col_to_char_index(vc.active_line, vc.col);
-            set_editor_cursor(ctx, editor_id, active_idx);
+            self.editor.set_cursor(active_idx, active_idx, true);
 
             // Force focus back if exited via keyboard
             if restore_focus {
@@ -472,7 +450,7 @@ impl CCslipsApp {
             self.vertical_cursor = None;
             self.append_log("[SYSTEM] Vertical edit mode deactivated.");
         } else {
-            let new_total = self.editor_text.split('\n').count().max(1);
+            let new_total = self.editor.line_count();
             vc.anchor_line = vc.anchor_line.min(new_total.saturating_sub(1));
             vc.active_line = vc.active_line.min(new_total.saturating_sub(1));
             self.vertical_cursor = Some(vc);
@@ -483,36 +461,22 @@ impl CCslipsApp {
 
                 // Sync the hidden native cursor to keep logic aligned
                 let active_idx = self.line_col_to_char_index(vc.active_line, vc.col);
-                set_editor_cursor(ctx, editor_id, active_idx);
+                self.editor.set_cursor(active_idx, active_idx, false);
             }
         }
     }
 
     fn apply_vertical_insert_text(&mut self, vc: &VerticalCursor, text: &str) -> usize {
-        let lines: Vec<&str> = self.editor_text.split('\n').collect();
-        let mut new_text = String::new();
         let resulting_col = vc.col + text.chars().count();
-
         let start_l = vc.anchor_line.min(vc.active_line);
-        let end_l = vc.anchor_line.max(vc.active_line);
+        let end_l = vc.anchor_line.max(vc.active_line).min(self.editor.line_count().saturating_sub(1));
 
-        for (idx, line) in lines.iter().enumerate() {
-            if idx >= start_l && idx <= end_l {
-                let char_count = line.chars().count();
-                let insert_pos = char_count.min(vc.col);
-
-                let (left, right) = split_at_char_index(line, insert_pos);
-                new_text.push_str(left);
-                new_text.push_str(text);
-                new_text.push_str(right);
-            } else {
-                new_text.push_str(line);
-            }
-            if idx < lines.len() - 1 {
-                new_text.push('\n');
-            }
+        for line_idx in (start_l..=end_l).rev() {
+            let line_start = self.editor.line_to_char(line_idx);
+            let line_len = self.editor.line_len_chars_trimmed(line_idx);
+            let insert_pos = line_start + line_len.min(vc.col);
+            self.editor.replace_char_range(insert_pos, insert_pos, text, true);
         }
-        self.editor_text = new_text;
         resulting_col
     }
 
@@ -520,34 +484,19 @@ impl CCslipsApp {
         if vc.col == 0 {
             return 0;
         }
-        let lines: Vec<&str> = self.editor_text.split('\n').collect();
-        let mut new_text = String::new();
         let resulting_col = vc.col.saturating_sub(1);
-
         let start_l = vc.anchor_line.min(vc.active_line);
-        let end_l = vc.anchor_line.max(vc.active_line);
+        let end_l = vc.anchor_line.max(vc.active_line).min(self.editor.line_count().saturating_sub(1));
 
-        for (idx, line) in lines.iter().enumerate() {
-            if idx >= start_l && idx <= end_l {
-                let char_count = line.chars().count();
-                let remove_pos = char_count.min(vc.col);
-
-                if remove_pos > 0 {
-                    let (left, right) = split_at_char_index(line, remove_pos);
-                    let left_trimmed = slice_chars(left, 0, left.chars().count() - 1);
-                    new_text.push_str(left_trimmed);
-                    new_text.push_str(right);
-                } else {
-                    new_text.push_str(line);
-                }
-            } else {
-                new_text.push_str(line);
-            }
-            if idx < lines.len() - 1 {
-                new_text.push('\n');
+        for line_idx in (start_l..=end_l).rev() {
+            let line_start = self.editor.line_to_char(line_idx);
+            let line_len = self.editor.line_len_chars_trimmed(line_idx);
+            let remove_col = line_len.min(vc.col);
+            if remove_col > 0 {
+                let del_end = line_start + remove_col;
+                self.editor.replace_char_range(del_end - 1, del_end, "", true);
             }
         }
-        self.editor_text = new_text;
         resulting_col
     }
 
@@ -588,20 +537,11 @@ impl CCslipsApp {
                         } else {
                             self.search_state.is_active = true;
                             self.search_state.focus_find = true;
-                            if let Some(state) = egui::TextEdit::load_state(ctx, editor_id) {
-                                if let Some(range) = state.cursor.char_range() {
-                                    let start = range.primary.index.min(range.secondary.index);
-                                    let end = range.primary.index.max(range.secondary.index);
-                                    if start != end {
-                                        self.search_state.find_query = self
-                                            .editor_text
-                                            .chars()
-                                            .skip(start)
-                                            .take(end - start)
-                                            .collect();
-                                        self.perform_search(false, true);
-                                    }
-                                }
+                            let (start, end) = self.editor.selection_bounds();
+                            if start != end {
+                                self.search_state.find_query =
+                                    self.editor.slice_chars_string(start, end);
+                                self.perform_search(false, true);
                             }
                         }
                     }
@@ -627,27 +567,21 @@ impl CCslipsApp {
             }
         }
 
-        if self.shortcuts.check_action(ctx, AppAction::BoldText)
-            && let Some(state) = egui::TextEdit::load_state(ctx, editor_id)
-            && let Some(range) = state.cursor.char_range()
-        {
-            let start_char = range.primary.index.min(range.secondary.index);
-            let end_char = range.primary.index.max(range.secondary.index);
-            let start_byte = char_to_byte_index(&self.editor_text, start_char);
-            let end_byte = char_to_byte_index(&self.editor_text, end_char);
-
-            let new_char_pos = if start_byte != end_byte {
-                // Wrap selected text in \textbf{...}
-                let replacement = format!("\\textbf{{{}}}", &self.editor_text[start_byte..end_byte]);
-                self.editor_text
-                    .replace_range(start_byte..end_byte, &replacement);
-                start_char + replacement.chars().count()
+        if self.shortcuts.check_action(ctx, AppAction::BoldText) {
+            let (start_char, end_char) = self.editor.selection_bounds();
+            let new_char_pos = if start_char != end_char {
+                let selected = self.editor.slice_chars_string(start_char, end_char);
+                let replacement = format!("\\textbf{{{}}}", selected);
+                let len = replacement.chars().count();
+                self.editor
+                    .replace_char_range(start_char, end_char, &replacement, true);
+                start_char + len
             } else {
-                // Insert empty \textbf{} and place cursor inside braces
-                self.editor_text.insert_str(start_byte, "\\textbf{}");
+                self.editor
+                    .replace_char_range(start_char, start_char, "\\textbf{}", true);
                 start_char + 8
             };
-            set_editor_cursor(ctx, editor_id, new_char_pos);
+            self.editor.set_cursor(new_char_pos, new_char_pos, true);
         }
 
         // Only consume Ctrl+Enter globally when no autocomplete popup wants Ctrl+Enter first.
@@ -663,36 +597,6 @@ fn pdf_settings_changed(a: &CCslipsConfig, b: &CCslipsConfig) -> bool {
     a.build.pdf_path != b.build.pdf_path
         || a.build.working_directory != b.build.working_directory
         || a.build.pdfium_lib_path != b.build.pdfium_lib_path
-}
-
-/// Moves the editor's `TextEdit` caret to `char_idx` (zero-width selection).
-fn set_editor_cursor(ctx: &egui::Context, editor_id: egui::Id, char_idx: usize) {
-    if let Some(mut state) = egui::TextEdit::load_state(ctx, editor_id) {
-        let ccursor = egui::text::CCursor::new(char_idx);
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
-        egui::TextEdit::store_state(ctx, editor_id, state);
-    }
-}
-
-/// Maps a UTF-8 character index to its corresponding byte offset in `s` (clamped to `s.len()`).
-fn char_to_byte_index(s: &str, char_idx: usize) -> usize {
-    s.char_indices()
-        .nth(char_idx)
-        .map(|(i, _)| i)
-        .unwrap_or(s.len())
-}
-
-// Helpers for safe multi-byte unicode string slicing
-fn split_at_char_index(s: &str, char_idx: usize) -> (&str, &str) {
-    s.split_at(char_to_byte_index(s, char_idx))
-}
-
-fn slice_chars(s: &str, start: usize, end: usize) -> &str {
-    let start_byte = char_to_byte_index(s, start);
-    let end_byte = char_to_byte_index(s, end);
-    &s[start_byte..end_byte]
 }
 
 #[cfg(test)]

@@ -89,7 +89,7 @@ impl CCslipsApp {
                     if let Some(current) = &self.current_file
                         && current.starts_with(&path)
                     {
-                        self.editor_text.clear();
+                        self.editor.clear();
                         self.current_file = None;
                         self.config.editor.last_opened_file = None;
                         self.save_config();

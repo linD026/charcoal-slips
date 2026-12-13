@@ -303,10 +303,11 @@ impl CCslipsApp {
         preserve_replace_progress: bool,
     ) {
         let working_dir = PathBuf::from(&self.config.build.working_directory);
+        let active_text = self.editor.flat_text().to_string();
         run_workspace_search(
             &mut self.search_state,
             self.current_file.as_deref(),
-            &self.editor_text,
+            &active_text,
             &working_dir,
             keep_proximity,
             preserve_replace_progress,
@@ -353,10 +354,10 @@ impl CCslipsApp {
         if self.current_file.as_deref() != Some(file) && file.exists() {
             // Persist live editor edits before switching to another file.
             if let Some(path) = &self.current_file {
-                let _ = fs::write(path, &self.editor_text);
+                let _ = fs::write(path, self.editor.flat_text());
             }
             if let Ok(content) = fs::read_to_string(file) {
-                self.editor_text = content;
+                self.editor.set_text(&content);
                 self.current_file = Some(file.to_path_buf());
             }
         }
@@ -375,13 +376,13 @@ impl CCslipsApp {
 
         let current_order = self.search_state.current_match_idx;
         let match_item = self.search_state.matches[current_order].clone();
-        let total_chars = self.editor_text.chars().count();
+        let total_chars = self.editor.len_chars();
         let mut did_replace = false;
 
         if match_item.start <= total_chars && match_item.end <= total_chars {
-            let before: String = self.editor_text.chars().take(match_item.start).collect();
-            let after: String = self.editor_text.chars().skip(match_item.end).collect();
-            self.editor_text = format!("{}{}{}", before, self.search_state.replace_query, after);
+            let replacement = self.search_state.replace_query.clone();
+            self.editor
+                .replace_char_range(match_item.start, match_item.end, &replacement, true);
             did_replace = true;
         }
 
@@ -429,7 +430,7 @@ impl CCslipsApp {
         if self.search_state.search_all_files {
             // Flush live buffer first so disk-backed workspace replacement stays consistent.
             if let Some(path) = &self.current_file {
-                let _ = fs::write(path, &self.editor_text);
+                let _ = fs::write(path, self.editor.flat_text());
             }
 
             let files = collect_workspace_files(
@@ -446,17 +447,20 @@ impl CCslipsApp {
                     let new_content = content.replace(&query, &replace_with);
                     let _ = fs::write(&path, &new_content);
                     if self.current_file.as_ref() == Some(&path) {
-                        self.editor_text = new_content;
+                        self.editor.set_text(&new_content);
                     }
                     self.search_state.record_file_replaced(&path, count);
                     self.notify_file_event(crate::fileops::FileEventKind::Saved, Some(&path));
                 }
             }
         } else {
-            let count = self.editor_text.matches(&query).count();
+            let current = self.editor.flat_text().to_string();
+            let count = current.matches(&query).count();
             if count > 0 {
                 let file = self.current_file.clone().unwrap_or_default();
-                self.editor_text = self.editor_text.replace(&query, &replace_with);
+                let replaced = current.replace(&query, &replace_with);
+                let total = self.editor.len_chars();
+                self.editor.replace_char_range(0, total, &replaced, true);
                 self.search_state.record_file_replaced(&file, count);
             }
         }
