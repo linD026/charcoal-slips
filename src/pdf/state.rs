@@ -765,7 +765,7 @@ impl PdfViewerState {
                     && let Some(meta) = self.metadata_cache.page_metadata.get(&page_index)
                 {
                     let words = synctex::word_context_at(&meta.chars, char_idx, 4);
-                    if let Some(fallback) = synctex::plain_pdf_fallback_jump(
+                    if let Some(fallback) = crate::search::pdf_sync::plain_pdf_fallback_jump(
                         &words,
                         active_file,
                         active_text,

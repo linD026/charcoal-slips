@@ -8,7 +8,8 @@
 //! - Editor Buffer (`src/main.rs`, `src/ui/central_panel.rs`)
 //! - Terminal Output Log (`src/main.rs`, `src/actions.rs`, `src/ui/right_panel.rs`)
 //! - BibTeX & LaTeX Label Caches (`src/autocomplete.rs`: `BibCache`, `LabelCache`)
-//! - Editor Search Matches (`src/search_replace.rs`: `SearchState`)
+//! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/search_window.rs`)
+//! - PDF Sync Text Search (`src/search/pdf_sync.rs`)
 //! - AI Index Entries (`src/ai.rs`: `IndexEntry` list in `CCslipsApp`)
 //! - PDF GPU Textures, Page Text/Link Metadata & Search (`src/pdf/state.rs`, `src/ui/pdf_panel.rs`)
 //! - SyncTeX Sidecar Cache (`src/pdf/state.rs`, `src/pdf/synctex.rs`)
@@ -380,7 +381,7 @@ pub fn render_monitor_view(
 mod tests {
     use super::*;
     use crate::autocomplete::{BibCache, LabelCache};
-    use crate::search_replace::{SearchResult, SearchState};
+    use crate::search::{SearchResult, SearchState};
     use std::path::PathBuf;
 
     #[test]

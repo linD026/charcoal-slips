@@ -600,7 +600,6 @@ impl CCslipsApp {
                             self.pdf_state.search_open = true;
                             self.pdf_state.focus_search_input = true;
                         } else {
-                            self.config.ui.show_left_panel = true;
                             self.search_state.is_active = true;
                             self.search_state.focus_find = true;
                             if let Some(state) = egui::TextEdit::load_state(ctx, editor_id) {
@@ -637,7 +636,7 @@ impl CCslipsApp {
         } else if self.search_state.is_active && self.active_menu.is_none() {
             if self.shortcuts.check_action(ctx, AppAction::AbortOrClose) {
                 self.search_state.is_active = false;
-                self.search_state.matches.clear();
+                self.search_state.reset_results();
                 ctx.memory_mut(|mem| mem.request_focus(editor_id));
             }
         }

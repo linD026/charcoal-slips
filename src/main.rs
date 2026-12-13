@@ -5,7 +5,7 @@ mod config;
 mod fileops;
 mod monitor;
 mod pdf;
-mod search_replace;
+mod search;
 mod shortcuts;
 mod syntax_highlights;
 mod ui;
@@ -13,7 +13,7 @@ mod ui;
 use ai::*;
 use autocomplete::*;
 use config::{CCslipsConfig, parse_hex};
-use search_replace::*;
+use search::*;
 
 use fileops::FileOperation;
 use pdf::{BuildStatus, PdfViewerState};
@@ -337,6 +337,7 @@ impl eframe::App for CCslipsApp {
         // Render Floating Overlays (Always Last!)
         self.render_help_window(ctx);
         self.render_settings_window(ctx);
+        self.render_search_window(ctx);
         self.render_file_operation_modal(ctx);
     }
 }

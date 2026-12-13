@@ -131,39 +131,27 @@ impl CCslipsApp {
             &strip,
             |_ui| {},
             |ui| {
-                if self.search_state.is_active {
-                    egui::TopBottomPanel::bottom("search_replace_panel")
-                        .resizable(false)
-                        .show_inside(ui, |ui| {
-                            ui.add_space(4.0);
-                            self.render_search_replace_panel(ui);
-                            ui.add_space(4.0);
-                        });
-                }
-
-                egui::CentralPanel::default().show_inside(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        if let Some(action) = render_dir_tree(
-                            ui,
-                            Path::new(&self.config.build.working_directory),
-                            &self.current_file,
-                        ) {
-                            match action {
-                                TreeAction::OpenFile(path) => self.open_file(path, false),
-                                TreeAction::CreateFile(path) => {
-                                    self.active_file_op = FileOperation::CreateFile(path);
-                                    self.file_op_input.clear();
-                                }
-                                TreeAction::CreateDir(path) => {
-                                    self.active_file_op = FileOperation::CreateDir(path);
-                                    self.file_op_input.clear();
-                                }
-                                TreeAction::Delete(path) => {
-                                    self.active_file_op = FileOperation::Delete(path);
-                                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if let Some(action) = render_dir_tree(
+                        ui,
+                        Path::new(&self.config.build.working_directory),
+                        &self.current_file,
+                    ) {
+                        match action {
+                            TreeAction::OpenFile(path) => self.open_file(path, false),
+                            TreeAction::CreateFile(path) => {
+                                self.active_file_op = FileOperation::CreateFile(path);
+                                self.file_op_input.clear();
+                            }
+                            TreeAction::CreateDir(path) => {
+                                self.active_file_op = FileOperation::CreateDir(path);
+                                self.file_op_input.clear();
+                            }
+                            TreeAction::Delete(path) => {
+                                self.active_file_op = FileOperation::Delete(path);
                             }
                         }
-                    });
+                    }
                 });
             },
         );
@@ -171,8 +159,10 @@ impl CCslipsApp {
         self.config.ui.show_left_panel = is_open;
         self.config.ui.left_panel_width = width;
         if res.strip_clicked == Some(1) {
-            self.search_state.is_active = true;
-            self.search_state.focus_find = true;
+            self.search_state.is_active = !self.search_state.is_active;
+            if self.search_state.is_active {
+                self.search_state.focus_find = true;
+            }
         }
         if res.toggled {
             self.save_config();

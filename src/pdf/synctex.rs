@@ -1,12 +1,11 @@
-//! PDF -> Editor source lookup via SyncTeX and plain-PDF text fallback.
+//! PDF -> Editor source lookup via SyncTeX.
 //!
 //! Uses pure-Rust `synctex-parser` as primary (with system `synctex` CLI fallback)
 //! when a `.synctex.gz` companion exists; when no SyncTeX sidecar is available,
-//! falls back to word-context matching across the active editor buffer and workspace
-//! `.tex` files using PDFium's extracted word boxes.
+//! callers invoke [`crate::search::pdf_sync::plain_pdf_fallback_jump`] using
+//! word-context windows extracted by [`word_context_at`].
 
 use crate::pdf::worker::PdfCharInfo;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use synctex_parser::{InversePoint, Operation, SyncTeXCache, resolve_inverse_with_cache};
@@ -142,176 +141,6 @@ pub fn word_context_at(chars: &[PdfCharInfo], char_idx: usize, radius: usize) ->
     }
 }
 
-/// Searches the active editor buffer first, then workspace `.tex` files, for `ctx`.
-/// Tries full phrase first and falls back to shorter sub-phrases containing `target_offset`,
-/// landing at the beginning of the target word/sentence without selecting text.
-pub fn plain_pdf_fallback_jump(
-    ctx: &WordContext,
-    active_file: Option<&Path>,
-    active_text: &str,
-    working_dir: &Path,
-) -> Option<InverseJumpResult> {
-    if ctx.words.is_empty() || ctx.target_offset >= ctx.words.len() {
-        return None;
-    }
-
-    // Try progressively shorter word windows that always include `target_offset`.
-    let mut candidates: Vec<(&[String], usize)> = Vec::new();
-    for len in (1..=ctx.words.len()).rev() {
-        for start in 0..=ctx.words.len() - len {
-            let end = start + len;
-            if ctx.target_offset < start || ctx.target_offset >= end {
-                continue;
-            }
-            let slice = &ctx.words[start..end];
-            if len == 1 && slice[0].chars().count() < 3 && ctx.words.len() > 1 {
-                continue;
-            }
-            candidates.push((slice, ctx.target_offset - start));
-        }
-    }
-
-    if let Some(cur_path) = active_file {
-        for &(words, target_in_window) in &candidates {
-            if let Some((line, col)) = find_words_in_tex(active_text, words, target_in_window) {
-                return Some(InverseJumpResult {
-                    file: cur_path.to_path_buf(),
-                    line,
-                    column: col,
-                    used_fallback: true,
-                });
-            }
-        }
-    }
-
-    let mut tex_files: Vec<PathBuf> = walkdir::WalkDir::new(working_dir)
-        .into_iter()
-        .flatten()
-        .map(|e| e.into_path())
-        .filter(|p| {
-            p.is_file()
-                && p.extension().and_then(|e| e.to_str()) == Some("tex")
-                && active_file != Some(p.as_path())
-                && !p.components().any(|c| {
-                    let s = c.as_os_str().to_string_lossy();
-                    (s.starts_with('.') && s != ".") || s == "target"
-                })
-        })
-        .collect();
-    tex_files.sort();
-
-    for path in tex_files {
-        let Ok(content) = fs::read_to_string(&path) else {
-            continue;
-        };
-        for &(words, target_in_window) in &candidates {
-            if let Some((line, col)) = find_words_in_tex(&content, words, target_in_window) {
-                return Some(InverseJumpResult {
-                    file: path,
-                    line,
-                    column: col,
-                    used_fallback: true,
-                });
-            }
-        }
-    }
-
-    None
-}
-
-/// Finds `words` inside LaTeX `source` ignoring whitespace differences and inline `\cmd{...}`
-/// boundaries, returning 1-based `(line, column)` at the start of `words[target_in_window]`.
-fn find_words_in_tex(
-    source: &str,
-    words: &[String],
-    target_in_window: usize,
-) -> Option<(u32, u32)> {
-    let normalize_word = |w: &str| -> Vec<char> {
-        w.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
-
-    let mut target_chars: Vec<char> = Vec::new();
-    let mut prefix_alnum_len = 0usize;
-    for (idx, w) in words.iter().enumerate() {
-        let nw = normalize_word(w);
-        if idx < target_in_window {
-            prefix_alnum_len += nw.len();
-        }
-        target_chars.extend(nw);
-    }
-    if target_chars.is_empty() {
-        return None;
-    }
-
-    // Build an alphanumeric-only normalized projection of `source` paired with original byte offsets,
-    // skipping `%` comment lines and `\command` names (keeping brace-enclosed prose arguments).
-    let mut norm_chars: Vec<char> = Vec::with_capacity(source.len() / 2);
-    let mut norm_bytes: Vec<usize> = Vec::with_capacity(source.len() / 2);
-
-    let bytes = source.as_bytes();
-    let mut idx = 0usize;
-    let mut in_comment = false;
-    while idx < bytes.len() {
-        let ch = source[idx..].chars().next()?;
-        let ch_len = ch.len_utf8();
-        if ch == '\n' {
-            in_comment = false;
-            idx += ch_len;
-            continue;
-        }
-        if in_comment {
-            idx += ch_len;
-            continue;
-        }
-        if ch == '%' && (idx == 0 || bytes[idx - 1] != b'\\') {
-            in_comment = true;
-            idx += ch_len;
-            continue;
-        }
-        if ch == '\\' {
-            // Skip the LaTeX command name (letters), leaving any subsequent `{prose}` intact.
-            idx += ch_len;
-            while idx < bytes.len() {
-                let next = source[idx..].chars().next()?;
-                if next.is_ascii_alphabetic() {
-                    idx += next.len_utf8();
-                } else {
-                    break;
-                }
-            }
-            continue;
-        }
-        if ch.is_alphanumeric() {
-            for lc in ch.to_lowercase() {
-                norm_chars.push(lc);
-                norm_bytes.push(idx);
-            }
-        }
-        idx += ch_len;
-    }
-
-    if target_chars.len() > norm_chars.len() {
-        return None;
-    }
-
-    let match_pos = norm_chars
-        .windows(target_chars.len())
-        .position(|win| win == target_chars.as_slice())?;
-
-    let target_norm_pos = (match_pos + prefix_alnum_len).min(norm_bytes.len() - 1);
-    let start_byte = norm_bytes[target_norm_pos];
-
-    let prefix = &source[..start_byte];
-    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32 + 1;
-    let line_start = prefix.rfind('\n').map(|p| p + 1).unwrap_or(0);
-    let col = source[line_start..start_byte].chars().count() as u32 + 1;
-
-    Some((line, col))
-}
-
 fn inverse_search_cli(
     pdf_path: &Path,
     page_1based: u32,
@@ -382,7 +211,6 @@ fn parse_synctex_edit_output(output: &str) -> Option<InverseJumpResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pdf::transform::PdfBox;
 
     #[test]
     fn parses_synctex_edit_cli_output() {
@@ -401,38 +229,5 @@ SyncTeX result end
         assert_eq!(res.line, 42);
         assert_eq!(res.column, 7);
         assert!(!res.used_fallback);
-    }
-
-    #[test]
-    fn word_context_and_plain_pdf_fallback_find_latex_prose() {
-        let b = PdfBox {
-            left: 0.0,
-            bottom: 0.0,
-            right: 5.0,
-            top: 5.0,
-        };
-        let chars: Vec<PdfCharInfo> = "distributed consensus latency"
-            .chars()
-            .map(|ch| PdfCharInfo { ch, rect: b })
-            .collect();
-        // Clicking inside "consensus" (index 14) should target "consensus" (offset 1), not "distributed".
-        let ctx = word_context_at(&chars, 14, 3);
-        assert_eq!(ctx.words, vec!["distributed", "consensus", "latency"]);
-        assert_eq!(ctx.target_offset, 1);
-
-        let tex = "% comment distributed consensus\n\\section{Introduction}\nWe measure \\textbf{distributed consensus} latency here.\n";
-        let hit = plain_pdf_fallback_jump(
-            &ctx,
-            Some(Path::new("main.tex")),
-            tex,
-            Path::new("."),
-        )
-        .expect("should match inside LaTeX markup");
-        assert_eq!(hit.line, 3);
-        // Column should point at 'c' of "consensus", not 'd' of "distributed".
-        let line3 = tex.lines().nth(2).unwrap();
-        let expected_col = line3.find("consensus").unwrap() as u32 + 1;
-        assert_eq!(hit.column, expected_col);
-        assert!(hit.used_fallback);
     }
 }
