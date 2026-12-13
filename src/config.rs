@@ -152,6 +152,17 @@ pub struct UiConfig {
     pub dark_theme: ThemeConfig,
 }
 
+impl UiConfig {
+    /// Returns the active color palette (`dark_theme` or `light_theme`) based on `dark_mode`.
+    pub fn active_theme(&self) -> &ThemeConfig {
+        if self.dark_mode {
+            &self.dark_theme
+        } else {
+            &self.light_theme
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CCslipsConfig {
     pub ai: AiConfig,

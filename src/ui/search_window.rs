@@ -5,6 +5,7 @@
 //! Backing search/replace execution lives in [`crate::search`].
 
 use crate::CCslipsApp;
+use crate::ui::panel::{cycle_match_index, render_match_navigator};
 use eframe::egui;
 use std::path::Path;
 
@@ -69,9 +70,11 @@ impl CCslipsApp {
                             self.perform_search(false, true);
                         } else if !self.search_state.matches.is_empty() {
                             self.search_state.has_reached_end = false;
-                            self.search_state.current_match_idx =
-                                (self.search_state.current_match_idx + 1)
-                                    % self.search_state.matches.len();
+                            self.search_state.current_match_idx = cycle_match_index(
+                                self.search_state.current_match_idx,
+                                self.search_state.matches.len(),
+                                true,
+                            );
                             self.jump_to_current_match();
                         }
                         find_res.request_focus();
@@ -131,47 +134,15 @@ impl CCslipsApp {
 
                 // --- Navigation & Scope Controls ---
                 ui.horizontal(|ui| {
-                    let match_text = if self.search_state.matches.is_empty() {
-                        "0/0".to_string()
-                    } else if self.search_state.has_reached_end {
-                        format!("End ({} left)", self.search_state.matches.len())
-                    } else {
-                        format!(
-                            "{}/{}",
-                            self.search_state.current_match_idx + 1,
-                            self.search_state.matches.len()
-                        )
-                    };
-
-                    let nav_enabled =
-                        !self.search_state.query_modified && !self.search_state.matches.is_empty();
-
-                    if ui
-                        .add_enabled(nav_enabled, egui::Button::new("△"))
-                        .on_hover_text("Previous Match")
-                        .clicked()
-                    {
+                    if let Some(target_idx) = render_match_navigator(
+                        ui,
+                        self.search_state.current_match_idx,
+                        self.search_state.matches.len(),
+                        !self.search_state.query_modified,
+                        self.search_state.has_reached_end,
+                    ) {
                         self.search_state.has_reached_end = false;
-                        self.search_state.current_match_idx =
-                            if self.search_state.current_match_idx == 0 {
-                                self.search_state.matches.len() - 1
-                            } else {
-                                self.search_state.current_match_idx - 1
-                            };
-                        self.jump_to_current_match();
-                    }
-
-                    ui.label(match_text);
-
-                    if ui
-                        .add_enabled(nav_enabled, egui::Button::new("▽"))
-                        .on_hover_text("Next Match")
-                        .clicked()
-                    {
-                        self.search_state.has_reached_end = false;
-                        self.search_state.current_match_idx = (self.search_state.current_match_idx
-                            + 1)
-                            % self.search_state.matches.len();
+                        self.search_state.current_match_idx = target_idx;
                         self.jump_to_current_match();
                     }
 

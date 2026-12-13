@@ -3,7 +3,6 @@ use crate::fileops::FileOperation;
 use crate::ui::panel::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use eframe::egui;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 // Action enum to handle right-clicks and regular clicks
@@ -20,26 +19,8 @@ pub fn render_dir_tree(
     current_file: &Option<PathBuf>,
 ) -> Option<TreeAction> {
     let mut action = None;
-    if let Ok(entries) = fs::read_dir(path) {
-        let mut dirs = Vec::new();
-        let mut files = Vec::new();
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .starts_with('.')
-            {
-                continue;
-            }
-            if p.is_dir() {
-                dirs.push(p);
-            } else {
-                files.push(p);
-            }
-        }
-        dirs.sort();
-        files.sort();
+    let (dirs, files) = crate::fileops::list_sorted_dir_entries(path, None, false);
+    if !dirs.is_empty() || !files.is_empty() {
 
         for d in dirs {
             let name = d

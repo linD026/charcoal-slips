@@ -213,19 +213,10 @@ impl CCslipsApp {
         let font = egui::FontId::monospace(self.config.editor.font_size);
         let font_size = self.config.editor.font_size;
 
-        let (syntax_theme, gutter_color, editor_selection_bg) = if self.config.ui.dark_mode {
-            (
-                self.config.ui.dark_theme.syntax.clone(),
-                parse_hex(&self.config.ui.dark_theme.ui.gutter_text),
-                parse_hex(&self.config.ui.dark_theme.ui.editor_selection_bg),
-            )
-        } else {
-            (
-                self.config.ui.light_theme.syntax.clone(),
-                parse_hex(&self.config.ui.light_theme.ui.gutter_text),
-                parse_hex(&self.config.ui.light_theme.ui.editor_selection_bg),
-            )
-        };
+        let active_theme = self.config.ui.active_theme();
+        let syntax_theme = active_theme.syntax.clone();
+        let gutter_color = parse_hex(&active_theme.ui.gutter_text);
+        let editor_selection_bg = parse_hex(&active_theme.ui.editor_selection_bg);
 
         let label_cmds = self.config.editor.label_cmds.clone();
 
@@ -342,11 +333,7 @@ impl CCslipsApp {
         }
 
         if let Some(vc) = &self.vertical_cursor {
-            let cursor_color = if self.config.ui.dark_mode {
-                parse_hex(&self.config.ui.dark_theme.ui.cursor)
-            } else {
-                parse_hex(&self.config.ui.light_theme.ui.cursor)
-            };
+            let cursor_color = parse_hex(&self.config.ui.active_theme().ui.cursor);
             let time = ui.input(|i| i.time);
             let time_since_action = time - self.last_vc_action_time;
             let blink_on = if time_since_action < 0.5 {
@@ -403,11 +390,7 @@ impl CCslipsApp {
             let current_file_path = self.current_file.clone().unwrap_or_default();
             let painter = ui.painter();
 
-            let theme = if self.config.ui.dark_mode {
-                &self.config.ui.dark_theme
-            } else {
-                &self.config.ui.light_theme
-            };
+            let theme = self.config.ui.active_theme();
             let c_match = parse_hex(&theme.search.match_bg);
             let c_current = parse_hex(&theme.search.current_match_bg);
 
@@ -443,12 +426,7 @@ impl CCslipsApp {
                     if let Some((m1, m2)) =
                         find_matching_brackets(&self.editor_text, range.primary.index)
                     {
-                        let syntax_theme = if self.config.ui.dark_mode {
-                            &self.config.ui.dark_theme.syntax
-                        } else {
-                            &self.config.ui.light_theme.syntax
-                        };
-                        let bracket_color = parse_hex(&syntax_theme.bracket);
+                        let bracket_color = parse_hex(&self.config.ui.active_theme().syntax.bracket);
 
                         let start1 = output.galley.pos_from_ccursor(egui::text::CCursor::new(m1));
                         let end1 = output

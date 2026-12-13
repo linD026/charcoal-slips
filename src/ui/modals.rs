@@ -1,32 +1,13 @@
 use crate::CCslipsApp;
-use crate::fileops::FileOperation;
+use crate::fileops::{FileOperation, list_sorted_dir_entries};
 use eframe::egui;
 use std::collections::HashSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 // Renders a checkbox tree for the delete modal
 pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet<PathBuf>) {
-    if let Ok(entries) = fs::read_dir(path) {
-        let mut dirs = Vec::new();
-        let mut files = Vec::new();
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .starts_with('.')
-            {
-                continue;
-            }
-            if p.is_dir() {
-                dirs.push(p);
-            } else {
-                files.push(p);
-            }
-        }
-        dirs.sort();
-        files.sort();
+    let (dirs, files) = list_sorted_dir_entries(path, None, false);
+    if !dirs.is_empty() || !files.is_empty() {
 
         for d in dirs {
             let name = d
@@ -75,39 +56,23 @@ pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet
 
 // Renders a radio-button tree for selecting a target directory
 pub fn render_select_dir_tree(ui: &mut egui::Ui, path: &Path, selected: &mut PathBuf) {
-    if let Ok(entries) = fs::read_dir(path) {
-        let mut dirs = Vec::new();
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir()
-                && !p
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .starts_with('.')
-            {
-                dirs.push(p);
+    let (dirs, _) = list_sorted_dir_entries(path, None, false);
+    for d in dirs {
+        let name = d
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        ui.horizontal(|ui| {
+            if ui.radio(*selected == d, "").clicked() {
+                *selected = d.clone();
             }
-        }
-        dirs.sort();
-
-        for d in dirs {
-            let name = d
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            ui.horizontal(|ui| {
-                if ui.radio(*selected == d, "").clicked() {
-                    *selected = d.clone();
-                }
-                egui::CollapsingHeader::new(format!("📁 {}", name))
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        render_select_dir_tree(ui, &d, selected);
-                    });
-            });
-        }
+            egui::CollapsingHeader::new(format!("📁 {}", name))
+                .default_open(false)
+                .show(ui, |ui| {
+                    render_select_dir_tree(ui, &d, selected);
+                });
+        });
     }
 }
 

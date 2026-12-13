@@ -1,4 +1,5 @@
 // backend
+use crate::fileops::{collect_workspace_files, list_sorted_dir_entries};
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use regex::Regex;
 use std::collections::HashMap;
@@ -6,7 +7,6 @@ use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use walkdir;
 
 // frontend
 use crate::CCslipsApp;
@@ -21,94 +21,113 @@ pub enum AutocompleteContext {
     None,
 }
 
-/// Computes `(file_count, item_count, est_bytes)` for a path-keyed string-list cache.
-fn path_vec_cache_metrics(
-    files: &HashMap<PathBuf, (SystemTime, Vec<String>)>,
-) -> (usize, usize, usize) {
-    let num_files = files.len();
-    let mut num_items = 0usize;
-    let mut bytes = 0usize;
-    for (path, (_, items)) in files {
-        num_items += items.len();
-        bytes += size_of::<PathBuf>()
-            + path.as_os_str().len()
-            + size_of::<SystemTime>()
-            + items.iter().map(|s| size_of::<String>() + s.len()).sum::<usize>();
+/// Shared mtime-invalidated cache storing extracted string tokens per workspace file path.
+#[derive(Default)]
+struct MtimeStringCache {
+    files: HashMap<PathBuf, (SystemTime, Vec<String>)>,
+}
+
+impl MtimeStringCache {
+    fn new() -> Self {
+        Self::default()
     }
-    (num_files, num_items, bytes)
+
+    fn clear(&mut self) {
+        self.files.clear();
+    }
+
+    fn counts_and_bytes(&self) -> (usize, usize, usize) {
+        let num_files = self.files.len();
+        let mut num_items = 0usize;
+        let mut bytes = 0usize;
+        for (path, (_, items)) in &self.files {
+            num_items += items.len();
+            bytes += size_of::<PathBuf>()
+                + path.as_os_str().len()
+                + size_of::<SystemTime>()
+                + items.iter().map(|s| size_of::<String>() + s.len()).sum::<usize>();
+        }
+        (num_files, num_items, bytes)
+    }
+
+    fn resource_metrics(&self, item_label: &'static str, file_suffix: &str) -> ResourceMetrics {
+        let (files, item_count, bytes) = self.counts_and_bytes();
+        ResourceMetrics {
+            item_count,
+            item_label,
+            bytes,
+            detail: Some(format!("{} {} files", files, file_suffix)),
+        }
+    }
+
+    fn collect_sorted(
+        &mut self,
+        paths: Vec<PathBuf>,
+        mut extract: impl FnMut(&str) -> Vec<String>,
+    ) -> Vec<String> {
+        let mut all_items = Vec::new();
+        for path in paths {
+            let modified = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+
+            let needs_update = match self.files.get(&path) {
+                Some((last_mod, _)) => *last_mod < modified,
+                None => true,
+            };
+
+            if needs_update && let Ok(content) = fs::read_to_string(&path) {
+                let extracted = extract(&content);
+                self.files.insert(path.clone(), (modified, extracted));
+            }
+            if let Some((_, cached)) = self.files.get(&path) {
+                all_items.extend(cached.iter().cloned());
+            }
+        }
+        all_items.sort();
+        all_items.dedup();
+        all_items
+    }
 }
 
 pub struct BibCache {
-    files: HashMap<PathBuf, (SystemTime, Vec<String>)>,
+    cache: MtimeStringCache,
 }
 
 impl BibCache {
     pub fn new() -> Self {
         Self {
-            files: HashMap::new(),
+            cache: MtimeStringCache::new(),
         }
     }
 
     pub fn get_metrics(&self) -> (usize, usize) {
-        let (num_files, num_keys, _) = path_vec_cache_metrics(&self.files);
+        let (num_files, num_keys, _) = self.cache.counts_and_bytes();
         (num_files, num_keys)
     }
 
     /// Drops all cached BibTeX keys so they are re-parsed lazily on next autocomplete.
     pub fn clear(&mut self) {
-        self.files.clear();
+        self.cache.clear();
     }
 
     pub fn get_keys(&mut self, workspace: &Path, bib_dir: &str) -> Vec<String> {
-        let mut all_keys = Vec::new();
         let full_dir = workspace.join(bib_dir);
-
-        // This Regex matches ANY BibTeX entry type (article, misc, inproceedings, etc.)
-        // It safely captures the citation key while ignoring whitespace and case.
+        let (_, bib_files) = list_sorted_dir_entries(&full_dir, Some("bib"), true);
+        // Matches ANY BibTeX entry type (`@article`, `@misc`, `@inproceedings`, ...).
         let re = Regex::new(r"@(?i)[a-zA-Z]+\s*\{\s*([^,\s]+)\s*,").unwrap();
-
-        if let Ok(entries) = fs::read_dir(full_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().unwrap_or_default() == "bib" {
-                    let modified = fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .unwrap_or(SystemTime::UNIX_EPOCH);
-
-                    let needs_update = match self.files.get(&path) {
-                        Some((last_mod, _)) => *last_mod < modified,
-                        None => true,
-                    };
-
-                    if needs_update {
-                        if let Ok(content) = fs::read_to_string(&path) {
-                            let keys: Vec<String> = re
-                                .captures_iter(&content)
-                                .filter_map(|cap| {
-                                    let full_match = cap[0].to_lowercase();
-                                    if full_match.starts_with("@string")
-                                        || full_match.starts_with("@comment")
-                                    {
-                                        None
-                                    } else {
-                                        Some(cap[1].to_string())
-                                    }
-                                })
-                                .collect();
-                            self.files.insert(path.clone(), (modified, keys));
-                        }
+        self.cache.collect_sorted(bib_files, |content| {
+            re.captures_iter(content)
+                .filter_map(|cap| {
+                    let full_match = cap[0].to_lowercase();
+                    if full_match.starts_with("@string") || full_match.starts_with("@comment") {
+                        None
+                    } else {
+                        Some(cap[1].to_string())
                     }
-                    if let Some((_, cached_keys)) = self.files.get(&path) {
-                        all_keys.extend(cached_keys.clone());
-                    }
-                }
-            }
-        }
-
-        // Sort and Deduplicate to completely eliminate repeated citation suggestions
-        all_keys.sort();
-        all_keys.dedup();
-        all_keys
+                })
+                .collect()
+        })
     }
 }
 
@@ -122,13 +141,7 @@ impl MonitoredResource for BibCache {
     }
 
     fn metrics(&self) -> ResourceMetrics {
-        let (files, keys, bytes) = path_vec_cache_metrics(&self.files);
-        ResourceMetrics {
-            item_count: keys,
-            item_label: "keys",
-            bytes,
-            detail: Some(format!("{} .bib files", files)),
-        }
+        self.cache.resource_metrics("keys", ".bib")
     }
 
     fn clear_resource(&mut self) {
@@ -137,62 +150,35 @@ impl MonitoredResource for BibCache {
 }
 
 pub struct LabelCache {
-    files: HashMap<PathBuf, (SystemTime, Vec<String>)>,
+    cache: MtimeStringCache,
 }
 
 impl LabelCache {
     pub fn new() -> Self {
         Self {
-            files: HashMap::new(),
+            cache: MtimeStringCache::new(),
         }
     }
 
     // Fast O(k) summation of all vectors
     pub fn get_metrics(&self) -> (usize, usize) {
-        let (num_files, num_labels, _) = path_vec_cache_metrics(&self.files);
+        let (num_files, num_labels, _) = self.cache.counts_and_bytes();
         (num_files, num_labels)
     }
 
     /// Drops all cached LaTeX `\label` entries so they are re-scanned lazily on next autocomplete.
     pub fn clear(&mut self) {
-        self.files.clear();
+        self.cache.clear();
     }
 
     pub fn get_labels(&mut self, workspace: &Path) -> Vec<String> {
-        let mut all_labels = Vec::new();
+        let tex_files = collect_workspace_files(workspace, Some(&["tex"]), &[]);
         let re = Regex::new(r"\\label\{([^}]+)\}").unwrap();
-
-        for entry in walkdir::WalkDir::new(workspace).into_iter().flatten() {
-            let path = entry.path();
-            if path.extension().unwrap_or_default() == "tex" {
-                let modified = fs::metadata(path)
-                    .and_then(|m| m.modified())
-                    .unwrap_or(SystemTime::UNIX_EPOCH);
-
-                let needs_update = match self.files.get(path) {
-                    Some((last_mod, _)) => *last_mod < modified,
-                    None => true,
-                };
-
-                if needs_update {
-                    if let Ok(content) = fs::read_to_string(path) {
-                        let labels: Vec<String> = re
-                            .captures_iter(&content)
-                            .map(|cap| cap[1].to_string())
-                            .collect();
-                        self.files.insert(path.to_path_buf(), (modified, labels));
-                    }
-                }
-                if let Some((_, cached)) = self.files.get(path) {
-                    all_labels.extend(cached.clone());
-                }
-            }
-        }
-
-        // Sort and Deduplicate to completely eliminate repeated label suggestions
-        all_labels.sort();
-        all_labels.dedup();
-        all_labels
+        self.cache.collect_sorted(tex_files, |content| {
+            re.captures_iter(content)
+                .map(|cap| cap[1].to_string())
+                .collect()
+        })
     }
 }
 
@@ -206,13 +192,7 @@ impl MonitoredResource for LabelCache {
     }
 
     fn metrics(&self) -> ResourceMetrics {
-        let (files, labels, bytes) = path_vec_cache_metrics(&self.files);
-        ResourceMetrics {
-            item_count: labels,
-            item_label: "labels",
-            bytes,
-            detail: Some(format!("{} .tex files", files)),
-        }
+        self.cache.resource_metrics("labels", ".tex")
     }
 
     fn clear_resource(&mut self) {
@@ -224,33 +204,15 @@ pub fn get_file_suggestions(workspace: &Path, prefix: &str) -> Vec<String> {
     let mut suggestions = Vec::new();
     let search_term = prefix.to_lowercase();
 
-    // Use walkdir to recursively search all files in the workspace.
-    // We explicitly skip hidden directories (.git) and build folders (target, build, out)
-    // to prevent duplicate matches and keep the UI lightning fast.
-    let walker = walkdir::WalkDir::new(workspace)
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !name.starts_with('.') && name != "target" && name != "build" && name != "out"
-        });
-
-    for entry in walker.flatten() {
-        let path = entry.path();
-
-        if path.is_file() {
-            if let Ok(rel_path) = path.strip_prefix(workspace) {
-                // Standardize slashes for cross-platform consistency
-                let rel_path_str = rel_path.to_string_lossy().replace('\\', "/");
-
-                // Allow substring matching in any position! (e.g., "fig11" matches "figs/data/fig11.png")
-                if rel_path_str.to_lowercase().contains(&search_term) {
-                    suggestions.push(rel_path_str);
-                }
+    for path in collect_workspace_files(workspace, None, &["build", "out"]) {
+        if let Ok(rel_path) = path.strip_prefix(workspace) {
+            let rel_path_str = rel_path.to_string_lossy().replace('\\', "/");
+            if rel_path_str.to_lowercase().contains(&search_term) {
+                suggestions.push(rel_path_str);
             }
         }
     }
 
-    // Remove duplicate paths if any exist
     suggestions.sort();
     suggestions.dedup();
     suggestions
@@ -682,11 +644,7 @@ impl CCslipsApp {
         output: &egui::text_edit::TextEditOutput,
     ) {
         if let Some((_, matches, selected_idx, _, _)) = &self.active_menu {
-            let theme = if self.config.ui.dark_mode {
-                &self.config.ui.dark_theme
-            } else {
-                &self.config.ui.light_theme
-            };
+            let theme = self.config.ui.active_theme();
 
             let bg_color = parse_hex(&theme.ui.popup_bg);
             let highlight_color = parse_hex(&theme.ui.popup_selected_text);

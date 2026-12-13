@@ -7,49 +7,12 @@
 pub mod pdf_sync;
 
 use crate::CCslipsApp;
+use crate::fileops::collect_workspace_files;
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use std::collections::BTreeMap;
 use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-
-/// Returns `true` when `path` is a regular file outside hidden directories (`.git`, `.ccslips`)
-/// and build artifact directories (`target`), evaluated relative to `working_dir`.
-pub fn is_searchable_workspace_file(working_dir: &Path, path: &Path) -> bool {
-    let rel = path.strip_prefix(working_dir).unwrap_or(path);
-    path.is_file()
-        && !rel.components().any(|c| {
-            let s = c.as_os_str().to_string_lossy();
-            (s.starts_with('.') && s != "." && s != "..") || s == "target"
-        })
-}
-
-/// Returns sorted workspace files under `working_dir`.
-///
-/// When `extensions` is `Some(&[...])`, keeps only files whose extension matches
-/// one of the lowercase entries; otherwise returns all non-ignored regular files.
-pub fn collect_workspace_files(working_dir: &Path, extensions: Option<&[&str]>) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = walkdir::WalkDir::new(working_dir)
-        .into_iter()
-        .flatten()
-        .map(|entry| entry.into_path())
-        .filter(|path| {
-            if !is_searchable_workspace_file(working_dir, path) {
-                return false;
-            }
-            match extensions {
-                Some(exts) => path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|ext| exts.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
-                    .unwrap_or(false),
-                None => true,
-            }
-        })
-        .collect();
-    files.sort();
-    files
-}
 
 /// Counts non-overlapping byte-exact occurrences of `query` in `content` and pushes
 /// character-indexed [`SearchResult`] entries into `out`. Returns the match count added.
@@ -254,7 +217,7 @@ pub(crate) fn run_workspace_search(
     let query = state.find_query.clone();
 
     if state.search_all_files {
-        let candidates = collect_workspace_files(working_dir, None);
+        let candidates = collect_workspace_files(working_dir, None, &[]);
         let mut new_summaries = Vec::new();
         let mut new_zero_files = Vec::new();
         let mut scanned = 0usize;
@@ -472,6 +435,7 @@ impl CCslipsApp {
             let files = collect_workspace_files(
                 Path::new(&self.config.build.working_directory),
                 None,
+                &[],
             );
             for path in files {
                 let Ok(content) = fs::read_to_string(&path) else {

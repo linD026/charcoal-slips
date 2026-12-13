@@ -209,24 +209,11 @@ impl eframe::App for CCslipsApp {
             self.save_config();
         }
 
-        let (bg_color, ui_selection_bg, ui_selection_text, cursor_color) =
-            if self.config.ui.dark_mode {
-                let t = &self.config.ui.dark_theme.ui;
-                (
-                    parse_hex(&t.bg_color),
-                    parse_hex(&t.ui_selection_bg),
-                    parse_hex(&t.ui_selection_text),
-                    parse_hex(&t.cursor),
-                )
-            } else {
-                let t = &self.config.ui.light_theme.ui;
-                (
-                    parse_hex(&t.bg_color),
-                    parse_hex(&t.ui_selection_bg),
-                    parse_hex(&t.ui_selection_text),
-                    parse_hex(&t.cursor),
-                )
-            };
+        let active_ui = &self.config.ui.active_theme().ui;
+        let bg_color = parse_hex(&active_ui.bg_color);
+        let ui_selection_bg = parse_hex(&active_ui.ui_selection_bg);
+        let ui_selection_text = parse_hex(&active_ui.ui_selection_text);
+        let cursor_color = parse_hex(&active_ui.cursor);
 
         let mut visuals = if self.config.ui.dark_mode {
             egui::Visuals::dark()

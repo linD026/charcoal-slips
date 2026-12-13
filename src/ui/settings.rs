@@ -7,7 +7,6 @@
 use crate::{CCslipsApp, CONFIG_PATH};
 use crate::config::CCslipsConfig;
 use eframe::egui;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Active section tab inside the Settings window.
@@ -459,26 +458,7 @@ fn render_json_file_browser(
     selected_path: &str,
 ) -> Option<PathBuf> {
     let mut picked = None;
-    let Ok(entries) = fs::read_dir(dir) else {
-        return None;
-    };
-
-    let mut dirs = Vec::new();
-    let mut json_files = Vec::new();
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let name = p.file_name().unwrap_or_default().to_string_lossy();
-        if name.starts_with('.') || name == "target" {
-            continue;
-        }
-        if p.is_dir() {
-            dirs.push(p);
-        } else if p.extension().and_then(|e| e.to_str()) == Some("json") {
-            json_files.push(p);
-        }
-    }
-    dirs.sort();
-    json_files.sort();
+    let (dirs, json_files) = crate::fileops::list_sorted_dir_entries(dir, Some("json"), true);
 
     for d in dirs {
         let name = d.file_name().unwrap_or_default().to_string_lossy().to_string();

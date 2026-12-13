@@ -88,19 +88,12 @@ fn compute_diff(old: &str, new: &str) -> Vec<(DiffKind, String)> {
 impl CCslipsApp {
     pub fn render_ai_index_tab(&mut self, ui: &mut egui::Ui) {
         let mut trigger_jump = None;
-        let (c_err, c_succ, c_info) = if self.config.ui.dark_mode {
-            (
-                parse_hex(&self.config.ui.dark_theme.terminal.error),
-                parse_hex(&self.config.ui.dark_theme.terminal.success),
-                parse_hex(&self.config.ui.dark_theme.terminal.info),
-            )
-        } else {
-            (
-                parse_hex(&self.config.ui.light_theme.terminal.error),
-                parse_hex(&self.config.ui.light_theme.terminal.success),
-                parse_hex(&self.config.ui.light_theme.terminal.info),
-            )
-        };
+        let term_theme = &self.config.ui.active_theme().terminal;
+        let (c_err, c_succ, c_info) = (
+            parse_hex(&term_theme.error),
+            parse_hex(&term_theme.success),
+            parse_hex(&term_theme.info),
+        );
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             for entry in &self.index_entries {
@@ -324,11 +317,7 @@ impl CCslipsApp {
                         self.render_ai_index_tab(ui);
                     }
                     RightTab::Terminal => {
-                        let terminal_theme = if self.config.ui.dark_mode {
-                            self.config.ui.dark_theme.terminal.clone()
-                        } else {
-                            self.config.ui.light_theme.terminal.clone()
-                        };
+                        let terminal_theme = self.config.ui.active_theme().terminal.clone();
 
                         egui::ScrollArea::both()
                             .stick_to_bottom(true)

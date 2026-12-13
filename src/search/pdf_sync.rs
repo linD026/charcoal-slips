@@ -5,8 +5,8 @@
 //! (such as `\newcommand{\sys}{...}`) and skipping macro definition lines so jumps
 //! land at the macro **usage** site rather than its preamble/macro definition.
 
+use crate::fileops::collect_workspace_files;
 use crate::pdf::synctex::{InverseJumpResult, WordContext};
-use crate::search::collect_workspace_files;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -74,7 +74,7 @@ pub fn plain_pdf_fallback_jump(
         }
     }
 
-    let tex_files = collect_workspace_files(working_dir, Some(&["tex"]));
+    let tex_files = collect_workspace_files(working_dir, Some(&["tex"]), &[]);
     for path in tex_files {
         if active_file == Some(path.as_path()) {
             continue;
@@ -106,7 +106,7 @@ pub fn collect_workspace_macros(
     active_text: &str,
 ) -> MacroTable {
     let mut macros = MacroTable::new();
-    let files = collect_workspace_files(working_dir, Some(&["tex", "sty", "cls"]));
+    let files = collect_workspace_files(working_dir, Some(&["tex", "sty", "cls"]), &[]);
 
     for path in files {
         let content = if active_file == Some(path.as_path()) {
@@ -137,18 +137,7 @@ pub fn parse_macro_definitions_into(source: &str, macros: &mut MacroTable) {
             break;
         };
         let ch_len = ch.len_utf8();
-        if ch == '\n' {
-            in_comment = false;
-            idx += ch_len;
-            continue;
-        }
-        if in_comment {
-            idx += ch_len;
-            continue;
-        }
-        if ch == '%' && !is_escaped_backslash(bytes, idx) {
-            in_comment = true;
-            idx += ch_len;
+        if advance_if_comment_or_newline(bytes, ch, ch_len, &mut idx, &mut in_comment) {
             continue;
         }
         if ch == '\\'
@@ -245,18 +234,7 @@ fn project_latex_source(
             break;
         };
         let ch_len = ch.len_utf8();
-        if ch == '\n' {
-            in_comment = false;
-            idx += ch_len;
-            continue;
-        }
-        if in_comment {
-            idx += ch_len;
-            continue;
-        }
-        if ch == '%' && !is_escaped_backslash(bytes, idx) {
-            in_comment = true;
-            idx += ch_len;
+        if advance_if_comment_or_newline(bytes, ch, ch_len, &mut idx, &mut in_comment) {
             continue;
         }
         if ch == '\\' {
@@ -349,9 +327,41 @@ fn skip_ws_and_comments(source: &str, mut idx: usize) -> usize {
     idx
 }
 
-fn read_braced_group(source: &str, open_idx: usize) -> Option<(&str, usize)> {
+/// Consumes newlines and `%`-comment lines in LaTeX scanners, advancing `idx` when handled.
+fn advance_if_comment_or_newline(
+    bytes: &[u8],
+    ch: char,
+    ch_len: usize,
+    idx: &mut usize,
+    in_comment: &mut bool,
+) -> bool {
+    if ch == '\n' {
+        *in_comment = false;
+        *idx += ch_len;
+        return true;
+    }
+    if *in_comment {
+        *idx += ch_len;
+        return true;
+    }
+    if ch == '%' && !is_escaped_backslash(bytes, *idx) {
+        *in_comment = true;
+        *idx += ch_len;
+        return true;
+    }
+    false
+}
+
+/// Reads a balanced `(open, close)` group starting at `open_idx`, returning `(inner, after_close_idx)`.
+fn read_delimited_group(
+    source: &str,
+    open_idx: usize,
+    open: char,
+    close: char,
+    respect_tex_escapes: bool,
+) -> Option<(&str, usize)> {
     let bytes = source.as_bytes();
-    if bytes.get(open_idx) != Some(&b'{') {
+    if bytes.get(open_idx) != Some(&(open as u8)) {
         return None;
     }
     let mut depth = 1usize;
@@ -361,33 +371,24 @@ fn read_braced_group(source: &str, open_idx: usize) -> Option<(&str, usize)> {
     while idx < bytes.len() {
         let ch = source[idx..].chars().next()?;
         let ch_len = ch.len_utf8();
-        if ch == '\n' {
-            in_comment = false;
-            idx += ch_len;
-            continue;
-        }
-        if in_comment {
-            idx += ch_len;
-            continue;
-        }
-        if ch == '%' && !is_escaped_backslash(bytes, idx) {
-            in_comment = true;
-            idx += ch_len;
-            continue;
-        }
-        if ch == '\\' {
-            // Skip escaped single character (`\{`, `\}`, `\\`) safely without breaking brace depth.
-            idx += ch_len;
-            if let Some(escaped) = source[idx..].chars().next()
-                && !escaped.is_ascii_alphabetic()
-            {
-                idx += escaped.len_utf8();
+        if respect_tex_escapes {
+            if advance_if_comment_or_newline(bytes, ch, ch_len, &mut idx, &mut in_comment) {
+                continue;
             }
-            continue;
+            if ch == '\\' {
+                // Skip escaped single character (`\{`, `\}`, `\\`) safely without breaking brace depth.
+                idx += ch_len;
+                if let Some(escaped) = source[idx..].chars().next()
+                    && !escaped.is_ascii_alphabetic()
+                {
+                    idx += escaped.len_utf8();
+                }
+                continue;
+            }
         }
-        if ch == '{' {
+        if ch == open {
             depth += 1;
-        } else if ch == '}' {
+        } else if ch == close {
             depth -= 1;
             if depth == 0 {
                 return Some((&source[open_idx + 1..idx], idx + 1));
@@ -398,27 +399,12 @@ fn read_braced_group(source: &str, open_idx: usize) -> Option<(&str, usize)> {
     None
 }
 
+fn read_braced_group(source: &str, open_idx: usize) -> Option<(&str, usize)> {
+    read_delimited_group(source, open_idx, '{', '}', true)
+}
+
 fn read_bracket_group(source: &str, open_idx: usize) -> Option<(&str, usize)> {
-    let bytes = source.as_bytes();
-    if bytes.get(open_idx) != Some(&b'[') {
-        return None;
-    }
-    let mut depth = 1usize;
-    let mut idx = open_idx + 1;
-    while idx < bytes.len() {
-        let ch = source[idx..].chars().next()?;
-        let ch_len = ch.len_utf8();
-        if ch == '[' {
-            depth += 1;
-        } else if ch == ']' {
-            depth -= 1;
-            if depth == 0 {
-                return Some((&source[open_idx + 1..idx], idx + 1));
-            }
-        }
-        idx += ch_len;
-    }
-    None
+    read_delimited_group(source, open_idx, '[', ']', false)
 }
 
 /// Parses a LaTeX macro definition starting at backslash `backslash_idx`.

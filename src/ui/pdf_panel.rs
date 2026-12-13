@@ -8,7 +8,10 @@ use crate::CCslipsApp;
 use crate::pdf::BuildStatus;
 use crate::pdf::transform::{PageTransform, PdfPoint, quantize_scale};
 use crate::pdf::worker::LinkTarget;
-use crate::ui::panel::{FoldStripButton, PanelSide, render_collapsible_side_panel};
+use crate::ui::panel::{
+    FoldStripButton, PanelSide, cycle_match_index, render_collapsible_side_panel,
+    render_match_navigator,
+};
 use eframe::egui;
 use std::path::Path;
 
@@ -103,46 +106,24 @@ impl CCslipsApp {
             }
             if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 if !self.pdf_state.metadata_cache.search_matches.is_empty() {
-                    let next = (self.pdf_state.metadata_cache.active_match_idx + 1)
-                        % self.pdf_state.metadata_cache.search_matches.len();
+                    let next = cycle_match_index(
+                        self.pdf_state.metadata_cache.active_match_idx,
+                        self.pdf_state.metadata_cache.search_matches.len(),
+                        true,
+                    );
                     self.pdf_state.jump_to_match(next);
                 }
                 edit_resp.request_focus();
             }
 
-            let count_label = if self.pdf_state.metadata_cache.search_matches.is_empty() {
-                "0 / 0".to_string()
-            } else {
-                format!(
-                    "{} / {}",
-                    self.pdf_state.metadata_cache.active_match_idx + 1,
-                    self.pdf_state.metadata_cache.search_matches.len()
-                )
-            };
-            ui.label(count_label);
-
-            let has_matches = !self.pdf_state.metadata_cache.search_matches.is_empty();
-            if ui
-                .add_enabled(has_matches, egui::Button::new("⬆"))
-                .on_hover_text("Previous match")
-                .clicked()
-            {
-                let len = self.pdf_state.metadata_cache.search_matches.len();
-                let prev = if self.pdf_state.metadata_cache.active_match_idx == 0 {
-                    len - 1
-                } else {
-                    self.pdf_state.metadata_cache.active_match_idx - 1
-                };
-                self.pdf_state.jump_to_match(prev);
-            }
-            if ui
-                .add_enabled(has_matches, egui::Button::new("⬇"))
-                .on_hover_text("Next match")
-                .clicked()
-            {
-                let next = (self.pdf_state.metadata_cache.active_match_idx + 1)
-                    % self.pdf_state.metadata_cache.search_matches.len();
-                self.pdf_state.jump_to_match(next);
+            if let Some(target_idx) = render_match_navigator(
+                ui,
+                self.pdf_state.metadata_cache.active_match_idx,
+                self.pdf_state.metadata_cache.search_matches.len(),
+                true,
+                false,
+            ) {
+                self.pdf_state.jump_to_match(target_idx);
             }
             if ui.button("✖").on_hover_text("Close PDF Search (Esc)").clicked() {
                 self.pdf_state.search_open = false;

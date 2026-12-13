@@ -334,15 +334,9 @@ impl CCslipsApp {
             });
 
             if let Some(vc) = self.vertical_cursor {
-                //  Restore the native cursor state to the active column before toggling off!
+                // Restore the native cursor state to the active column before toggling off.
                 let active_idx = self.line_col_to_char_index(vc.active_line, vc.col);
-                if let Some(mut state) = egui::TextEdit::load_state(ctx, editor_id) {
-                    let ccursor = egui::text::CCursor::new(active_idx);
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
-                    egui::TextEdit::store_state(ctx, editor_id, state);
-                }
+                set_editor_cursor(ctx, editor_id, active_idx);
                 // Request focus back to the editor immediately
                 ctx.memory_mut(|mem| mem.request_focus(editor_id));
 
@@ -464,13 +458,7 @@ impl CCslipsApp {
         if clear_vc {
             // Restore the native cursor position before dropping the state
             let active_idx = self.line_col_to_char_index(vc.active_line, vc.col);
-            if let Some(mut state) = egui::TextEdit::load_state(ctx, editor_id) {
-                let ccursor = egui::text::CCursor::new(active_idx);
-                state
-                    .cursor
-                    .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
-                egui::TextEdit::store_state(ctx, editor_id, state);
-            }
+            set_editor_cursor(ctx, editor_id, active_idx);
 
             // Force focus back if exited via keyboard
             if restore_focus {
@@ -491,13 +479,7 @@ impl CCslipsApp {
 
                 // Sync the hidden native cursor to keep logic aligned
                 let active_idx = self.line_col_to_char_index(vc.active_line, vc.col);
-                if let Some(mut state) = egui::TextEdit::load_state(ctx, editor_id) {
-                    let ccursor = egui::text::CCursor::new(active_idx);
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
-                    egui::TextEdit::store_state(ctx, editor_id, state);
-                }
+                set_editor_cursor(ctx, editor_id, active_idx);
             }
         }
     }
@@ -641,52 +623,27 @@ impl CCslipsApp {
             }
         }
 
-        if self.shortcuts.check_action(ctx, AppAction::BoldText) {
-            if let Some(mut state) = egui::TextEdit::load_state(ctx, editor_id) {
-                if let Some(range) = state.cursor.char_range() {
-                    let start_char = range.primary.index.min(range.secondary.index);
-                    let end_char = range.primary.index.max(range.secondary.index);
+        if self.shortcuts.check_action(ctx, AppAction::BoldText)
+            && let Some(state) = egui::TextEdit::load_state(ctx, editor_id)
+            && let Some(range) = state.cursor.char_range()
+        {
+            let start_char = range.primary.index.min(range.secondary.index);
+            let end_char = range.primary.index.max(range.secondary.index);
+            let start_byte = char_to_byte_index(&self.editor_text, start_char);
+            let end_byte = char_to_byte_index(&self.editor_text, end_char);
 
-                    let start_byte = self
-                        .editor_text
-                        .char_indices()
-                        .nth(start_char)
-                        .map(|(i, _)| i)
-                        .unwrap_or(self.editor_text.len());
-                    let end_byte = self
-                        .editor_text
-                        .char_indices()
-                        .nth(end_char)
-                        .map(|(i, _)| i)
-                        .unwrap_or(self.editor_text.len());
-
-                    if start_byte != end_byte {
-                        // Wraps selected text in \textbf{}
-                        let selected = self.editor_text[start_byte..end_byte].to_string();
-                        let replacement = format!("\\textbf{{{}}}", selected);
-                        self.editor_text
-                            .replace_range(start_byte..end_byte, &replacement);
-
-                        let new_char_pos = start_char + replacement.chars().count();
-                        let ccursor = egui::text::CCursor::new(new_char_pos);
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
-                        egui::TextEdit::store_state(ctx, editor_id, state);
-                    } else {
-                        // Inserts empty \textbf{} and puts cursor inside the braces
-                        let replacement = "\\textbf{}";
-                        self.editor_text.insert_str(start_byte, replacement);
-
-                        let new_char_pos = start_char + 8; // length of "\textbf{"
-                        let ccursor = egui::text::CCursor::new(new_char_pos);
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
-                        egui::TextEdit::store_state(ctx, editor_id, state);
-                    }
-                }
-            }
+            let new_char_pos = if start_byte != end_byte {
+                // Wrap selected text in \textbf{...}
+                let replacement = format!("\\textbf{{{}}}", &self.editor_text[start_byte..end_byte]);
+                self.editor_text
+                    .replace_range(start_byte..end_byte, &replacement);
+                start_char + replacement.chars().count()
+            } else {
+                // Insert empty \textbf{} and place cursor inside braces
+                self.editor_text.insert_str(start_byte, "\\textbf{}");
+                start_char + 8
+            };
+            set_editor_cursor(ctx, editor_id, new_char_pos);
         }
     }
 }
@@ -698,23 +655,33 @@ fn pdf_settings_changed(a: &CCslipsConfig, b: &CCslipsConfig) -> bool {
         || a.build.pdfium_lib_path != b.build.pdfium_lib_path
 }
 
-// Helpers for safe multi-byte unicode string slicing
-fn split_at_char_index(s: &str, char_idx: usize) -> (&str, &str) {
-    let byte_idx = s
-        .char_indices()
+/// Moves the editor's `TextEdit` caret to `char_idx` (zero-width selection).
+fn set_editor_cursor(ctx: &egui::Context, editor_id: egui::Id, char_idx: usize) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, editor_id) {
+        let ccursor = egui::text::CCursor::new(char_idx);
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(ccursor)));
+        egui::TextEdit::store_state(ctx, editor_id, state);
+    }
+}
+
+/// Maps a UTF-8 character index to its corresponding byte offset in `s` (clamped to `s.len()`).
+fn char_to_byte_index(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
         .nth(char_idx)
         .map(|(i, _)| i)
-        .unwrap_or(s.len());
-    s.split_at(byte_idx)
+        .unwrap_or(s.len())
+}
+
+// Helpers for safe multi-byte unicode string slicing
+fn split_at_char_index(s: &str, char_idx: usize) -> (&str, &str) {
+    s.split_at(char_to_byte_index(s, char_idx))
 }
 
 fn slice_chars(s: &str, start: usize, end: usize) -> &str {
-    let start_byte = s
-        .char_indices()
-        .nth(start)
-        .map(|(i, _)| i)
-        .unwrap_or(s.len());
-    let end_byte = s.char_indices().nth(end).map(|(i, _)| i).unwrap_or(s.len());
+    let start_byte = char_to_byte_index(s, start);
+    let end_byte = char_to_byte_index(s, end);
     &s[start_byte..end_byte]
 }
 

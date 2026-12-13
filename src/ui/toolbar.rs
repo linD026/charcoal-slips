@@ -164,21 +164,11 @@ impl CCslipsApp {
             return;
         };
 
-        let (ai_bg_hex, ai_fg_hex) = if self.config.ui.dark_mode {
-            (
-                self.config.ui.dark_theme.ui.ai_button_bg.as_str(),
-                self.config.ui.dark_theme.ui.ai_button_text.as_str(),
-            )
-        } else {
-            (
-                self.config.ui.light_theme.ui.ai_button_bg.as_str(),
-                self.config.ui.light_theme.ui.ai_button_text.as_str(),
-            )
-        };
+        let active_ui = &self.config.ui.active_theme().ui;
         let ai_btn = egui::Button::new(
-            egui::RichText::new("🧠 Send to AI (Ctrl+I)").color(parse_hex(ai_fg_hex)),
+            egui::RichText::new("🧠 Send to AI (Ctrl+I)").color(parse_hex(&active_ui.ai_button_text)),
         )
-        .fill(parse_hex(ai_bg_hex));
+        .fill(parse_hex(&active_ui.ai_button_bg));
 
         if ui.add(ai_btn).clicked() || ai_triggered {
             let selected_str: String = self
