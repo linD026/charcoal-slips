@@ -27,7 +27,7 @@ impl CCslipsApp {
         output: &egui::text_edit::TextEditOutput,
         current_file: &Path,
     ) {
-        if self.active_menu.is_some() || !output.response.hovered() {
+        if self.active_menu.is_some() || output.response.changed() || !output.response.hovered() {
             return;
         }
         let Some(hover_pos) = output.response.hover_pos() else {
@@ -36,7 +36,7 @@ impl CCslipsApp {
         let Some(file_data) = self.workspace_intel.latex_index.per_file.get(current_file) else {
             return;
         };
-        if !file_data.tokens.iter().any(|t| t.is_definition) {
+        if !file_data.has_definitions {
             return;
         }
 

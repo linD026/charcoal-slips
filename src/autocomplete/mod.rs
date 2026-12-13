@@ -1,23 +1,21 @@
-//! Academic LaTeX intelligence: asynchronous workspace indexing, `.bib`/`.aux` resolution,
+//! Academic LaTeX intelligence: asynchronous workspace indexing, `.bib` resolution,
 //! scrollable completions with selected-row detail, Go-to-Definition, and editor overlays.
 
-pub mod aux_log;
 pub mod bib;
 pub mod editor_overlay;
 pub mod latex_index;
 
 use crate::CCslipsApp;
-use crate::config::parse_hex;
+use crate::config::{AutocompleteEntry, parse_hex};
 use crate::fileops::{
     FileEvent, FileOpHook, collect_workspace_files, list_sorted_dir_entries,
 };
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
-use aux_log::AuxIndex;
 use bib::BibIndex;
 use eframe::egui;
-use latex_index::{LatexWorkspaceIndex, SymbolKind, SymbolLocation};
+use latex_index::{LatexWorkspaceIndex, MacroDef, SymbolKind, SymbolLocation};
 use regex::Regex;
-use std::cmp::Ordering;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::mem::size_of;
@@ -45,8 +43,6 @@ pub enum CompletionDetail {
         note: Option<String>,
     },
     Label {
-        badge: Option<String>,
-        page: Option<String>,
         caption: Option<String>,
         refs: usize,
         location: String,
@@ -84,14 +80,51 @@ pub struct CompletionMenuState {
     pub scroll_to_selected: bool,
 }
 
+/// Pre-lowercased symbol key stored in [`WorkspaceIntelState`] for zero-allocation filtering.
+#[derive(Clone, Debug)]
+pub struct CachedKey {
+    pub raw: String,
+    pub lower: String,
+}
+
+impl CachedKey {
+    fn new(raw: String) -> Self {
+        let lower = raw.to_lowercase();
+        Self { raw, lower }
+    }
+}
+
+/// Pre-lowercased workspace relative path stored in [`WorkspaceIntelState`] for fast `\input`/`\includegraphics` ranking.
+#[derive(Clone, Debug)]
+pub struct CachedWorkspaceFile {
+    pub rel_path: String,
+    pub lower_path: String,
+    pub lower_name: String,
+}
+
+impl CachedWorkspaceFile {
+    fn new(rel_path: String) -> Self {
+        let lower_path = rel_path.to_lowercase();
+        let lower_name = Path::new(&rel_path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        Self {
+            rel_path,
+            lower_path,
+            lower_name,
+        }
+    }
+}
+
 struct WorkspaceScanResult {
     generation: u64,
     bib_index: BibIndex,
     latex_index: LatexWorkspaceIndex,
-    aux_index: AuxIndex,
-    bib_keys: Vec<String>,
-    label_keys: Vec<String>,
-    workspace_files: Vec<String>,
+    bib_keys: Vec<CachedKey>,
+    label_keys: Vec<CachedKey>,
+    workspace_files: Vec<CachedWorkspaceFile>,
 }
 
 /// Background-hydrated workspace index triggered via [`FileOpHook`] (startup, save, create/delete, build).
@@ -99,11 +132,11 @@ struct WorkspaceScanResult {
 pub struct WorkspaceIntelState {
     pub bib_index: BibIndex,
     pub latex_index: LatexWorkspaceIndex,
-    pub aux_index: AuxIndex,
-    pub bib_keys: Vec<String>,
-    pub label_keys: Vec<String>,
-    pub workspace_files: Vec<String>,
+    pub bib_keys: Vec<CachedKey>,
+    pub label_keys: Vec<CachedKey>,
+    pub workspace_files: Vec<CachedWorkspaceFile>,
     pub hydrated: bool,
+    pub just_hydrated: bool,
     scan_generation: u64,
     rx_scan: Option<Receiver<WorkspaceScanResult>>,
     pub workspace_scan_needed: bool,
@@ -118,7 +151,7 @@ impl WorkspaceIntelState {
         }
     }
 
-    /// Schedules a non-blocking full workspace `.bib`/`.tex`/`.aux`/file scan on a worker thread.
+    /// Schedules a non-blocking full workspace `.bib`/`.tex`/file scan on a worker thread.
     pub fn request_workspace_scan(&mut self) {
         self.workspace_scan_needed = true;
     }
@@ -140,21 +173,32 @@ impl WorkspaceIntelState {
         thread::spawn(move || {
             let bib_index = BibIndex::scan_workspace(&working_dir, &bib_dir);
             let latex_index = LatexWorkspaceIndex::scan_workspace(&working_dir);
-            let aux_index = AuxIndex::scan_workspace(&working_dir);
 
-            let mut bib_keys: Vec<String> = bib_index.entries.keys().cloned().collect();
-            bib_keys.sort();
+            let mut bib_keys: Vec<CachedKey> = bib_index
+                .entries
+                .keys()
+                .cloned()
+                .map(CachedKey::new)
+                .collect();
+            bib_keys.sort_by(|a, b| a.lower.cmp(&b.lower));
 
-            let mut label_keys: Vec<String> = latex_index.labels.keys().cloned().collect();
-            label_keys.sort();
+            let mut label_keys: Vec<CachedKey> = latex_index
+                .labels
+                .keys()
+                .cloned()
+                .map(CachedKey::new)
+                .collect();
+            label_keys.sort_by(|a, b| a.lower.cmp(&b.lower));
 
-            let workspace_files = get_file_suggestions(&working_dir, "");
+            let workspace_files: Vec<CachedWorkspaceFile> = get_file_suggestions(&working_dir, "")
+                .into_iter()
+                .map(CachedWorkspaceFile::new)
+                .collect();
 
             let _ = tx.send(WorkspaceScanResult {
                 generation: gen_id,
                 bib_index,
                 latex_index,
-                aux_index,
                 bib_keys,
                 label_keys,
                 workspace_files,
@@ -179,11 +223,11 @@ impl WorkspaceIntelState {
             if let Some(res) = latest {
                 self.bib_index = res.bib_index;
                 self.latex_index = res.latex_index;
-                self.aux_index = res.aux_index;
                 self.bib_keys = res.bib_keys;
                 self.label_keys = res.label_keys;
                 self.workspace_files = res.workspace_files;
                 self.hydrated = true;
+                self.just_hydrated = true;
             }
         }
     }
@@ -197,7 +241,7 @@ impl FileOpHook for WorkspaceIntelState {
 
 impl MonitoredResource for WorkspaceIntelState {
     fn resource_name(&self) -> &str {
-        "Workspace Symbol & Aux Index"
+        "Workspace Symbol Index"
     }
 
     fn resource_category(&self) -> ResourceCategory {
@@ -214,8 +258,11 @@ impl MonitoredResource for WorkspaceIntelState {
         let bytes = self.bib_index.entries.len() * (size_of::<bib::BibEntry>() + 96)
             + self.latex_index.labels.len() * (size_of::<latex_index::LabelDef>() + 48)
             + token_count * size_of::<latex_index::TokenSpan>()
-            + self.aux_index.aux_labels.len() * (size_of::<aux_log::AuxLabelInfo>() + 32)
-            + self.workspace_files.iter().map(|s| size_of::<String>() + s.len()).sum::<usize>();
+            + self
+                .workspace_files
+                .iter()
+                .map(|f| size_of::<CachedWorkspaceFile>() + f.rel_path.len() * 3)
+                .sum::<usize>();
         ResourceMetrics {
             item_count: self.latex_index.labels.len()
                 + self.latex_index.macros.len()
@@ -229,11 +276,11 @@ impl MonitoredResource for WorkspaceIntelState {
     fn clear_resource(&mut self) {
         self.bib_index = BibIndex::default();
         self.latex_index = LatexWorkspaceIndex::default();
-        self.aux_index = AuxIndex::default();
         self.bib_keys.clear();
         self.label_keys.clear();
         self.workspace_files.clear();
         self.hydrated = false;
+        self.just_hydrated = false;
         self.workspace_scan_needed = false;
     }
 }
@@ -452,21 +499,31 @@ pub fn get_file_suggestions(workspace: &Path, prefix: &str) -> Vec<String> {
 }
 
 pub fn detect_context(text_up_to_cursor: &str) -> AutocompleteContext {
-    if let Some(last_open_brace) = text_up_to_cursor.rfind('{') {
-        let slice_after_brace = &text_up_to_cursor[last_open_brace + 1..];
+    // Only inspect the active line so `{`, `\`, and `@` never scan back to byte 0.
+    let current_line = text_up_to_cursor
+        .rsplit_once('\n')
+        .map_or(text_up_to_cursor, |(_, line)| line);
 
-        if !slice_after_brace.contains('}') && !slice_after_brace.contains('\n') {
-            let mut cmd_search_area = text_up_to_cursor[..last_open_brace].trim_end();
+    if let Some(last_open_brace) = current_line.rfind('{') {
+        let slice_after_brace = &current_line[last_open_brace + 1..];
+
+        if !slice_after_brace.contains('}') {
+            let mut cmd_search_area = current_line[..last_open_brace].trim_end();
 
             if cmd_search_area.ends_with(']')
                 && let Some(bracket_start) = cmd_search_area.rfind('[')
                 && !cmd_search_area[bracket_start..].contains('{')
-                && !cmd_search_area[bracket_start..].contains('\n')
             {
                 cmd_search_area = cmd_search_area[..bracket_start].trim_end();
             }
 
-            let mut search_term = slice_after_brace.trim_start().to_string();
+            let extract_term = |raw: &str| -> String {
+                let trimmed = raw.trim_start();
+                match trimmed.rfind(',') {
+                    Some(last_comma) => trimmed[last_comma + 1..].trim_start().to_string(),
+                    None => trimmed.to_string(),
+                }
+            };
 
             if cmd_search_area.ends_with("\\cite")
                 || cmd_search_area.ends_with("\\citep")
@@ -480,10 +537,7 @@ pub fn detect_context(text_up_to_cursor: &str) -> AutocompleteContext {
                 || cmd_search_area.ends_with("\\parencite")
                 || cmd_search_area.ends_with("\\nocite")
             {
-                if let Some(last_comma) = search_term.rfind(',') {
-                    search_term = search_term[last_comma + 1..].trim_start().to_string();
-                }
-                return AutocompleteContext::Citation(search_term);
+                return AutocompleteContext::Citation(extract_term(slice_after_brace));
             } else if cmd_search_area.ends_with("\\ref")
                 || cmd_search_area.ends_with("\\eqref")
                 || cmd_search_area.ends_with("\\cref")
@@ -492,22 +546,18 @@ pub fn detect_context(text_up_to_cursor: &str) -> AutocompleteContext {
                 || cmd_search_area.ends_with("\\nameref")
                 || cmd_search_area.ends_with("\\label")
             {
-                if let Some(last_comma) = search_term.rfind(',') {
-                    search_term = search_term[last_comma + 1..].trim_start().to_string();
-                }
-                return AutocompleteContext::Label(search_term);
+                return AutocompleteContext::Label(extract_term(slice_after_brace));
             } else if cmd_search_area.ends_with("\\includegraphics")
                 || cmd_search_area.ends_with("\\input")
                 || cmd_search_area.ends_with("\\include")
                 || cmd_search_area.ends_with("\\bibliographystyle")
                 || cmd_search_area.ends_with("\\bibliography")
             {
-                return AutocompleteContext::File(search_term);
+                return AutocompleteContext::File(slice_after_brace.trim_start().to_string());
             }
         }
     }
 
-    let current_line = text_up_to_cursor.lines().last().unwrap_or("");
     let slash_idx = current_line.rfind('\\');
     let at_idx = current_line.rfind('@');
     let idx = match (slash_idx, at_idx) {
@@ -525,22 +575,46 @@ pub fn detect_context(text_up_to_cursor: &str) -> AutocompleteContext {
     AutocompleteContext::None
 }
 
-fn rank_completion_items(items: &mut Vec<CompletionItem>, search_term: &str) {
-    items.sort_by(|a, b| {
-        let a_lower = a.display.to_lowercase();
-        let b_lower = b.display.to_lowercase();
-        let a_starts = a_lower.starts_with(search_term);
-        let b_starts = b_lower.starts_with(search_term);
-        if a_starts && !b_starts {
-            Ordering::Less
-        } else if !a_starts && b_starts {
-            Ordering::Greater
-        } else {
-            a_lower.cmp(&b_lower)
-        }
+/// Fast UTF-8 character index to byte index conversion (O(1) for ASCII buffers).
+fn char_to_byte_index_fast(s: &str, c_idx: usize) -> usize {
+    if s.is_ascii() {
+        c_idx.min(s.len())
+    } else {
+        s.char_indices()
+            .nth(c_idx)
+            .map(|(i, _)| i)
+            .unwrap_or(s.len())
+    }
+}
+
+/// Filters, ranks, dedups, and truncates pre-lowercased keys to the top 12 BEFORE building
+/// expensive `CompletionDetail` / `SymbolLocation` payloads.
+fn top_matching_keys<'a>(keys: &'a [CachedKey], search_term: &str) -> Vec<&'a CachedKey> {
+    let mut ranked: Vec<&'a CachedKey> = keys
+        .iter()
+        .filter(|k| k.lower.contains(search_term))
+        .collect();
+    ranked.sort_by(|a, b| {
+        let a_starts = a.lower.starts_with(search_term);
+        let b_starts = b.lower.starts_with(search_term);
+        b_starts
+            .cmp(&a_starts)
+            .then_with(|| a.lower.cmp(&b.lower))
     });
-    items.dedup_by(|a, b| a.display == b.display);
-    items.truncate(12);
+    ranked.dedup_by(|a, b| a.raw == b.raw);
+    ranked.truncate(12);
+    ranked
+}
+
+enum MacroSource<'a> {
+    Config(&'a AutocompleteEntry),
+    Workspace(&'a str, &'a MacroDef),
+}
+
+struct MacroCandidate<'a> {
+    display: Cow<'a, str>,
+    lower_name: String,
+    source: MacroSource<'a>,
 }
 
 impl CCslipsApp {
@@ -736,13 +810,16 @@ impl CCslipsApp {
         output: &egui::text_edit::TextEditOutput,
         autocomplete_handled: bool,
     ) {
+        let just_hydrated = std::mem::take(&mut self.workspace_intel.just_hydrated);
+
         if let Some(cursor_range) = output.cursor_range
             && cursor_range.primary.ccursor.index != cursor_range.secondary.ccursor.index
         {
             self.active_menu = None;
         }
 
-        let evaluate_autocomplete = self.active_menu.is_some() || output.response.changed();
+        let evaluate_autocomplete =
+            self.active_menu.is_some() || output.response.changed() || just_hydrated;
         if !(evaluate_autocomplete && output.response.has_focus() && !autocomplete_handled) {
             return;
         }
@@ -755,12 +832,7 @@ impl CCslipsApp {
         }
 
         let c_idx = cursor_range.primary.ccursor.index;
-        let byte_idx = self
-            .editor_text
-            .char_indices()
-            .nth(c_idx)
-            .map(|(i, _)| i)
-            .unwrap_or(self.editor_text.len());
+        let byte_idx = char_to_byte_index_fast(&self.editor_text, c_idx);
         let text_up_to_cursor = &self.editor_text[..byte_idx];
         let context = detect_context(text_up_to_cursor);
 
@@ -768,32 +840,30 @@ impl CCslipsApp {
             AutocompleteContext::Macro(p)
             | AutocompleteContext::Citation(p)
             | AutocompleteContext::Label(p)
-            | AutocompleteContext::File(p) => p.clone(),
-            AutocompleteContext::None => String::new(),
+            | AutocompleteContext::File(p) => p.as_str(),
+            AutocompleteContext::None => "",
         };
 
-        if let Some(menu) = &self.active_menu
+        if !just_hydrated
+            && let Some(menu) = &self.active_menu
             && menu.prefix == current_prefix
             && menu.end_byte == byte_idx
         {
             return;
         }
 
-        let working_dir = PathBuf::from(&self.config.build.working_directory);
         match context {
             AutocompleteContext::Citation(prefix) => {
-                let keys = if self.workspace_intel.hydrated {
-                    self.workspace_intel.bib_keys.clone()
-                } else {
-                    self.bib_cache
-                        .get_keys(&working_dir, &self.config.editor.bib_dir)
-                };
+                if !self.workspace_intel.hydrated {
+                    self.active_menu = None;
+                    return;
+                }
                 let search_term = prefix.to_lowercase();
-                let mut items: Vec<CompletionItem> = keys
+                let top = top_matching_keys(&self.workspace_intel.bib_keys, &search_term);
+                let items: Vec<CompletionItem> = top
                     .into_iter()
-                    .filter(|k| k.to_lowercase().contains(&search_term))
                     .map(|k| {
-                        let entry = self.workspace_intel.bib_index.entries.get(&k);
+                        let entry = self.workspace_intel.bib_index.entries.get(&k.raw);
                         CompletionItem {
                             detail: entry.map(|e| CompletionDetail::Bib {
                                 title: e.title.clone(),
@@ -813,126 +883,98 @@ impl CCslipsApp {
                                 char_start: 0,
                                 preview: e.short_preview(),
                             }),
-                            display: k.clone(),
-                            insert: k,
+                            display: k.raw.clone(),
+                            insert: k.raw.clone(),
                             kind: "bib",
                         }
                     })
                     .collect();
-                rank_completion_items(&mut items, &search_term);
                 self.set_completion_menu(prefix, items, byte_idx);
             }
             AutocompleteContext::Label(prefix) => {
-                let keys = if self.workspace_intel.hydrated {
-                    self.workspace_intel.label_keys.clone()
-                } else {
-                    self.label_cache.get_labels(&working_dir)
-                };
+                if !self.workspace_intel.hydrated {
+                    self.active_menu = None;
+                    return;
+                }
                 let search_term = prefix.to_lowercase();
-                let mut items: Vec<CompletionItem> = keys
+                let top = top_matching_keys(&self.workspace_intel.label_keys, &search_term);
+                let items: Vec<CompletionItem> = top
                     .into_iter()
-                    .filter(|k| k.to_lowercase().contains(&search_term))
                     .map(|k| {
-                        let aux = self.workspace_intel.aux_index.aux_labels.get(&k);
-                        let label_def = self.workspace_intel.latex_index.labels.get(&k);
+                        let label_def = self.workspace_intel.latex_index.labels.get(&k.raw);
                         let refs = self
                             .workspace_intel
                             .latex_index
-                            .ref_count(SymbolKind::Label, &k);
-                        let detail = if aux.is_some() || label_def.is_some() {
-                            Some(CompletionDetail::Label {
-                                badge: aux.map(|a| a.display_badge.clone()),
-                                page: aux.map(|a| a.page.clone()),
-                                caption: label_def.and_then(|l| l.caption.clone()),
-                                refs,
-                                location: label_def
-                                    .map(|d| format!("{}:{}", d.file.display(), d.line))
-                                    .unwrap_or_default(),
-                            })
-                        } else {
-                            None
-                        };
+                            .ref_count(SymbolKind::Label, &k.raw);
+                        let detail = label_def.map(|d| CompletionDetail::Label {
+                            caption: d.caption.clone(),
+                            refs,
+                            location: format!("{}:{}", d.file.display(), d.line),
+                        });
                         CompletionItem {
                             detail,
                             go_to_def: label_def.map(|l| SymbolLocation {
                                 file: l.file.clone(),
                                 line: l.line,
                                 char_start: l.char_start,
-                                preview: k.clone(),
+                                preview: k.raw.clone(),
                             }),
-                            display: k.clone(),
-                            insert: k,
+                            display: k.raw.clone(),
+                            insert: k.raw.clone(),
                             kind: "label",
                         }
                     })
                     .collect();
-                rank_completion_items(&mut items, &search_term);
                 self.set_completion_menu(prefix, items, byte_idx);
             }
             AutocompleteContext::File(prefix) => {
+                if !self.workspace_intel.hydrated {
+                    self.active_menu = None;
+                    return;
+                }
                 let search_term = prefix.to_lowercase();
-                let files: Vec<String> = if self.workspace_intel.hydrated {
-                    self.workspace_intel
-                        .workspace_files
-                        .iter()
-                        .filter(|f| f.to_lowercase().contains(&search_term))
-                        .cloned()
-                        .collect()
-                } else {
-                    get_file_suggestions(&working_dir, &prefix)
-                };
-                let mut items: Vec<CompletionItem> = files
+                let mut candidates: Vec<&CachedWorkspaceFile> = self
+                    .workspace_intel
+                    .workspace_files
+                    .iter()
+                    .filter(|f| f.lower_path.contains(&search_term))
+                    .collect();
+
+                candidates.sort_by(|a, b| {
+                    let a_starts = a.lower_name.starts_with(&search_term);
+                    let b_starts = b.lower_name.starts_with(&search_term);
+                    let a_contains = a.lower_name.contains(&search_term);
+                    let b_contains = b.lower_name.contains(&search_term);
+
+                    b_starts
+                        .cmp(&a_starts)
+                        .then_with(|| b_contains.cmp(&a_contains))
+                        .then_with(|| a.lower_path.cmp(&b.lower_path))
+                });
+                candidates.dedup_by(|a, b| a.rel_path == b.rel_path);
+                candidates.truncate(12);
+
+                let working_dir = Path::new(&self.config.build.working_directory);
+                let items: Vec<CompletionItem> = candidates
                     .into_iter()
                     .map(|f| {
-                        let full = working_dir.join(&f);
+                        let full = working_dir.join(&f.rel_path);
                         CompletionItem {
-                            detail: Some(CompletionDetail::File { path: f.clone() }),
+                            detail: Some(CompletionDetail::File {
+                                path: f.rel_path.clone(),
+                            }),
                             go_to_def: full.is_file().then(|| SymbolLocation {
                                 file: full,
                                 line: 1,
                                 char_start: 0,
-                                preview: f.clone(),
+                                preview: f.rel_path.clone(),
                             }),
-                            display: f.clone(),
-                            insert: f,
+                            display: f.rel_path.clone(),
+                            insert: f.rel_path.clone(),
                             kind: "file",
                         }
                     })
                     .collect();
-
-                items.sort_by(|a, b| {
-                    let a_lower = a.display.to_lowercase();
-                    let b_lower = b.display.to_lowercase();
-                    let a_name = Path::new(&a.display)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_lowercase();
-                    let b_name = Path::new(&b.display)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_lowercase();
-
-                    let a_starts = a_name.starts_with(&search_term);
-                    let b_starts = b_name.starts_with(&search_term);
-                    let a_contains = a_name.contains(&search_term);
-                    let b_contains = b_name.contains(&search_term);
-
-                    if a_starts && !b_starts {
-                        Ordering::Less
-                    } else if !a_starts && b_starts {
-                        Ordering::Greater
-                    } else if a_contains && !b_contains {
-                        Ordering::Less
-                    } else if !a_contains && b_contains {
-                        Ordering::Greater
-                    } else {
-                        a_lower.cmp(&b_lower)
-                    }
-                });
-                items.dedup_by(|a, b| a.display == b.display);
-                items.truncate(12);
                 self.set_completion_menu(prefix, items, byte_idx);
             }
             AutocompleteContext::Macro(prefix) => {
@@ -940,33 +982,62 @@ impl CCslipsApp {
                     let is_at_trigger = prefix.starts_with('@');
                     let search_term = prefix.trim_start_matches(['\\', '@']).to_lowercase();
 
-                    let mut items: Vec<CompletionItem> = self
+                    let mut candidates: Vec<MacroCandidate<'_>> = self
                         .config
                         .editor
                         .autocomplete_cmds
                         .iter()
-                        .filter(|c| {
+                        .filter_map(|c| {
                             let c_is_at = c.trigger.starts_with('@');
                             if is_at_trigger != c_is_at {
-                                return false;
+                                return None;
                             }
                             let c_name = c.trigger.trim_start_matches(['\\', '@']).to_lowercase();
-                            c_name.contains(&search_term)
-                        })
-                        .map(|c| CompletionItem {
-                            display: c.trigger.clone(),
-                            insert: c.insert.clone(),
-                            kind: "macro",
-                            detail: None,
-                            go_to_def: None,
+                            c_name.contains(&search_term).then(|| MacroCandidate {
+                                display: Cow::Borrowed(&c.trigger),
+                                lower_name: c_name,
+                                source: MacroSource::Config(c),
+                            })
                         })
                         .collect();
 
                     if !is_at_trigger {
                         for (name, m) in &self.workspace_intel.latex_index.macros {
-                            if name.to_lowercase().contains(&search_term) {
-                                let trig = format!("\\{}", name);
-                                items.push(CompletionItem {
+                            let lower_name = name.to_lowercase();
+                            if lower_name.contains(&search_term) {
+                                candidates.push(MacroCandidate {
+                                    display: Cow::Owned(format!("\\{}", name)),
+                                    lower_name,
+                                    source: MacroSource::Workspace(name.as_str(), m),
+                                });
+                            }
+                        }
+                    }
+
+                    candidates.sort_by(|a, b| {
+                        let a_starts = a.lower_name.starts_with(&search_term);
+                        let b_starts = b.lower_name.starts_with(&search_term);
+                        b_starts
+                            .cmp(&a_starts)
+                            .then_with(|| a.lower_name.cmp(&b.lower_name))
+                            .then_with(|| a.display.cmp(&b.display))
+                    });
+                    candidates.dedup_by(|a, b| a.display == b.display);
+                    candidates.truncate(12);
+
+                    let items: Vec<CompletionItem> = candidates
+                        .into_iter()
+                        .map(|cand| match cand.source {
+                            MacroSource::Config(c) => CompletionItem {
+                                display: c.trigger.clone(),
+                                insert: c.insert.clone(),
+                                kind: "macro",
+                                detail: None,
+                                go_to_def: None,
+                            },
+                            MacroSource::Workspace(name, m) => {
+                                let trig = cand.display.into_owned();
+                                CompletionItem {
                                     display: trig.clone(),
                                     insert: trig,
                                     kind: "macro",
@@ -984,26 +1055,10 @@ impl CCslipsApp {
                                         char_start: m.char_start,
                                         preview: m.body.clone(),
                                     }),
-                                });
+                                }
                             }
-                        }
-                    }
-
-                    items.sort_by(|a, b| {
-                        let a_name = a.display.trim_start_matches(['\\', '@']).to_lowercase();
-                        let b_name = b.display.trim_start_matches(['\\', '@']).to_lowercase();
-                        let a_starts = a_name.starts_with(&search_term);
-                        let b_starts = b_name.starts_with(&search_term);
-                        if a_starts && !b_starts {
-                            Ordering::Less
-                        } else if !a_starts && b_starts {
-                            Ordering::Greater
-                        } else {
-                            a_name.cmp(&b_name)
-                        }
-                    });
-                    items.dedup_by(|a, b| a.display == b.display);
-                    items.truncate(12);
+                        })
+                        .collect();
                     self.set_completion_menu(prefix, items, byte_idx);
                 }
             }
@@ -1038,7 +1093,7 @@ impl CCslipsApp {
         ui: &mut egui::Ui,
         output: &egui::text_edit::TextEditOutput,
     ) {
-        let Some(menu) = &self.active_menu else {
+        let Some(menu) = &mut self.active_menu else {
             return;
         };
         let Some(cursor_range) = output.cursor_range else {
@@ -1049,7 +1104,6 @@ impl CCslipsApp {
         let bg_color = parse_hex(&theme.ui.popup_bg);
         let highlight_color = parse_hex(&theme.ui.popup_selected_text);
         let detail_size = (self.config.editor.font_size * 0.95).max(13.0);
-        let items = menu.items.clone();
         let selected_idx = menu.selected_idx;
         let should_scroll = menu.scroll_to_selected;
         let start_byte = menu.start_byte;
@@ -1067,15 +1121,12 @@ impl CCslipsApp {
             bg_color,
             highlight_color,
             detail_size,
-            &items,
+            &menu.items,
             selected_idx,
             should_scroll,
         );
         let _ = list_rect;
-
-        if let Some(menu) = &mut self.active_menu {
-            menu.scroll_to_selected = false;
-        }
+        menu.scroll_to_selected = false;
 
         if let Some(loc) = clicked_def {
             self.active_menu = None;
@@ -1273,24 +1324,15 @@ fn render_completion_detail_card(
                 }
             }
             CompletionDetail::Label {
-                badge,
-                page,
                 caption,
                 refs,
                 location,
             } => {
                 ui.horizontal(|ui| {
-                    if let Some(b) = badge {
-                        ui.colored_label(
-                            accent,
-                            egui::RichText::new(b).size(detail_size).strong(),
-                        );
-                    }
-                    if let Some(p) = page
-                        && !p.is_empty()
-                    {
-                        ui.weak(format!("p. {}", p));
-                    }
+                    ui.colored_label(
+                        accent,
+                        egui::RichText::new(&item.display).size(detail_size).strong(),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.weak(format!("{} refs", refs));
                     });
@@ -1367,17 +1409,11 @@ mod tests {
     fn workspace_intel_updates_active_file_incrementally() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let bib_path = tmp.path().join("refs.bib");
-        let aux_path = tmp.path().join("main.aux");
         let tex_path = tmp.path().join("main.tex");
 
         fs::write(
             &bib_path,
             "@article{doe25, author={Doe}, title={Paper}, journal={SIGOPS}, year={2025}}\n",
-        )
-        .unwrap();
-        fs::write(
-            &aux_path,
-            "\\newlabel{sec:intro}{{1}{1}{Intro}{section.1}{}}\n",
         )
         .unwrap();
         let tex_src = "\\section{Intro}\\label{sec:intro}\nSee \\cite{doe25} and \\ref{sec:intro}.\n";
@@ -1386,15 +1422,10 @@ mod tests {
         let mut intel = WorkspaceIntelState {
             bib_index: BibIndex::scan_workspace(tmp.path(), "."),
             latex_index: LatexWorkspaceIndex::scan_workspace(tmp.path()),
-            aux_index: AuxIndex::scan_workspace(tmp.path()),
             ..WorkspaceIntelState::default()
         };
 
         assert_eq!(intel.bib_index.entries["doe25"].year.as_deref(), Some("2025"));
-        assert_eq!(
-            intel.aux_index.aux_labels["sec:intro"].display_badge,
-            "[Sec. 1]"
-        );
 
         let cite_char = tex_src.find("doe25").unwrap();
         let tok = intel
@@ -1465,5 +1496,24 @@ mod tests {
         assert!(list_rect.height() <= 280.0, "list height overflowed: {list_rect:?}");
         assert!(detail_rect.min.x >= list_rect.max.x + 5.0, "panels overlapped: {list_rect:?} vs {detail_rect:?}");
         assert!(detail_rect.height() < list_rect.height(), "detail should use independent compact height");
+    }
+
+    #[test]
+    fn detect_context_and_top_matching_keys_stay_scoped_and_bounded() {
+        assert!(matches!(
+            detect_context("\\section{Intro}\nPlain prose without trigger"),
+            AutocompleteContext::None
+        ));
+        assert!(matches!(
+            detect_context("First line {unclosed\nSee \\cite{smith"),
+            AutocompleteContext::Citation(ref q) if q == "smith"
+        ));
+
+        let keys: Vec<CachedKey> = (0..30)
+            .map(|i| CachedKey::new(format!("paper_{i:02}")))
+            .collect();
+        let top = top_matching_keys(&keys, "paper_");
+        assert_eq!(top.len(), 12);
+        assert_eq!(top[0].raw, "paper_00");
     }
 }

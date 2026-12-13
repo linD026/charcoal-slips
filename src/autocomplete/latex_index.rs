@@ -86,8 +86,24 @@ pub struct FileSymbolData {
     pub macros: Vec<MacroDef>,
     pub acronyms: Vec<AcronymDef>,
     pub tokens: Vec<TokenSpan>,
+    pub has_definitions: bool,
+    pub max_token_span: usize,
     pub ref_counts: HashMap<(SymbolKind, String), usize>,
     pub ref_locations: HashMap<(SymbolKind, String), Vec<RefLocation>>,
+}
+
+impl FileSymbolData {
+    /// Sorts tokens by start position and caches O(1) hover-overlay metadata.
+    fn finalize_tokens(&mut self) {
+        self.tokens.sort_by_key(|t| (t.char_start, t.char_end));
+        self.has_definitions = self.tokens.iter().any(|t| t.is_definition);
+        self.max_token_span = self
+            .tokens
+            .iter()
+            .map(|t| t.char_end.saturating_sub(t.char_start))
+            .max()
+            .unwrap_or(0);
+    }
 }
 
 struct CompiledPatterns {
@@ -222,6 +238,9 @@ impl LatexWorkspaceIndex {
             for locs in index.refs_by_target.values_mut() {
                 locs.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
             }
+            for pdata in index.per_file.values_mut() {
+                pdata.finalize_tokens();
+            }
         }
 
         index
@@ -273,11 +292,15 @@ impl LatexWorkspaceIndex {
         }
     }
 
-    /// Finds the inline token covering `char_idx` inside `file`, if any.
+    /// Finds the inline token covering `char_idx` inside `file`, if any, using binary search.
     pub fn token_at_char(&self, file: &Path, char_idx: usize) -> Option<&TokenSpan> {
         let data = self.per_file.get(file)?;
-        data.tokens
+        let upper = data.tokens.partition_point(|t| t.char_start <= char_idx);
+        let min_start = char_idx.saturating_sub(data.max_token_span);
+        data.tokens[..upper]
             .iter()
+            .rev()
+            .take_while(|t| t.char_start >= min_start)
             .filter(|t| char_idx >= t.char_start && char_idx <= t.char_end)
             .min_by_key(|t| match t.kind {
                 SymbolKind::Macro => 1,
@@ -505,6 +528,7 @@ pub fn parse_single_tex_file(file: &Path, text: &str) -> FileSymbolData {
         line_char_offset += line_chars + 1;
     }
 
+    data.finalize_tokens();
     data
 }
 
