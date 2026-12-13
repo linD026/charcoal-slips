@@ -1,6 +1,8 @@
 use crate::CCslipsApp;
+use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use eframe::egui;
 use std::fs;
+use std::mem::size_of;
 use std::path::PathBuf;
 
 #[derive(Default, Clone, PartialEq)]
@@ -22,6 +24,37 @@ pub struct SearchState {
     pub focus_find: bool,
     pub focus_replace: bool,
     pub query_modified: bool,
+}
+
+impl MonitoredResource for SearchState {
+    fn resource_name(&self) -> &str {
+        "Editor Search Matches"
+    }
+
+    fn resource_category(&self) -> ResourceCategory {
+        ResourceCategory::Subsystems
+    }
+
+    fn metrics(&self) -> ResourceMetrics {
+        let bytes: usize = self
+            .matches
+            .iter()
+            .map(|m| size_of::<SearchResult>() + m.file.as_os_str().len())
+            .sum();
+        ResourceMetrics {
+            item_count: self.matches.len(),
+            item_label: "matches",
+            bytes,
+            detail: None,
+        }
+    }
+
+    fn clear_resource(&mut self) {
+        self.matches.clear();
+        self.matches.shrink_to_fit();
+        self.current_match_idx = 0;
+        self.has_reached_end = false;
+    }
 }
 
 impl CCslipsApp {

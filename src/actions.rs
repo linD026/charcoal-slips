@@ -246,7 +246,7 @@ impl CCslipsApp {
     /// Converts the active `latex_editor` cursor offset into 1-based `(line, col)` and jumps the PDF.
     pub fn trigger_forward_synctex_from_editor(&mut self, ctx: &egui::Context, editor_id: egui::Id) {
         let Some(tex_file) = self.current_file.clone() else {
-            self.pdf_state.synctex_status_msg = Some("Open a .tex file first".to_string());
+            self.pdf_state.synctex.status_msg = Some("Open a .tex file first".to_string());
             return;
         };
         let cursor_char_idx = egui::TextEdit::load_state(ctx, editor_id)
@@ -653,7 +653,7 @@ impl CCslipsApp {
         {
             if self.shortcuts.check_action(ctx, AppAction::AbortOrClose) {
                 self.pdf_state.search_open = false;
-                self.pdf_state.search_matches.clear();
+                self.pdf_state.metadata_cache.search_matches.clear();
             }
         } else if self.search_state.is_active && self.active_menu.is_none() {
             if self.shortcuts.check_action(ctx, AppAction::AbortOrClose) {

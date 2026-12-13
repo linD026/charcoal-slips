@@ -300,7 +300,7 @@ impl CCslipsApp {
             if self.pdf_state.search_open {
                 self.pdf_state.focus_search_input = true;
             } else {
-                self.pdf_state.search_matches.clear();
+                self.pdf_state.metadata_cache.search_matches.clear();
             }
         }
 

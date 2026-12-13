@@ -101,36 +101,36 @@ impl CCslipsApp {
                 self.pdf_state.trigger_search();
             }
             if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                if !self.pdf_state.search_matches.is_empty() {
-                    let next = (self.pdf_state.active_match_idx + 1)
-                        % self.pdf_state.search_matches.len();
+                if !self.pdf_state.metadata_cache.search_matches.is_empty() {
+                    let next = (self.pdf_state.metadata_cache.active_match_idx + 1)
+                        % self.pdf_state.metadata_cache.search_matches.len();
                     self.pdf_state.jump_to_match(next);
                 }
                 edit_resp.request_focus();
             }
 
-            let count_label = if self.pdf_state.search_matches.is_empty() {
+            let count_label = if self.pdf_state.metadata_cache.search_matches.is_empty() {
                 "0 / 0".to_string()
             } else {
                 format!(
                     "{} / {}",
-                    self.pdf_state.active_match_idx + 1,
-                    self.pdf_state.search_matches.len()
+                    self.pdf_state.metadata_cache.active_match_idx + 1,
+                    self.pdf_state.metadata_cache.search_matches.len()
                 )
             };
             ui.label(count_label);
 
-            let has_matches = !self.pdf_state.search_matches.is_empty();
+            let has_matches = !self.pdf_state.metadata_cache.search_matches.is_empty();
             if ui
                 .add_enabled(has_matches, egui::Button::new("⬆"))
                 .on_hover_text("Previous match")
                 .clicked()
             {
-                let len = self.pdf_state.search_matches.len();
-                let prev = if self.pdf_state.active_match_idx == 0 {
+                let len = self.pdf_state.metadata_cache.search_matches.len();
+                let prev = if self.pdf_state.metadata_cache.active_match_idx == 0 {
                     len - 1
                 } else {
-                    self.pdf_state.active_match_idx - 1
+                    self.pdf_state.metadata_cache.active_match_idx - 1
                 };
                 self.pdf_state.jump_to_match(prev);
             }
@@ -139,13 +139,13 @@ impl CCslipsApp {
                 .on_hover_text("Next match")
                 .clicked()
             {
-                let next =
-                    (self.pdf_state.active_match_idx + 1) % self.pdf_state.search_matches.len();
+                let next = (self.pdf_state.metadata_cache.active_match_idx + 1)
+                    % self.pdf_state.metadata_cache.search_matches.len();
                 self.pdf_state.jump_to_match(next);
             }
             if ui.button("✖").on_hover_text("Close PDF Search (Esc)").clicked() {
                 self.pdf_state.search_open = false;
-                self.pdf_state.search_matches.clear();
+                self.pdf_state.metadata_cache.search_matches.clear();
             }
         });
         ui.separator();
@@ -184,7 +184,7 @@ impl CCslipsApp {
             }
         }
 
-        if let Some(msg) = self.pdf_state.synctex_status_msg.clone() {
+        if let Some(msg) = self.pdf_state.synctex.status_msg.clone() {
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(format!("SyncTeX: {}", msg))
@@ -192,7 +192,7 @@ impl CCslipsApp {
                         .weak(),
                 );
                 if ui.small_button("✖").clicked() {
-                    self.pdf_state.synctex_status_msg = None;
+                    self.pdf_state.synctex.status_msg = None;
                 }
             });
         }
@@ -450,11 +450,11 @@ impl CCslipsApp {
                 let tx = PageTransform::new(page_rect, lay.width_pt);
 
                 // Paint Search Match Highlights.
-                for (m_idx, m) in self.pdf_state.search_matches.iter().enumerate() {
+                for (m_idx, m) in self.pdf_state.metadata_cache.search_matches.iter().enumerate() {
                     if m.page_index != idx {
                         continue;
                     }
-                    let color = if m_idx == self.pdf_state.active_match_idx {
+                    let color = if m_idx == self.pdf_state.metadata_cache.active_match_idx {
                         egui::Color32::from_rgba_unmultiplied(255, 130, 0, 145)
                     } else {
                         egui::Color32::from_rgba_unmultiplied(255, 200, 40, 95)
@@ -469,7 +469,7 @@ impl CCslipsApp {
                     self.pdf_state.normalized_selection()
                     && idx >= s_page
                     && idx <= e_page
-                    && let Some(meta) = self.pdf_state.page_metadata.get(&idx)
+                    && let Some(meta) = self.pdf_state.metadata_cache.page_metadata.get(&idx)
                     && !meta.chars.is_empty()
                 {
                     let c0 = if idx == s_page { s_char } else { 0 };
@@ -517,6 +517,7 @@ impl CCslipsApp {
                 let hovered_link = page_resp.hover_pos().and_then(|pos| {
                     let pdf_pt = tx.screen_to_pdf(pos);
                     self.pdf_state
+                        .metadata_cache
                         .page_metadata
                         .get(&idx)
                         .and_then(|m| m.links.iter().find(|l| l.rect.contains_point(pdf_pt)).cloned())
@@ -544,9 +545,10 @@ impl CCslipsApp {
                         click_link_action = Some(link.target);
                     } else if let Some(pos) = page_resp.interact_pointer_pos() {
                         if let Some(c_idx) = self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos)) {
-                            self.pdf_state.selection = Some(((idx, c_idx), (idx, c_idx)));
+                            self.pdf_state.metadata_cache.selection =
+                                Some(((idx, c_idx), (idx, c_idx)));
                         } else {
-                            self.pdf_state.selection = None;
+                            self.pdf_state.metadata_cache.selection = None;
                         }
                     }
                 }
@@ -555,22 +557,22 @@ impl CCslipsApp {
                     && let Some(pos) = page_resp.interact_pointer_pos()
                     && let Some(c_idx) = self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos))
                 {
-                    self.pdf_state.selection = Some(((idx, c_idx), (idx, c_idx)));
-                    self.pdf_state.is_selecting = true;
+                    self.pdf_state.metadata_cache.selection = Some(((idx, c_idx), (idx, c_idx)));
+                    self.pdf_state.metadata_cache.is_selecting = true;
                 }
-                if self.pdf_state.is_selecting
+                if self.pdf_state.metadata_cache.is_selecting
                     && ui.input(|i| i.pointer.primary_down())
                     && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
                     && page_rect.contains(pos)
                     && let Some(c_idx) = self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos))
-                    && let Some((anchor, _)) = self.pdf_state.selection
+                    && let Some((anchor, _)) = self.pdf_state.metadata_cache.selection
                 {
-                    self.pdf_state.selection = Some((anchor, (idx, c_idx)));
+                    self.pdf_state.metadata_cache.selection = Some((anchor, (idx, c_idx)));
                 }
             }
 
             if !ui.input(|i| i.pointer.primary_down()) {
-                self.pdf_state.is_selecting = false;
+                self.pdf_state.metadata_cache.is_selecting = false;
             }
 
             // Release any leftover previous-generation textures once the visible viewport has swapped.
@@ -583,7 +585,7 @@ impl CCslipsApp {
         let editor_has_focus = ui
             .ctx()
             .memory(|m| m.has_focus(egui::Id::new("latex_editor")));
-        if self.pdf_state.selection.is_some()
+        if self.pdf_state.metadata_cache.selection.is_some()
             && (self.pdf_panel_hovered || !editor_has_focus)
             && ui.ctx().input_mut(|i| i.consume_shortcut(&copy_shortcut))
         {

@@ -3,6 +3,7 @@ mod ai;
 mod autocomplete;
 mod config;
 mod fileops;
+mod monitor;
 mod pdf;
 mod search_replace;
 mod shortcuts;
@@ -305,7 +306,7 @@ impl eframe::App for CCslipsApp {
         self.render_central_panel(ctx);
 
         // Apply any inverse SyncTeX jump requested from the PDF panel.
-        if let Some(inv) = self.pdf_state.pending_inverse_jump.take() {
+        if let Some(inv) = self.pdf_state.synctex.pending_inverse_jump.take() {
             let target_path = if inv.file.is_absolute() || inv.file.exists() {
                 inv.file
             } else {

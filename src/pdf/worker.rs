@@ -16,6 +16,11 @@ use std::thread;
 
 /// Shared library bytes embedded at compile time by `build.rs` so the app runs standalone.
 const EMBEDDED_PDFIUM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libpdfium_embedded"));
+
+/// Returns the byte size of the compile-time embedded PDFium shared library.
+pub fn embedded_pdfium_size_bytes() -> usize {
+    EMBEDDED_PDFIUM.len()
+}
 /// Keeps the temporary directory holding the unpacked PDFium library alive for the process lifetime
 /// (required on platforms like Windows that cannot unlink a mapped DLL).
 static EMBEDDED_TEMP_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();

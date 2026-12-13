@@ -1,5 +1,6 @@
 //! UI-thread state for the virtualized PDF viewer, GPU texture cache, and overlays.
 
+use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use crate::pdf::synctex::{self, InverseJumpResult};
 use crate::pdf::transform::{PdfBox, PdfPoint};
 use crate::pdf::worker::{
@@ -39,6 +40,213 @@ pub struct PageMetadata {
     pub links: Vec<PdfLinkInfo>,
 }
 
+/// Cached GPU page textures, previous-generation fallback textures, and queued uploads.
+pub struct PdfTextureCache {
+    pub textures: LruCache<(u64, usize, u32), egui::TextureHandle>,
+    pub prev_gen_textures: HashMap<usize, egui::TextureHandle>,
+    pub pending_uploads: VecDeque<(u64, usize, u32, egui::ColorImage)>,
+    pub in_flight_renders: HashMap<(u64, usize), u32>,
+}
+
+impl Default for PdfTextureCache {
+    fn default() -> Self {
+        Self {
+            textures: LruCache::new(NonZeroUsize::new(MAX_TEXTURE_CACHE_PAGES).unwrap()),
+            prev_gen_textures: HashMap::new(),
+            pending_uploads: VecDeque::new(),
+            in_flight_renders: HashMap::new(),
+        }
+    }
+}
+
+impl PdfTextureCache {
+    /// Returns `(cached_pages, prev_gen_pages, pending_uploads, total_bytes)`.
+    pub fn cache_metrics(&self) -> (usize, usize, usize, usize) {
+        let tex_bytes: usize = self.textures.iter().map(|(_, h)| h.byte_size()).sum();
+        let prev_bytes: usize = self
+            .prev_gen_textures
+            .values()
+            .map(|h| h.byte_size())
+            .sum();
+        let upload_bytes: usize = self
+            .pending_uploads
+            .iter()
+            .map(|(_, _, _, img)| img.pixels.len() * 4)
+            .sum();
+        (
+            self.textures.len(),
+            self.prev_gen_textures.len(),
+            self.pending_uploads.len(),
+            tex_bytes + prev_bytes + upload_bytes,
+        )
+    }
+
+    /// Releases cached PDF GPU textures and queued bitmaps; visible pages re-render automatically.
+    pub fn clear(&mut self) {
+        self.textures.clear();
+        self.prev_gen_textures.clear();
+        self.pending_uploads.clear();
+        self.in_flight_renders.clear();
+    }
+}
+
+impl MonitoredResource for PdfTextureCache {
+    fn resource_name(&self) -> &str {
+        "PDF GPU Textures"
+    }
+
+    fn resource_category(&self) -> ResourceCategory {
+        ResourceCategory::Pdf
+    }
+
+    fn metrics(&self) -> ResourceMetrics {
+        let (cached, prev_gen, pending, bytes) = self.cache_metrics();
+        ResourceMetrics {
+            item_count: cached + prev_gen,
+            item_label: "pages",
+            bytes,
+            detail: Some(format!("{} prev-gen, {} queued", prev_gen, pending)),
+        }
+    }
+
+    fn clear_resource(&mut self) {
+        self.clear();
+    }
+}
+
+/// Cached per-page character/link geometry, search matches, and active pointer selection.
+#[derive(Default)]
+pub struct PdfMetadataCache {
+    pub page_metadata: HashMap<usize, PageMetadata>,
+    pub requested_metadata: HashSet<(u64, usize)>,
+    pub selection: Option<((usize, usize), (usize, usize))>,
+    pub is_selecting: bool,
+    pub search_matches: Vec<PdfSearchMatch>,
+    pub active_match_idx: usize,
+}
+
+impl PdfMetadataCache {
+    /// Returns `(cached_pages, char_and_link_count, search_match_count, est_bytes)`.
+    pub fn cache_metrics(&self) -> (usize, usize, usize, usize) {
+        let mut items = 0usize;
+        let mut bytes = 0usize;
+        for meta in self.page_metadata.values() {
+            items += meta.chars.len() + meta.links.len();
+            bytes += std::mem::size_of::<PageMetadata>()
+                + meta.chars.len() * std::mem::size_of::<PdfCharInfo>()
+                + meta
+                    .links
+                    .iter()
+                    .map(|l| {
+                        std::mem::size_of::<PdfLinkInfo>()
+                            + match &l.target {
+                                crate::pdf::worker::LinkTarget::Uri(u) => u.len(),
+                                crate::pdf::worker::LinkTarget::Internal { .. } => 0,
+                            }
+                    })
+                    .sum::<usize>();
+        }
+        let match_bytes: usize = self
+            .search_matches
+            .iter()
+            .map(|m| {
+                std::mem::size_of::<PdfSearchMatch>()
+                    + m.rects.len() * std::mem::size_of::<PdfBox>()
+            })
+            .sum();
+        (
+            self.page_metadata.len(),
+            items,
+            self.search_matches.len(),
+            bytes + match_bytes,
+        )
+    }
+
+    /// Releases cached per-page character/link geometry, search matches, and active selection.
+    pub fn clear(&mut self) {
+        self.page_metadata.clear();
+        self.requested_metadata.clear();
+        self.search_matches.clear();
+        self.active_match_idx = 0;
+        self.selection = None;
+        self.is_selecting = false;
+    }
+}
+
+impl MonitoredResource for PdfMetadataCache {
+    fn resource_name(&self) -> &str {
+        "PDF Text & Link Cache"
+    }
+
+    fn resource_category(&self) -> ResourceCategory {
+        ResourceCategory::Pdf
+    }
+
+    fn metrics(&self) -> ResourceMetrics {
+        let (pages, items, matches, bytes) = self.cache_metrics();
+        ResourceMetrics {
+            item_count: pages,
+            item_label: "pages",
+            bytes,
+            detail: Some(format!("{} glyphs/links, {} matches", items, matches)),
+        }
+    }
+
+    fn clear_resource(&mut self) {
+        self.clear();
+    }
+}
+
+/// Cached SyncTeX sidecar parser state and active forward-search pulse animation.
+#[derive(Default)]
+pub struct PdfSyncTeXState {
+    pub cache: SyncTeXCache,
+    pub loaded: bool,
+    pub highlight: Option<(usize, PdfBox, Instant)>,
+    pub status_msg: Option<String>,
+    pub pending_inverse_jump: Option<InverseJumpResult>,
+}
+
+impl PdfSyncTeXState {
+    /// Resets the cached SyncTeX sidecar parser state and clears any active pulse highlight.
+    pub fn clear(&mut self) {
+        self.cache = SyncTeXCache::default();
+        self.highlight = None;
+        self.status_msg = None;
+        self.loaded = false;
+    }
+}
+
+impl MonitoredResource for PdfSyncTeXState {
+    fn resource_name(&self) -> &str {
+        "SyncTeX Sidecar Cache"
+    }
+
+    fn resource_category(&self) -> ResourceCategory {
+        ResourceCategory::Pdf
+    }
+
+    fn metrics(&self) -> ResourceMetrics {
+        ResourceMetrics {
+            item_count: usize::from(self.loaded),
+            item_label: if self.loaded { "loaded" } else { "idle" },
+            bytes: 0,
+            detail: Some(
+                if self.loaded {
+                    "parsed sheet cache active"
+                } else {
+                    "not queried yet"
+                }
+                .to_string(),
+            ),
+        }
+    }
+
+    fn clear_resource(&mut self) {
+        self.clear();
+    }
+}
+
 /// UI-thread state coordinating async PDF rasterization, GPU texture caching,
 /// zoom/scroll anchoring, text selection, search, and SyncTeX highlights.
 pub struct PdfViewerState {
@@ -64,28 +272,14 @@ pub struct PdfViewerState {
     pub pending_reload_scroll: Option<(usize, f32)>,
     pub scroll_to_target: Option<(usize, Option<f32>)>,
 
-    textures: LruCache<(u64, usize, u32), egui::TextureHandle>,
-    prev_gen_textures: HashMap<usize, egui::TextureHandle>,
-    pending_uploads: VecDeque<(u64, usize, u32, egui::ColorImage)>,
-    in_flight_renders: HashMap<(u64, usize), u32>,
-
-    pub page_metadata: HashMap<usize, PageMetadata>,
-    requested_metadata: HashSet<(u64, usize)>,
-
-    pub selection: Option<((usize, usize), (usize, usize))>,
-    pub is_selecting: bool,
+    pub texture_cache: PdfTextureCache,
+    pub metadata_cache: PdfMetadataCache,
+    pub synctex: PdfSyncTeXState,
 
     pub search_open: bool,
     pub focus_search_input: bool,
     pub search_query: String,
     pub last_searched_query: String,
-    pub search_matches: Vec<PdfSearchMatch>,
-    pub active_match_idx: usize,
-
-    pub synctex_cache: SyncTeXCache,
-    pub synctex_highlight: Option<(usize, PdfBox, Instant)>,
-    pub synctex_status_msg: Option<String>,
-    pub pending_inverse_jump: Option<InverseJumpResult>,
 }
 
 impl Default for PdfViewerState {
@@ -115,24 +309,13 @@ impl PdfViewerState {
             scroll_anchor: None,
             pending_reload_scroll: None,
             scroll_to_target: None,
-            textures: LruCache::new(NonZeroUsize::new(MAX_TEXTURE_CACHE_PAGES).unwrap()),
-            prev_gen_textures: HashMap::new(),
-            pending_uploads: VecDeque::new(),
-            in_flight_renders: HashMap::new(),
-            page_metadata: HashMap::new(),
-            requested_metadata: HashSet::new(),
-            selection: None,
-            is_selecting: false,
+            texture_cache: PdfTextureCache::default(),
+            metadata_cache: PdfMetadataCache::default(),
+            synctex: PdfSyncTeXState::default(),
             search_open: false,
             focus_search_input: false,
             search_query: String::new(),
             last_searched_query: String::new(),
-            search_matches: Vec::new(),
-            active_match_idx: 0,
-            synctex_cache: SyncTeXCache::default(),
-            synctex_highlight: None,
-            synctex_status_msg: None,
-            pending_inverse_jump: None,
         }
     }
 
@@ -150,8 +333,8 @@ impl PdfViewerState {
         self.ensure_worker(ctx);
         self.doc_generation = self.doc_generation.saturating_add(1);
         self.doc_path = Some(path.clone());
-        self.in_flight_renders.clear();
-        self.requested_metadata.clear();
+        self.texture_cache.in_flight_renders.clear();
+        self.metadata_cache.requested_metadata.clear();
 
         if !path.exists() {
             // If no previous valid PDF was loaded, report not found.
@@ -177,12 +360,8 @@ impl PdfViewerState {
         if self.doc_path.is_some() || self.last_error.is_none() {
             self.doc_path = None;
             self.page_sizes.clear();
-            self.textures.clear();
-            self.prev_gen_textures.clear();
-            self.pending_uploads.clear();
-            self.page_metadata.clear();
-            self.search_matches.clear();
-            self.selection = None;
+            self.texture_cache.clear();
+            self.metadata_cache.clear();
             self.last_error = Some(
                 "No built PDF configured. Set `build.pdf_path` in config_charcoal_slips.json."
                     .to_string(),
@@ -211,19 +390,21 @@ impl PdfViewerState {
                     }
                     // Snapshot one texture per page from the previous generation for flicker-free swap.
                     if self.loaded_generation > 0 && !page_sizes.is_empty() {
-                        for ((g, page_idx, _), handle) in self.textures.iter() {
-                            if *g == self.loaded_generation && !self.prev_gen_textures.contains_key(page_idx) {
-                                self.prev_gen_textures.insert(*page_idx, handle.clone());
+                        for ((g, page_idx, _), handle) in self.texture_cache.textures.iter() {
+                            if *g == self.loaded_generation
+                                && !self.texture_cache.prev_gen_textures.contains_key(page_idx)
+                            {
+                                self.texture_cache
+                                    .prev_gen_textures
+                                    .insert(*page_idx, handle.clone());
                             }
                         }
                         self.pending_reload_scroll = self.scroll_anchor;
                     }
-                    self.textures.clear();
-                    self.pending_uploads.clear();
-                    self.in_flight_renders.clear();
-                    self.page_metadata.clear();
-                    self.requested_metadata.clear();
-                    self.selection = None;
+                    self.texture_cache.textures.clear();
+                    self.texture_cache.pending_uploads.clear();
+                    self.texture_cache.in_flight_renders.clear();
+                    self.metadata_cache.clear();
 
                     self.loaded_generation = generation;
                     self.doc_path = Some(path);
@@ -238,8 +419,6 @@ impl PdfViewerState {
                     // Re-run active search against the newly reloaded document.
                     if self.search_open && !self.search_query.trim().is_empty() {
                         self.trigger_search();
-                    } else {
-                        self.search_matches.clear();
                     }
                 }
                 WorkerEvent::DocumentError {
@@ -256,10 +435,16 @@ impl PdfViewerState {
                     scale_key,
                     image,
                 } => {
-                    self.in_flight_renders.remove(&(generation, page_index));
+                    self.texture_cache
+                        .in_flight_renders
+                        .remove(&(generation, page_index));
                     if generation == self.loaded_generation {
-                        self.pending_uploads
-                            .push_back((generation, page_index, scale_key, image));
+                        self.texture_cache.pending_uploads.push_back((
+                            generation,
+                            page_index,
+                            scale_key,
+                            image,
+                        ));
                     }
                 }
                 WorkerEvent::PageMetadataReady {
@@ -269,7 +454,8 @@ impl PdfViewerState {
                     links,
                 } => {
                     if generation == self.loaded_generation {
-                        self.page_metadata
+                        self.metadata_cache
+                            .page_metadata
                             .insert(page_index, PageMetadata { chars, links });
                     }
                 }
@@ -279,9 +465,9 @@ impl PdfViewerState {
                     matches,
                 } => {
                     if generation == self.loaded_generation && query == self.search_query {
-                        self.search_matches = matches;
-                        self.active_match_idx = 0;
-                        if !self.search_matches.is_empty() {
+                        self.metadata_cache.search_matches = matches;
+                        self.metadata_cache.active_match_idx = 0;
+                        if !self.metadata_cache.search_matches.is_empty() {
                             self.jump_to_match(0);
                         }
                     }
@@ -292,7 +478,8 @@ impl PdfViewerState {
         // Throttle GPU texture uploads to avoid frame hitches.
         let mut uploaded = 0;
         while uploaded < MAX_UPLOADS_PER_FRAME {
-            let Some((generation, page_index, scale_key, image)) = self.pending_uploads.pop_front()
+            let Some((generation, page_index, scale_key, image)) =
+                self.texture_cache.pending_uploads.pop_front()
             else {
                 break;
             };
@@ -301,20 +488,22 @@ impl PdfViewerState {
             }
             let tex_name = format!("pdf_p{}_g{}_s{}", page_index, generation, scale_key);
             let handle = ctx.load_texture(tex_name, image, egui::TextureOptions::LINEAR);
-            self.textures.put((generation, page_index, scale_key), handle);
-            self.prev_gen_textures.remove(&page_index);
+            self.texture_cache
+                .textures
+                .put((generation, page_index, scale_key), handle);
+            self.texture_cache.prev_gen_textures.remove(&page_index);
             uploaded += 1;
         }
 
-        if !self.pending_uploads.is_empty() {
+        if !self.texture_cache.pending_uploads.is_empty() {
             ctx.request_repaint();
         }
 
-        if let Some((_, _, started)) = self.synctex_highlight {
+        if let Some((_, _, started)) = self.synctex.highlight {
             if started.elapsed().as_secs_f32() < SYNCTEX_PULSE_SECS {
                 ctx.request_repaint();
             } else {
-                self.synctex_highlight = None;
+                self.synctex.highlight = None;
             }
         }
     }
@@ -340,25 +529,29 @@ impl PdfViewerState {
         target_scale_key: u32,
     ) -> (Option<egui::TextureHandle>, bool) {
         let doc_gen = self.loaded_generation;
-        if let Some(tex) = self.textures.get(&(doc_gen, page_index, target_scale_key)) {
+        if let Some(tex) = self
+            .texture_cache
+            .textures
+            .get(&(doc_gen, page_index, target_scale_key))
+        {
             return (Some(tex.clone()), true);
         }
 
         // Look for any cached scale of the current generation (stale-texture scaling during zoom).
         let mut alt_key = None;
-        for (k, _) in self.textures.iter() {
+        for (k, _) in self.texture_cache.textures.iter() {
             if k.0 == doc_gen && k.1 == page_index {
                 alt_key = Some(*k);
                 break;
             }
         }
         if let Some(k) = alt_key
-            && let Some(tex) = self.textures.get(&k)
+            && let Some(tex) = self.texture_cache.textures.get(&k)
         {
             return (Some(tex.clone()), false);
         }
 
-        if let Some(prev) = self.prev_gen_textures.get(&page_index) {
+        if let Some(prev) = self.texture_cache.prev_gen_textures.get(&page_index) {
             return (Some(prev.clone()), false);
         }
 
@@ -378,14 +571,25 @@ impl PdfViewerState {
             return;
         }
         let doc_gen = self.loaded_generation;
-        if self.textures.contains(&(doc_gen, page_index, scale_key)) {
+        if self
+            .texture_cache
+            .textures
+            .contains(&(doc_gen, page_index, scale_key))
+        {
             return;
         }
-        if self.in_flight_renders.get(&(doc_gen, page_index)) == Some(&scale_key) {
+        if self
+            .texture_cache
+            .in_flight_renders
+            .get(&(doc_gen, page_index))
+            == Some(&scale_key)
+        {
             return;
         }
         if let Some(tx) = &self.tx_cmd {
-            self.in_flight_renders.insert((doc_gen, page_index), scale_key);
+            self.texture_cache
+                .in_flight_renders
+                .insert((doc_gen, page_index), scale_key);
             let _ = tx.send(WorkerCommand::RenderPage {
                 generation: doc_gen,
                 page_index,
@@ -401,15 +605,15 @@ impl PdfViewerState {
         if self.loaded_generation == 0 || page_index >= self.page_sizes.len() {
             return;
         }
-        if self.page_metadata.contains_key(&page_index) {
+        if self.metadata_cache.page_metadata.contains_key(&page_index) {
             return;
         }
         let key = (self.loaded_generation, page_index);
-        if self.requested_metadata.contains(&key) {
+        if self.metadata_cache.requested_metadata.contains(&key) {
             return;
         }
         if let Some(tx) = &self.tx_cmd {
-            self.requested_metadata.insert(key);
+            self.metadata_cache.requested_metadata.insert(key);
             let _ = tx.send(WorkerCommand::LoadPageMetadata {
                 generation: self.loaded_generation,
                 page_index,
@@ -420,15 +624,18 @@ impl PdfViewerState {
     /// Frees any remaining previous-generation fallback textures once all visible pages have
     /// been rendered in the new generation.
     pub fn cleanup_prev_gen_if_visible_ready(&mut self, visible_range: std::ops::RangeInclusive<usize>) {
-        if self.prev_gen_textures.is_empty() {
+        if self.texture_cache.prev_gen_textures.is_empty() {
             return;
         }
         let doc_gen = self.loaded_generation;
         let all_ready = visible_range.clone().all(|p| {
-            self.textures.iter().any(|((g, idx, _), _)| *g == doc_gen && *idx == p)
+            self.texture_cache
+                .textures
+                .iter()
+                .any(|((g, idx, _), _)| *g == doc_gen && *idx == p)
         });
         if all_ready {
-            self.prev_gen_textures.clear();
+            self.texture_cache.prev_gen_textures.clear();
         }
     }
 
@@ -439,8 +646,8 @@ impl PdfViewerState {
         }
         self.last_searched_query = self.search_query.clone();
         if self.search_query.trim().is_empty() {
-            self.search_matches.clear();
-            self.active_match_idx = 0;
+            self.metadata_cache.search_matches.clear();
+            self.metadata_cache.active_match_idx = 0;
             return;
         }
         if let Some(tx) = &self.tx_cmd {
@@ -453,19 +660,19 @@ impl PdfViewerState {
 
     /// Scrolls to the `index`-th search match and marks it as active.
     pub fn jump_to_match(&mut self, index: usize) {
-        if self.search_matches.is_empty() {
+        if self.metadata_cache.search_matches.is_empty() {
             return;
         }
-        let idx = index % self.search_matches.len();
-        self.active_match_idx = idx;
-        let m = &self.search_matches[idx];
+        let idx = index % self.metadata_cache.search_matches.len();
+        self.metadata_cache.active_match_idx = idx;
+        let m = &self.metadata_cache.search_matches[idx];
         let y = m.rects.first().map(|r| r.top);
         self.scroll_to_target = Some((m.page_index, y));
     }
 
     /// Maps a PDF-space pointer coordinate to the nearest character index on `page_index`.
     pub fn hit_test_char(&self, page_index: usize, pt: PdfPoint) -> Option<usize> {
-        let meta = self.page_metadata.get(&page_index)?;
+        let meta = self.metadata_cache.page_metadata.get(&page_index)?;
         if meta.chars.is_empty() {
             return None;
         }
@@ -489,7 +696,7 @@ impl PdfViewerState {
 
     /// Returns the active selection ordered as `((start_page, start_char), (end_page, end_char))`.
     pub fn normalized_selection(&self) -> Option<((usize, usize), (usize, usize))> {
-        let (a, b) = self.selection?;
+        let (a, b) = self.metadata_cache.selection?;
         if a <= b { Some((a, b)) } else { Some((b, a)) }
     }
 
@@ -500,7 +707,7 @@ impl PdfViewerState {
         };
         let mut out = String::new();
         for page_idx in start.0..=end.0 {
-            let Some(meta) = self.page_metadata.get(&page_idx) else {
+            let Some(meta) = self.metadata_cache.page_metadata.get(&page_idx) else {
                 continue;
             };
             if meta.chars.is_empty() {
@@ -533,9 +740,10 @@ impl PdfViewerState {
         build_dir: Option<&Path>,
     ) {
         let Some(pdf_path) = &self.doc_path else {
-            self.synctex_status_msg = Some("No built PDF loaded".to_string());
+            self.synctex.status_msg = Some("No built PDF loaded".to_string());
             return;
         };
+        self.synctex.loaded = true;
         match synctex::forward_search(
             pdf_path,
             tex_file,
@@ -545,12 +753,12 @@ impl PdfViewerState {
             &self.page_sizes,
         ) {
             Ok(jump) => {
-                self.synctex_status_msg = None;
+                self.synctex.status_msg = None;
                 self.scroll_to_target = Some((jump.page, Some(jump.rect.top)));
-                self.synctex_highlight = Some((jump.page, jump.rect, Instant::now()));
+                self.synctex.highlight = Some((jump.page, jump.rect, Instant::now()));
             }
             Err(err) => {
-                self.synctex_status_msg = Some(err);
+                self.synctex.status_msg = Some(err);
             }
         }
     }
@@ -560,6 +768,7 @@ impl PdfViewerState {
         let Some(pdf_path) = &self.doc_path else {
             return;
         };
+        self.synctex.loaded = true;
         let page_height_pt = self
             .page_sizes
             .get(page_index)
@@ -571,21 +780,21 @@ impl PdfViewerState {
             pdf_pt.x,
             pdf_pt.y,
             page_height_pt,
-            &mut self.synctex_cache,
+            &mut self.synctex.cache,
         ) {
             Ok(res) => {
-                self.synctex_status_msg = None;
-                self.pending_inverse_jump = Some(res);
+                self.synctex.status_msg = None;
+                self.synctex.pending_inverse_jump = Some(res);
             }
             Err(err) => {
-                self.synctex_status_msg = Some(err);
+                self.synctex.status_msg = Some(err);
             }
         }
     }
 
     /// Returns `(highlight_box, alpha)` while the SyncTeX forward-search pulse animation is active.
     pub fn synctex_pulse_alpha(&self, page_index: usize) -> Option<(PdfBox, f32)> {
-        let (p, rect, started) = self.synctex_highlight?;
+        let (p, rect, started) = self.synctex.highlight?;
         if p != page_index {
             return None;
         }
@@ -619,7 +828,7 @@ mod tests {
             right: 10.0,
             top: 10.0,
         };
-        state.page_metadata.insert(
+        state.metadata_cache.page_metadata.insert(
             0,
             PageMetadata {
                 chars: vec![
@@ -630,7 +839,7 @@ mod tests {
                 links: Vec::new(),
             },
         );
-        state.page_metadata.insert(
+        state.metadata_cache.page_metadata.insert(
             1,
             PageMetadata {
                 chars: vec![
@@ -642,8 +851,10 @@ mod tests {
         );
 
         // Reverse drag order should normalize cleanly.
-        state.selection = Some(((1, 0), (0, 1)));
+        state.metadata_cache.selection = Some(((1, 0), (0, 1)));
         assert_eq!(state.selected_text(), "i!\nO");
+        state.metadata_cache.clear();
+        assert_eq!(state.metadata_cache.cache_metrics().0, 0);
     }
 
     #[test]

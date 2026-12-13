@@ -1,4 +1,8 @@
 use crate::config::parse_hex;
+use crate::monitor::{
+    AiIndexResource, EditorBufferResource, EmbeddedPdfiumResource, MonitoredResource,
+    TerminalLogResource, render_monitor_view,
+};
 use crate::syntax_highlights::highlight_logs;
 use crate::ui::panel::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use crate::{CCslipsApp, RightTab};
@@ -344,78 +348,25 @@ impl CCslipsApp {
                             });
                     }
                     RightTab::Monitor => {
-                        egui::ScrollArea::vertical().show(ui, |ui| {
-                            ui.add_space(4.0);
-                            ui.group(|ui| {
-                                ui.label(egui::RichText::new("📝 Editor Buffer").strong());
-                                ui.separator();
-                                let bytes = self.editor_text.len();
-                                let chars = self.editor_text.chars().count();
-                                let lines = self.editor_text.lines().count();
+                        let ctx = ui.ctx().clone();
+                        let mut editor_res = EditorBufferResource(&self.editor_text);
+                        let mut log_res = TerminalLogResource(&mut self.terminal_log);
+                        let mut ai_res = AiIndexResource(&mut self.index_entries);
+                        let mut pdfium_res = EmbeddedPdfiumResource;
 
-                                egui::Grid::new("editor_metrics_grid")
-                                    .num_columns(2)
-                                    .striped(true)
-                                    .show(ui, |ui| {
-                                        ui.label("Lines:");
-                                        ui.label(lines.to_string());
-                                        ui.end_row();
-                                        ui.label("Characters:");
-                                        ui.label(chars.to_string());
-                                        ui.end_row();
-                                        ui.label("Est. Memory:");
-                                        ui.label(format!("{:.2} KB", bytes as f64 / 1024.0));
-                                        ui.end_row();
-                                    });
-                            });
-                            ui.add_space(8.0);
-                            ui.group(|ui| {
-                                ui.label(egui::RichText::new("🗄️ Internal Caches").strong());
-                                ui.separator();
-                                let (bib_files, bib_keys) = self.bib_cache.get_metrics();
-                                let (lbl_files, lbl_keys) = self.label_cache.get_metrics();
-
-                                egui::Grid::new("cache_metrics_grid")
-                                    .num_columns(2)
-                                    .striped(true)
-                                    .show(ui, |ui| {
-                                        ui.label("BibTeX Files Tracked:");
-                                        ui.label(bib_files.to_string());
-                                        ui.end_row();
-                                        ui.label("BibTeX Keys Loaded:");
-                                        ui.label(bib_keys.to_string());
-                                        ui.end_row();
-                                        ui.label("LaTeX Files Tracked:");
-                                        ui.label(lbl_files.to_string());
-                                        ui.end_row();
-                                        ui.label("LaTeX Labels Loaded:");
-                                        ui.label(lbl_keys.to_string());
-                                        ui.end_row();
-                                    });
-                            });
-                            ui.add_space(8.0);
-                            ui.group(|ui| {
-                                ui.label(egui::RichText::new("🔍 Subsystems").strong());
-                                ui.separator();
-                                egui::Grid::new("search_ai_metrics")
-                                    .num_columns(2)
-                                    .striped(true)
-                                    .show(ui, |ui| {
-                                        ui.label("Active Search Matches:");
-                                        ui.label(self.search_state.matches.len().to_string());
-                                        ui.end_row();
-                                        ui.label("AI Index Entries:");
-                                        ui.label(self.index_entries.len().to_string());
-                                        ui.end_row();
-                                        ui.label("Terminal Log Size:");
-                                        ui.label(format!(
-                                            "{:.2} KB",
-                                            self.terminal_log.len() as f64 / 1024.0
-                                        ));
-                                        ui.end_row();
-                                    });
-                            });
-                        });
+                        let mut resources: [&mut dyn MonitoredResource; 10] = [
+                            &mut editor_res,
+                            &mut log_res,
+                            &mut self.bib_cache,
+                            &mut self.label_cache,
+                            &mut self.pdf_state.texture_cache,
+                            &mut self.pdf_state.metadata_cache,
+                            &mut self.pdf_state.synctex,
+                            &mut self.search_state,
+                            &mut ai_res,
+                            &mut pdfium_res,
+                        ];
+                        render_monitor_view(ui, &ctx, &mut resources);
                     }
                 }
             },

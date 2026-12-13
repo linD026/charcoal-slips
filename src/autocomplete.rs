@@ -1,7 +1,9 @@
 // backend
+use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
+use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use walkdir;
@@ -19,6 +21,23 @@ pub enum AutocompleteContext {
     None,
 }
 
+/// Computes `(file_count, item_count, est_bytes)` for a path-keyed string-list cache.
+fn path_vec_cache_metrics(
+    files: &HashMap<PathBuf, (SystemTime, Vec<String>)>,
+) -> (usize, usize, usize) {
+    let num_files = files.len();
+    let mut num_items = 0usize;
+    let mut bytes = 0usize;
+    for (path, (_, items)) in files {
+        num_items += items.len();
+        bytes += size_of::<PathBuf>()
+            + path.as_os_str().len()
+            + size_of::<SystemTime>()
+            + items.iter().map(|s| size_of::<String>() + s.len()).sum::<usize>();
+    }
+    (num_files, num_items, bytes)
+}
+
 pub struct BibCache {
     files: HashMap<PathBuf, (SystemTime, Vec<String>)>,
 }
@@ -31,10 +50,13 @@ impl BibCache {
     }
 
     pub fn get_metrics(&self) -> (usize, usize) {
-        let num_files = self.files.len();
-        // Fast O(k) summation of all vectors
-        let num_keys: usize = self.files.values().map(|(_, keys)| keys.len()).sum();
+        let (num_files, num_keys, _) = path_vec_cache_metrics(&self.files);
         (num_files, num_keys)
+    }
+
+    /// Drops all cached BibTeX keys so they are re-parsed lazily on next autocomplete.
+    pub fn clear(&mut self) {
+        self.files.clear();
     }
 
     pub fn get_keys(&mut self, workspace: &Path, bib_dir: &str) -> Vec<String> {
@@ -90,6 +112,30 @@ impl BibCache {
     }
 }
 
+impl MonitoredResource for BibCache {
+    fn resource_name(&self) -> &str {
+        "BibTeX Cache"
+    }
+
+    fn resource_category(&self) -> ResourceCategory {
+        ResourceCategory::Autocomplete
+    }
+
+    fn metrics(&self) -> ResourceMetrics {
+        let (files, keys, bytes) = path_vec_cache_metrics(&self.files);
+        ResourceMetrics {
+            item_count: keys,
+            item_label: "keys",
+            bytes,
+            detail: Some(format!("{} .bib files", files)),
+        }
+    }
+
+    fn clear_resource(&mut self) {
+        self.clear();
+    }
+}
+
 pub struct LabelCache {
     files: HashMap<PathBuf, (SystemTime, Vec<String>)>,
 }
@@ -103,9 +149,13 @@ impl LabelCache {
 
     // Fast O(k) summation of all vectors
     pub fn get_metrics(&self) -> (usize, usize) {
-        let num_files = self.files.len();
-        let num_labels: usize = self.files.values().map(|(_, labels)| labels.len()).sum();
+        let (num_files, num_labels, _) = path_vec_cache_metrics(&self.files);
         (num_files, num_labels)
+    }
+
+    /// Drops all cached LaTeX `\label` entries so they are re-scanned lazily on next autocomplete.
+    pub fn clear(&mut self) {
+        self.files.clear();
     }
 
     pub fn get_labels(&mut self, workspace: &Path) -> Vec<String> {
@@ -143,6 +193,30 @@ impl LabelCache {
         all_labels.sort();
         all_labels.dedup();
         all_labels
+    }
+}
+
+impl MonitoredResource for LabelCache {
+    fn resource_name(&self) -> &str {
+        "LaTeX Label Cache"
+    }
+
+    fn resource_category(&self) -> ResourceCategory {
+        ResourceCategory::Autocomplete
+    }
+
+    fn metrics(&self) -> ResourceMetrics {
+        let (files, labels, bytes) = path_vec_cache_metrics(&self.files);
+        ResourceMetrics {
+            item_count: labels,
+            item_label: "labels",
+            bytes,
+            detail: Some(format!("{} .tex files", files)),
+        }
+    }
+
+    fn clear_resource(&mut self) {
+        self.clear();
     }
 }
 
