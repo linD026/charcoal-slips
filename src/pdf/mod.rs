@@ -40,11 +40,8 @@ impl CCslipsApp {
     pub fn reload_built_pdf(&mut self, ctx: &egui::Context) {
         self.sync_config_from_disk_if_modified(None);
         if let Some(pdf_path) = self.resolve_built_pdf_path() {
-            self.pdf_state.load_or_reload(
-                ctx,
-                pdf_path,
-                self.config.build.pdfium_lib_path.clone(),
-            );
+            self.pdf_state
+                .load_or_reload(ctx, pdf_path, self.config.build.pdfium_lib_path.clone());
         } else {
             self.pdf_state.mark_unset_pdf();
         }

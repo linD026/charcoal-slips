@@ -262,92 +262,96 @@ pub fn render_monitor_view(
                         }
                     });
                 });
-            ui.separator();
-
-            egui::Grid::new("monitor_summary_grid")
-                .num_columns(2)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.label("Tracked Footprint:");
-                    ui.label(format_bytes(total_tracked));
-                    ui.end_row();
-
-                    ui.label("Clearable Caches:");
-                    ui.label(format_bytes(total_clearable));
-                    ui.end_row();
-
-                    ui.label("egui GPU Textures:");
-                    ui.label(format!("{} ({})", egui_tex_count, format_bytes(egui_tex_bytes)));
-                    ui.end_row();
-
-                    if let Some(rss) = process_rss_bytes() {
-                        ui.label("OS Process RSS:");
-                        ui.label(format_bytes(rss));
-                        ui.end_row();
-                    }
-                });
-        });
-
-        // --- Categorized Resource Cards ---
-        for cat in ResourceCategory::ALL {
-            let indices: Vec<usize> = resources
-                .iter()
-                .enumerate()
-                .filter_map(|(i, r)| (r.resource_category() == cat).then_some(i))
-                .collect();
-            if indices.is_empty() {
-                continue;
-            }
-
-            ui.add_space(8.0);
-            ui.group(|ui| {
-                ui.label(egui::RichText::new(cat.label()).strong());
                 ui.separator();
 
-                egui::Grid::new(("monitor_cat_grid", cat as u8))
-                    .num_columns(4)
-                    .spacing([6.0, 4.0])
+                egui::Grid::new("monitor_summary_grid")
+                    .num_columns(2)
                     .striped(true)
                     .show(ui, |ui| {
-                        for idx in indices {
-                            let res = &mut resources[idx];
-                            let m = res.metrics();
-                            let clearable = res.is_clearable();
+                        ui.label("Tracked Footprint:");
+                        ui.label(format_bytes(total_tracked));
+                        ui.end_row();
 
-                            ui.label(res.resource_name());
+                        ui.label("Clearable Caches:");
+                        ui.label(format_bytes(total_clearable));
+                        ui.end_row();
 
-                            let count_text = match &m.detail {
-                                Some(d) => format!("{} {} ({})", m.item_count, m.item_label, d),
-                                None => format!("{} {}", m.item_count, m.item_label),
-                            };
-                            ui.label(egui::RichText::new(count_text).small());
+                        ui.label("egui GPU Textures:");
+                        ui.label(format!(
+                            "{} ({})",
+                            egui_tex_count,
+                            format_bytes(egui_tex_bytes)
+                        ));
+                        ui.end_row();
 
-                            let size_text = if m.bytes > 0 {
-                                format_bytes(m.bytes)
-                            } else {
-                                "—".to_string()
-                            };
-                            ui.label(size_text);
-
-                            if clearable {
-                                let can_clean = m.bytes > 0 || m.item_count > 0;
-                                if ui
-                                    .add_enabled(can_clean, egui::Button::new("🗑").small())
-                                    .on_hover_text("Clear resource")
-                                    .clicked()
-                                {
-                                    res.clear_resource();
-                                }
-                            } else {
-                                ui.label(egui::RichText::new("🔒").weak().small())
-                                    .on_hover_text("Read-only");
-                            }
+                        if let Some(rss) = process_rss_bytes() {
+                            ui.label("OS Process RSS:");
+                            ui.label(format_bytes(rss));
                             ui.end_row();
                         }
                     });
             });
-        }
-    });
+
+            // --- Categorized Resource Cards ---
+            for cat in ResourceCategory::ALL {
+                let indices: Vec<usize> = resources
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, r)| (r.resource_category() == cat).then_some(i))
+                    .collect();
+                if indices.is_empty() {
+                    continue;
+                }
+
+                ui.add_space(8.0);
+                ui.group(|ui| {
+                    ui.label(egui::RichText::new(cat.label()).strong());
+                    ui.separator();
+
+                    egui::Grid::new(("monitor_cat_grid", cat as u8))
+                        .num_columns(4)
+                        .spacing([6.0, 4.0])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for idx in indices {
+                                let res = &mut resources[idx];
+                                let m = res.metrics();
+                                let clearable = res.is_clearable();
+
+                                ui.label(res.resource_name());
+
+                                let count_text = match &m.detail {
+                                    Some(d) => format!("{} {} ({})", m.item_count, m.item_label, d),
+                                    None => format!("{} {}", m.item_count, m.item_label),
+                                };
+                                ui.label(egui::RichText::new(count_text).small());
+
+                                let size_text = if m.bytes > 0 {
+                                    format_bytes(m.bytes)
+                                } else {
+                                    "—".to_string()
+                                };
+                                ui.label(size_text);
+
+                                if clearable {
+                                    let can_clean = m.bytes > 0 || m.item_count > 0;
+                                    if ui
+                                        .add_enabled(can_clean, egui::Button::new("🗑").small())
+                                        .on_hover_text("Clear resource")
+                                        .clicked()
+                                    {
+                                        res.clear_resource();
+                                    }
+                                } else {
+                                    ui.label(egui::RichText::new("🔒").weak().small())
+                                        .on_hover_text("Read-only");
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            }
+        });
 }
 
 #[cfg(test)]

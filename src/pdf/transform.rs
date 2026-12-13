@@ -120,7 +120,8 @@ mod tests {
 
     #[test]
     fn round_trip_pdf_and_screen_coordinates() {
-        let page_rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(300.0, 400.0));
+        let page_rect =
+            egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(300.0, 400.0));
         let tx = PageTransform::new(page_rect, 600.0); // scale = 0.5
         let pt = PdfPoint { x: 120.0, y: 200.0 };
         let screen = tx.pdf_to_screen(pt);
@@ -139,11 +140,7 @@ mod tests {
     #[test]
     fn crop_origin_offsets_pdf_projection() {
         let page_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 700.0));
-        let tx = PageTransform::with_crop_origin(
-            page_rect,
-            500.0,
-            PdfPoint { x: 50.0, y: 40.0 },
-        );
+        let tx = PageTransform::with_crop_origin(page_rect, 500.0, PdfPoint { x: 50.0, y: 40.0 });
         let screen = tx.pdf_to_screen(PdfPoint { x: 50.0, y: 40.0 });
         assert!((screen.x - 0.0).abs() < 1e-4);
         assert!((screen.y - 700.0).abs() < 1e-4);

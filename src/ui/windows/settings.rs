@@ -4,8 +4,8 @@
 //! tab, and an in-app `.json` workspace browser so users can switch or modify configs
 //! live at runtime without restarting `ccslips`.
 
-use crate::{CCslipsApp, CONFIG_PATH};
 use crate::config::CCslipsConfig;
+use crate::{CCslipsApp, CONFIG_PATH};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 
@@ -76,8 +76,8 @@ impl SettingsState {
         if !self.raw_json_dirty {
             return Ok(());
         }
-        let parsed: CCslipsConfig = serde_json::from_str(&self.raw_json)
-            .map_err(|e| format!("Invalid JSON: {}", e))?;
+        let parsed: CCslipsConfig =
+            serde_json::from_str(&self.raw_json).map_err(|e| format!("Invalid JSON: {}", e))?;
         self.draft = parsed;
         self.raw_json_dirty = false;
         Ok(())
@@ -141,7 +141,11 @@ impl CCslipsApp {
                         ui.separator();
                         let root = st.browser_root.clone();
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("Root: {}", root.display())).small().weak());
+                            ui.label(
+                                egui::RichText::new(format!("Root: {}", root.display()))
+                                    .small()
+                                    .weak(),
+                            );
                             if let Some(parent) = root.parent()
                                 && ui.small_button("⬆ Up").clicked()
                             {
@@ -152,7 +156,9 @@ impl CCslipsApp {
                             .id_source("settings_json_browser")
                             .max_height(130.0)
                             .show(ui, |ui| {
-                                if let Some(picked) = render_json_file_browser(ui, &root, &st.path_input) {
+                                if let Some(picked) =
+                                    render_json_file_browser(ui, &root, &st.path_input)
+                                {
                                     st.path_input = picked.to_string_lossy().into_owned();
                                     load_requested = Some(picked);
                                     st.show_browser = false;
@@ -190,7 +196,8 @@ impl CCslipsApp {
                     ];
                     for (tab, label) in tabs {
                         if ui.selectable_label(st.active_tab == tab, label).clicked() {
-                            if st.active_tab == SettingsTab::RawJson && tab != SettingsTab::RawJson {
+                            if st.active_tab == SettingsTab::RawJson && tab != SettingsTab::RawJson
+                            {
                                 if let Err(err) = st.sync_draft_from_raw_if_dirty() {
                                     st.status_msg = Some((true, err));
                                     continue;
@@ -245,7 +252,8 @@ impl CCslipsApp {
                             Ok(()) => {
                                 let _ = self.apply_config(st.draft.clone(), Some(ctx), false);
                                 st.sync_raw_from_draft();
-                                st.status_msg = Some((false, "Applied settings in memory.".to_string()));
+                                st.status_msg =
+                                    Some((false, "Applied settings in memory.".to_string()));
                             }
                             Err(err) => st.status_msg = Some((true, err)),
                         }
@@ -265,7 +273,10 @@ impl CCslipsApp {
                                         st.sync_raw_from_draft();
                                         st.status_msg = Some((
                                             false,
-                                            format!("Saved & applied to {}", self.config_path.display()),
+                                            format!(
+                                                "Saved & applied to {}",
+                                                self.config_path.display()
+                                            ),
                                         ));
                                     }
                                     Err(err) => st.status_msg = Some((true, err)),
@@ -439,27 +450,34 @@ fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
             ui.label("Panel Widths:");
             ui.horizontal(|ui| {
                 ui.label("L:");
-                ui.add(egui::DragValue::new(&mut draft.ui.left_panel_width).clamp_range(140.0..=600.0));
+                ui.add(
+                    egui::DragValue::new(&mut draft.ui.left_panel_width).clamp_range(140.0..=600.0),
+                );
                 ui.label("PDF:");
-                ui.add(egui::DragValue::new(&mut draft.ui.pdf_panel_width).clamp_range(200.0..=1000.0));
+                ui.add(
+                    egui::DragValue::new(&mut draft.ui.pdf_panel_width).clamp_range(200.0..=1000.0),
+                );
                 ui.label("R:");
-                ui.add(egui::DragValue::new(&mut draft.ui.right_panel_width).clamp_range(160.0..=700.0));
+                ui.add(
+                    egui::DragValue::new(&mut draft.ui.right_panel_width)
+                        .clamp_range(160.0..=700.0),
+                );
             });
             ui.end_row();
         });
 }
 
 /// Renders an in-app directory tree filtering to directories and `.json` config files.
-fn render_json_file_browser(
-    ui: &mut egui::Ui,
-    dir: &Path,
-    selected_path: &str,
-) -> Option<PathBuf> {
+fn render_json_file_browser(ui: &mut egui::Ui, dir: &Path, selected_path: &str) -> Option<PathBuf> {
     let mut picked = None;
     let (dirs, json_files) = crate::fileops::list_sorted_dir_entries(dir, Some("json"), true);
 
     for d in dirs {
-        let name = d.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let name = d
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         egui::CollapsingHeader::new(format!("📁 {}", name))
             .id_source(&d)
             .default_open(false)
@@ -471,9 +489,16 @@ fn render_json_file_browser(
     }
 
     for f in json_files {
-        let name = f.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let name = f
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         let is_selected = Path::new(selected_path) == f;
-        if ui.selectable_label(is_selected, format!("⚙ {}", name)).clicked() {
+        if ui
+            .selectable_label(is_selected, format!("⚙ {}", name))
+            .clicked()
+        {
             picked = Some(f);
         }
     }

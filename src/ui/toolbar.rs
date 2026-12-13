@@ -155,7 +155,8 @@ impl CCslipsApp {
         let current_selection = (sel_start < sel_end).then_some((sel_start, sel_end));
         let ai_triggered = self.shortcuts.check_action(ui.ctx(), AppAction::SendToAi);
 
-        let (Some((start, end)), Some(path)) = (current_selection, self.current_file.as_ref()) else {
+        let (Some((start, end)), Some(path)) = (current_selection, self.current_file.as_ref())
+        else {
             let hint = if current_selection.is_some() {
                 "Save file first to use AI"
             } else {
@@ -167,7 +168,8 @@ impl CCslipsApp {
 
         let active_ui = &self.config.ui.active_theme().ui;
         let ai_btn = egui::Button::new(
-            egui::RichText::new("🧠 Send to AI (Ctrl+I)").color(parse_hex(&active_ui.ai_button_text)),
+            egui::RichText::new("🧠 Send to AI (Ctrl+I)")
+                .color(parse_hex(&active_ui.ai_button_text)),
         )
         .fill(parse_hex(&active_ui.ai_button_bg));
 
@@ -203,7 +205,10 @@ impl CCslipsApp {
         let has_doc = page_count > 0;
 
         if ui
-            .add_enabled(has_doc && self.pdf_state.current_page > 0, egui::Button::new("◀"))
+            .add_enabled(
+                has_doc && self.pdf_state.current_page > 0,
+                egui::Button::new("◀"),
+            )
             .on_hover_text("Previous PDF Page")
             .clicked()
         {
@@ -277,7 +282,10 @@ impl CCslipsApp {
         ui.separator();
 
         if ui
-            .add_enabled(has_doc, egui::SelectableLabel::new(self.pdf_state.search_open, "🔍"))
+            .add_enabled(
+                has_doc,
+                egui::SelectableLabel::new(self.pdf_state.search_open, "🔍"),
+            )
             .on_hover_text("Search in PDF (Ctrl+F while hovering PDF)")
             .clicked()
         {

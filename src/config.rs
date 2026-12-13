@@ -578,7 +578,10 @@ pub fn parse_config_from_path(path: &Path) -> Result<CCslipsConfig, String> {
 }
 
 /// Serializes `cfg` as pretty JSON to `path`, creating parent directories if needed.
-pub fn write_config_to_path(path: &Path, cfg: &CCslipsConfig) -> Result<Option<SystemTime>, String> {
+pub fn write_config_to_path(
+    path: &Path,
+    cfg: &CCslipsConfig,
+) -> Result<Option<SystemTime>, String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {

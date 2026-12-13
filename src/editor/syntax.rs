@@ -310,7 +310,15 @@ pub fn highlight_latex_line(
             }
             LexerState::VerbatimCmdWait => {
                 if ch == '*' {
-                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.command, &font);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + 1,
+                        colors.command,
+                        &font,
+                    );
                     i += 1;
                 } else if ch.is_whitespace() {
                     append_merged(
@@ -375,7 +383,15 @@ pub fn highlight_latex_line(
                     );
                     i += ch_len;
                 } else if ch == '{' {
-                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + 1,
+                        colors.bracket,
+                        &font,
+                    );
                     i += 1;
                     state = LexerState::EnvName(is_begin);
                 } else {
@@ -402,7 +418,15 @@ pub fn highlight_latex_line(
                         colors.command,
                         &font,
                     );
-                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + 1,
+                        colors.bracket,
+                        &font,
+                    );
                     i += 1;
                     if is_begin && matches!(env_name, "verbatim" | "lstlisting" | "minted") {
                         state = LexerState::VerbatimBlock;
@@ -492,11 +516,27 @@ pub fn highlight_latex_line(
                     );
                     i += ch_len;
                 } else if ch == '[' {
-                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + 1,
+                        colors.bracket,
+                        &font,
+                    );
                     i += 1;
                     state = LexerState::LabelOptArg;
                 } else if ch == '{' {
-                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + 1,
+                        colors.bracket,
+                        &font,
+                    );
                     i += 1;
                     state = LexerState::LabelBody;
                 } else {
@@ -505,7 +545,15 @@ pub fn highlight_latex_line(
             }
             LexerState::LabelOptArg => {
                 if ch == ']' {
-                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + 1,
+                        colors.bracket,
+                        &font,
+                    );
                     state = LexerState::LabelWait;
                 } else {
                     append_merged(
@@ -522,7 +570,15 @@ pub fn highlight_latex_line(
             }
             LexerState::LabelBody => {
                 if ch == '}' {
-                    append_merged(&mut job, line, &mut pending, i, i + 1, colors.bracket, &font);
+                    append_merged(
+                        &mut job,
+                        line,
+                        &mut pending,
+                        i,
+                        i + 1,
+                        colors.bracket,
+                        &font,
+                    );
                     state = LexerState::Normal;
                 } else if ch == ',' || ch.is_whitespace() {
                     append_merged(

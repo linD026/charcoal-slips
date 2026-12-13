@@ -37,7 +37,6 @@ fn highlight_logs(text: &str, font_size: f32, theme: &TerminalTheme) -> egui::te
 }
 
 impl CCslipsApp {
-
     /// Renders the collapsible AI Index / Terminal / Monitor right panel.
     pub fn render_right_panel(&mut self, ctx: &egui::Context) {
         let mut is_open = self.config.ui.show_right_panel;
@@ -94,58 +93,56 @@ impl CCslipsApp {
                     }
                 }
             },
-            |ui| {
-                match active_tab.get() {
-                    RightTab::Index => {
-                        self.render_ai_index_tab(ui);
-                    }
-                    RightTab::Terminal => {
-                        let terminal_theme = self.config.ui.active_theme().terminal.clone();
+            |ui| match active_tab.get() {
+                RightTab::Index => {
+                    self.render_ai_index_tab(ui);
+                }
+                RightTab::Terminal => {
+                    let terminal_theme = self.config.ui.active_theme().terminal.clone();
 
-                        egui::ScrollArea::both()
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
-                                let mut layouter =
-                                    move |ui: &egui::Ui, string: &str, wrap_width: f32| {
-                                        let mut job = highlight_logs(string, 12.0, &terminal_theme);
-                                        job.wrap.max_width = wrap_width;
-                                        ui.fonts(|f| f.layout_job(job))
-                                    };
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut self.terminal_log)
-                                        .desired_width(f32::INFINITY)
-                                        .frame(false)
-                                        .layouter(&mut layouter),
-                                );
-                            });
-                    }
-                    RightTab::Monitor => {
-                        let ctx = ui.ctx().clone();
-                        let mut log_res = TerminalLogResource(&mut self.terminal_log);
-                        let mut ai_res = AiIndexResource(&mut self.index_entries);
-                        let mut pdfium_res = EmbeddedPdfiumResource;
-                        let mut perf_res = crate::perf::PerfResource;
+                    egui::ScrollArea::both()
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            let mut layouter =
+                                move |ui: &egui::Ui, string: &str, wrap_width: f32| {
+                                    let mut job = highlight_logs(string, 12.0, &terminal_theme);
+                                    job.wrap.max_width = wrap_width;
+                                    ui.fonts(|f| f.layout_job(job))
+                                };
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.terminal_log)
+                                    .desired_width(f32::INFINITY)
+                                    .frame(false)
+                                    .layouter(&mut layouter),
+                            );
+                        });
+                }
+                RightTab::Monitor => {
+                    let ctx = ui.ctx().clone();
+                    let mut log_res = TerminalLogResource(&mut self.terminal_log);
+                    let mut ai_res = AiIndexResource(&mut self.index_entries);
+                    let mut pdfium_res = EmbeddedPdfiumResource;
+                    let mut perf_res = crate::perf::PerfResource;
 
-                        let mut resources: [&mut dyn MonitoredResource; 12] = [
-                            &mut self.editor,
-                            &mut log_res,
-                            &mut self.bib_cache,
-                            &mut self.label_cache,
-                            &mut self.workspace_intel,
-                            &mut self.pdf_state.texture_cache,
-                            &mut self.pdf_state.metadata_cache,
-                            &mut self.pdf_state.synctex,
-                            &mut self.search_state,
-                            &mut ai_res,
-                            &mut pdfium_res,
-                            &mut perf_res,
-                        ];
-                        render_monitor_view(ui, &ctx, &mut resources);
-                    }
-                    RightTab::Perf => {
-                        let _g = crate::perf_scope!("panel.perf_ui");
-                        self.perf_panel.render(ui);
-                    }
+                    let mut resources: [&mut dyn MonitoredResource; 12] = [
+                        &mut self.editor,
+                        &mut log_res,
+                        &mut self.bib_cache,
+                        &mut self.label_cache,
+                        &mut self.workspace_intel,
+                        &mut self.pdf_state.texture_cache,
+                        &mut self.pdf_state.metadata_cache,
+                        &mut self.pdf_state.synctex,
+                        &mut self.search_state,
+                        &mut ai_res,
+                        &mut pdfium_res,
+                        &mut perf_res,
+                    ];
+                    render_monitor_view(ui, &ctx, &mut resources);
+                }
+                RightTab::Perf => {
+                    let _g = crate::perf_scope!("panel.perf_ui");
+                    self.perf_panel.render(ui);
                 }
             },
         );

@@ -123,7 +123,11 @@ struct PendingRender {
 /// Spawns the dedicated PDF render worker thread and returns its command/event channels.
 pub fn spawn_worker(
     ctx: egui::Context,
-) -> (Sender<WorkerCommand>, Receiver<WorkerEvent>, thread::JoinHandle<()>) {
+) -> (
+    Sender<WorkerCommand>,
+    Receiver<WorkerEvent>,
+    thread::JoinHandle<()>,
+) {
     let (tx_cmd, rx_cmd) = crossbeam_channel::unbounded();
     let (tx_evt, rx_evt) = crossbeam_channel::unbounded();
 
@@ -143,7 +147,9 @@ fn init_pdfium(custom_lib_path: Option<&str>) -> Result<Pdfium, String> {
     if let Some(custom) = custom_lib_path.map(str::trim).filter(|s| !s.is_empty()) {
         let path = PathBuf::from(custom);
         let bindings = Pdfium::bind_to_library(&path)
-            .or_else(|_| Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(&path)))
+            .or_else(|_| {
+                Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(&path))
+            })
             .map_err(|e| format!("Failed to load PDFium from '{}': {}", custom, e))?;
         return Ok(Pdfium::new(bindings));
     }
@@ -278,11 +284,7 @@ impl QueuedWork {
 
 /// Outer worker loop that initializes `Pdfium` and restarts the inner document session only
 /// when `pdfium_lib_path` changes, avoiding lifetime conflicts with `PdfDocument<'_>`.
-fn worker_loop(
-    ctx: egui::Context,
-    rx_cmd: Receiver<WorkerCommand>,
-    tx_evt: Sender<WorkerEvent>,
-) {
+fn worker_loop(ctx: egui::Context, rx_cmd: Receiver<WorkerCommand>, tx_evt: Sender<WorkerEvent>) {
     let mut queue = QueuedWork::new();
 
     loop {

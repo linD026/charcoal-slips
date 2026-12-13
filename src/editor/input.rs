@@ -69,7 +69,9 @@ impl VirtualCodeEditor {
                 egui::Event::Text(text) => {
                     if text.is_empty()
                         || (text == "\t" && window_just_focused)
-                        || text.chars().all(|c| c.is_control() && c != '\n' && c != '\t')
+                        || text
+                            .chars()
+                            .all(|c| c.is_control() && c != '\n' && c != '\t')
                     {
                         continue;
                     }
@@ -83,8 +85,13 @@ impl VirtualCodeEditor {
                     modifiers,
                     ..
                 } => {
-                    if self.handle_key_event(ui, key, modifiers, window_just_focused, visible_line_count)
-                    {
+                    if self.handle_key_event(
+                        ui,
+                        key,
+                        modifiers,
+                        window_just_focused,
+                        visible_line_count,
+                    ) {
                         changed = true;
                     }
                 }
@@ -262,7 +269,10 @@ impl VirtualCodeEditor {
         if delta_lines == -1 && cur_cursor.rcursor.row > 0 {
             let target_row_y = cur_galley.rows[cur_cursor.rcursor.row - 1].rect.center().y;
             let next_c = cur_galley.cursor_from_pos(egui::vec2(x_target, target_row_y));
-            let col = next_c.ccursor.index.min(self.line_len_chars_trimmed(cur_line));
+            let col = next_c
+                .ccursor
+                .index
+                .min(self.line_len_chars_trimmed(cur_line));
             let new_head = self.line_to_char(cur_line) + col;
             self.head_char = new_head;
             if !shift {
@@ -275,7 +285,10 @@ impl VirtualCodeEditor {
         if delta_lines == 1 && cur_cursor.rcursor.row + 1 < cur_galley.rows.len() {
             let target_row_y = cur_galley.rows[cur_cursor.rcursor.row + 1].rect.center().y;
             let next_c = cur_galley.cursor_from_pos(egui::vec2(x_target, target_row_y));
-            let col = next_c.ccursor.index.min(self.line_len_chars_trimmed(cur_line));
+            let col = next_c
+                .ccursor
+                .index
+                .min(self.line_len_chars_trimmed(cur_line));
             let new_head = self.line_to_char(cur_line) + col;
             self.head_char = new_head;
             if !shift {
@@ -294,10 +307,7 @@ impl VirtualCodeEditor {
 
         let target_galley = self.ensure_line_galley(ui, target_line);
         let row_y = if delta_lines < 0 && target_line < cur_line {
-            target_galley
-                .rows
-                .last()
-                .map_or(0.0, |r| r.rect.center().y)
+            target_galley.rows.last().map_or(0.0, |r| r.rect.center().y)
         } else {
             0.0
         };

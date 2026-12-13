@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet<PathBuf>) {
     let (dirs, files) = list_sorted_dir_entries(path, None, false);
     if !dirs.is_empty() || !files.is_empty() {
-
         for d in dirs {
             let name = d
                 .file_name()

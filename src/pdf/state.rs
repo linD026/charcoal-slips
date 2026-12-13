@@ -61,11 +61,7 @@ impl PdfTextureCache {
     /// Returns `(cached_pages, prev_gen_pages, pending_uploads, total_bytes)`.
     pub fn cache_metrics(&self) -> (usize, usize, usize, usize) {
         let tex_bytes: usize = self.textures.iter().map(|(_, h)| h.byte_size()).sum();
-        let prev_bytes: usize = self
-            .prev_gen_textures
-            .values()
-            .map(|h| h.byte_size())
-            .sum();
+        let prev_bytes: usize = self.prev_gen_textures.values().map(|h| h.byte_size()).sum();
         let upload_bytes: usize = self
             .pending_uploads
             .iter()
@@ -327,7 +323,12 @@ impl PdfViewerState {
     }
 
     /// Increments `doc_generation` and triggers an atomic reload of `path` on the worker thread.
-    pub fn load_or_reload(&mut self, ctx: &egui::Context, path: PathBuf, pdfium_lib_path: Option<String>) {
+    pub fn load_or_reload(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        pdfium_lib_path: Option<String>,
+    ) {
         self.ensure_worker(ctx);
         self.doc_generation = self.doc_generation.saturating_add(1);
         self.doc_path = Some(path.clone());
@@ -422,10 +423,7 @@ impl PdfViewerState {
                         self.trigger_search();
                     }
                 }
-                WorkerEvent::DocumentError {
-                    generation,
-                    error,
-                } => {
+                WorkerEvent::DocumentError { generation, error } => {
                     if generation >= self.doc_generation {
                         self.last_error = Some(error);
                     }
@@ -440,12 +438,9 @@ impl PdfViewerState {
                         .in_flight_renders
                         .remove(&(generation, page_index));
                     if generation == self.loaded_generation {
-                        self.texture_cache.pending_uploads.push_back((
-                            generation,
-                            page_index,
-                            scale_key,
-                            image,
-                        ));
+                        self.texture_cache
+                            .pending_uploads
+                            .push_back((generation, page_index, scale_key, image));
                     }
                 }
                 WorkerEvent::PageMetadataReady {
@@ -616,7 +611,10 @@ impl PdfViewerState {
 
     /// Frees any remaining previous-generation fallback textures once all visible pages have
     /// been rendered in the new generation.
-    pub fn cleanup_prev_gen_if_visible_ready(&mut self, visible_range: std::ops::RangeInclusive<usize>) {
+    pub fn cleanup_prev_gen_if_visible_ready(
+        &mut self,
+        visible_range: std::ops::RangeInclusive<usize>,
+    ) {
         if self.texture_cache.prev_gen_textures.is_empty() {
             return;
         }
@@ -771,9 +769,8 @@ impl PdfViewerState {
                         active_text,
                         working_dir,
                     ) {
-                        self.synctex.status_msg = Some(
-                            "Matched PDF text in source (no .synctex.gz sidecar)".to_string(),
-                        );
+                        self.synctex.status_msg =
+                            Some("Matched PDF text in source (no .synctex.gz sidecar)".to_string());
                         self.synctex.pending_inverse_jump = Some(fallback);
                         return;
                     }
@@ -809,9 +806,18 @@ mod tests {
             0,
             PageMetadata {
                 chars: vec![
-                    PdfCharInfo { ch: 'H', rect: box_zero },
-                    PdfCharInfo { ch: 'i', rect: box_zero },
-                    PdfCharInfo { ch: '!', rect: box_zero },
+                    PdfCharInfo {
+                        ch: 'H',
+                        rect: box_zero,
+                    },
+                    PdfCharInfo {
+                        ch: 'i',
+                        rect: box_zero,
+                    },
+                    PdfCharInfo {
+                        ch: '!',
+                        rect: box_zero,
+                    },
                 ],
                 links: Vec::new(),
             },
@@ -820,8 +826,14 @@ mod tests {
             1,
             PageMetadata {
                 chars: vec![
-                    PdfCharInfo { ch: 'O', rect: box_zero },
-                    PdfCharInfo { ch: 'K', rect: box_zero },
+                    PdfCharInfo {
+                        ch: 'O',
+                        rect: box_zero,
+                    },
+                    PdfCharInfo {
+                        ch: 'K',
+                        rect: box_zero,
+                    },
                 ],
                 links: Vec::new(),
             },
@@ -839,9 +851,15 @@ mod tests {
         let default_cfg = crate::config::CCslipsConfig::default();
         let mut val = serde_json::to_value(&default_cfg).unwrap();
         val["build"].as_object_mut().unwrap().remove("pdf_path");
-        val["build"].as_object_mut().unwrap().remove("pdfium_lib_path");
+        val["build"]
+            .as_object_mut()
+            .unwrap()
+            .remove("pdfium_lib_path");
         val["ui"].as_object_mut().unwrap().remove("show_left_panel");
-        val["ui"].as_object_mut().unwrap().remove("show_right_panel");
+        val["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("show_right_panel");
         val["ui"].as_object_mut().unwrap().remove("show_pdf_panel");
         val["ui"].as_object_mut().unwrap().remove("pdf_panel_width");
 

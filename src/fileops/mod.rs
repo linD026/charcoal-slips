@@ -140,8 +140,7 @@ impl CCslipsApp {
             match fs::write(&path, self.editor.flat_text()) {
                 Ok(_) => {
                     self.append_log(&format!("[FILE] 💾 Saved: {}", path.display()));
-                    if path == self.config_path
-                        || path.file_name() == self.config_path.file_name()
+                    if path == self.config_path || path.file_name() == self.config_path.file_name()
                     {
                         self.sync_config_from_disk_if_modified(None);
                     }

@@ -125,7 +125,11 @@ impl CCslipsApp {
             ) {
                 self.pdf_state.jump_to_match(target_idx);
             }
-            if ui.button("✖").on_hover_text("Close PDF Search (Esc)").clicked() {
+            if ui
+                .button("✖")
+                .on_hover_text("Close PDF Search (Esc)")
+                .clicked()
+            {
                 self.pdf_state.search_open = false;
                 self.pdf_state.metadata_cache.search_matches.clear();
             }
@@ -295,7 +299,8 @@ impl CCslipsApp {
         // Compute explicit scroll offset overrides (cursor anchor, SyncTeX/link/search jump, reload).
         let mut override_offset: Option<egui::Vec2> = None;
 
-        if let Some((anchor_page, pdf_pt, screen_pos)) = self.pdf_state.pending_cursor_anchor.take() {
+        if let Some((anchor_page, pdf_pt, screen_pos)) = self.pdf_state.pending_cursor_anchor.take()
+        {
             if let Some(lay) = layouts.get(anchor_page) {
                 let content_x = lay.x_left + pdf_pt.x * scale;
                 let content_y = lay.y_start + (lay.height_pt - pdf_pt.y) * scale;
@@ -335,7 +340,8 @@ impl CCslipsApp {
         let is_debouncing = self.pdf_state.is_zoom_debouncing();
         if is_debouncing {
             // Keep polling frames until the zoom debounce expires so high-DPI rasterization triggers promptly.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(30));
         }
 
         let mut click_link_action: Option<LinkTarget> = None;
@@ -383,7 +389,8 @@ impl CCslipsApp {
 
                 if !is_debouncing {
                     // During active zoom, stretch stale textures at 60 FPS and defer HiDPI renders until settled.
-                    let target_px_w = (lay.width_pt * scale * pixels_per_point).round().max(16.0) as u32;
+                    let target_px_w =
+                        (lay.width_pt * scale * pixels_per_point).round().max(16.0) as u32;
                     self.pdf_state.queue_render_if_needed(
                         idx,
                         target_px_w,
@@ -399,7 +406,10 @@ impl CCslipsApp {
                 self.pdf_state.queue_metadata_if_needed(idx);
 
                 let page_rect = egui::Rect::from_min_size(
-                    egui::pos2(canvas_rect.left() + lay.x_left, canvas_rect.top() + lay.y_start),
+                    egui::pos2(
+                        canvas_rect.left() + lay.x_left,
+                        canvas_rect.top() + lay.y_start,
+                    ),
                     egui::vec2(lay.w_px, lay.h_px),
                 );
 
@@ -439,7 +449,13 @@ impl CCslipsApp {
                 let tx = PageTransform::with_crop_origin(page_rect, lay.width_pt, crop_origin);
 
                 // Paint Search Match Highlights.
-                for (m_idx, m) in self.pdf_state.metadata_cache.search_matches.iter().enumerate() {
+                for (m_idx, m) in self
+                    .pdf_state
+                    .metadata_cache
+                    .search_matches
+                    .iter()
+                    .enumerate()
+                {
                     if m.page_index != idx {
                         continue;
                     }
@@ -471,7 +487,11 @@ impl CCslipsApp {
                         let sel_color = egui::Color32::from_rgba_unmultiplied(60, 140, 255, 75);
                         for ch in &meta.chars[c0..=c1] {
                             if ch.rect.right > ch.rect.left && ch.rect.top > ch.rect.bottom {
-                                painter.rect_filled(tx.rect_pdf_to_screen(&ch.rect), 1.0, sel_color);
+                                painter.rect_filled(
+                                    tx.rect_pdf_to_screen(&ch.rect),
+                                    1.0,
+                                    sel_color,
+                                );
                             }
                         }
                     }
@@ -493,14 +513,22 @@ impl CCslipsApp {
                         .metadata_cache
                         .page_metadata
                         .get(&idx)
-                        .and_then(|m| m.links.iter().find(|l| l.rect.contains_point(pdf_pt)).cloned())
+                        .and_then(|m| {
+                            m.links
+                                .iter()
+                                .find(|l| l.rect.contains_point(pdf_pt))
+                                .cloned()
+                        })
                 });
 
                 if let Some(ref link) = hovered_link {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     let r = tx.rect_pdf_to_screen(&link.rect);
                     painter.line_segment(
-                        [egui::pos2(r.left(), r.bottom()), egui::pos2(r.right(), r.bottom())],
+                        [
+                            egui::pos2(r.left(), r.bottom()),
+                            egui::pos2(r.right(), r.bottom()),
+                        ],
                         egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 140, 240)),
                     );
                 } else if page_resp.hovered() {
@@ -516,7 +544,9 @@ impl CCslipsApp {
                     if let Some(link) = hovered_link {
                         click_link_action = Some(link.target);
                     } else if let Some(pos) = page_resp.interact_pointer_pos() {
-                        if let Some(c_idx) = self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos)) {
+                        if let Some(c_idx) =
+                            self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos))
+                        {
                             self.pdf_state.metadata_cache.selection =
                                 Some(((idx, c_idx), (idx, c_idx)));
                         } else {

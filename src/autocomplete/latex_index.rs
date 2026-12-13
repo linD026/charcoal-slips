@@ -522,7 +522,6 @@ pub fn parse_single_tex_file(file: &Path, text: &str) -> FileSymbolData {
                     );
                 }
             }
-
         }
 
         line_char_offset += line_chars + 1;
@@ -546,10 +545,7 @@ fn record_token(
 ) {
     let c_start = line_char_offset + code_line[..rel_start].chars().count();
     let c_end = line_char_offset + code_line[..rel_end].chars().count();
-    *data
-        .ref_counts
-        .entry((kind, key.to_string()))
-        .or_insert(0) += 1;
+    *data.ref_counts.entry((kind, key.to_string())).or_insert(0) += 1;
     if kind == SymbolKind::Label {
         data.ref_locations
             .entry((kind, key.to_string()))
@@ -678,7 +674,10 @@ As shown in \ref{fig:overview}, latency improves.
             Some("System Overview")
         );
         assert_eq!(idx.ref_count(SymbolKind::Label, "fig:overview"), 1);
-        assert_eq!(idx.ref_locations(SymbolKind::Label, "fig:overview").len(), 1);
+        assert_eq!(
+            idx.ref_locations(SymbolKind::Label, "fig:overview").len(),
+            1
+        );
 
         // Edit active buffer in memory without touching disk.
         let edited = format!("{}\nExtra ref \\ref{{fig:overview}}.\n", content);

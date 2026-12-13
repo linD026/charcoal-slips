@@ -39,7 +39,11 @@ fn main() {
         let library = Path::new(&lib_dir).join(library_file_name(&target_os));
         println!("cargo::rerun-if-changed={}", library.display());
         fs::copy(&library, &output).unwrap_or_else(|e| {
-            panic!("Failed to copy {} from PDFIUM_LIB_DIR: {}", library.display(), e)
+            panic!(
+                "Failed to copy {} from PDFIUM_LIB_DIR: {}",
+                library.display(),
+                e
+            )
         });
         return;
     }
@@ -61,8 +65,8 @@ fn main() {
         asset.name
     );
 
-    let archive = download(&url)
-        .unwrap_or_else(|e| panic!("Failed to download PDFium from {url}: {e}"));
+    let archive =
+        download(&url).unwrap_or_else(|e| panic!("Failed to download PDFium from {url}: {e}"));
 
     let digest = format!("{:x}", sha2::Sha256::digest(&archive));
     assert_eq!(
@@ -71,8 +75,12 @@ fn main() {
         asset.name, asset.sha256, digest
     );
 
-    let library = extract(&archive, asset.member)
-        .unwrap_or_else(|e| panic!("Failed to extract {} from {}: {e}", asset.member, asset.name));
+    let library = extract(&archive, asset.member).unwrap_or_else(|e| {
+        panic!(
+            "Failed to extract {} from {}: {e}",
+            asset.member, asset.name
+        )
+    });
 
     fs::write(&output, library).expect("Failed to write embedded PDFium library to OUT_DIR");
 }

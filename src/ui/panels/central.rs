@@ -20,8 +20,8 @@ impl CCslipsApp {
 
             let vis_start_char = self.editor.line_to_char(*output.visible_lines.start());
             let vis_end_line = *output.visible_lines.end();
-            let vis_end_char =
-                self.editor.line_to_char(vis_end_line) + self.editor.line_len_chars_trimmed(vis_end_line);
+            let vis_end_char = self.editor.line_to_char(vis_end_line)
+                + self.editor.line_len_chars_trimmed(vis_end_line);
 
             let mut rects = Vec::new();
             for (i, match_item) in self.search_state.matches.iter().enumerate() {

@@ -8,9 +8,7 @@ pub mod latex_index;
 use crate::CCslipsApp;
 use crate::config::{AutocompleteEntry, parse_hex};
 use crate::editor::VirtualEditorOutput;
-use crate::fileops::{
-    FileEvent, FileOpHook, collect_workspace_files, list_sorted_dir_entries,
-};
+use crate::fileops::{FileEvent, FileOpHook, collect_workspace_files, list_sorted_dir_entries};
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use bib::BibIndex;
 use eframe::egui;
@@ -21,8 +19,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
 use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::SystemTime;
 
@@ -310,7 +308,10 @@ impl MtimeStringCache {
             bytes += size_of::<PathBuf>()
                 + path.as_os_str().len()
                 + size_of::<SystemTime>()
-                + items.iter().map(|s| size_of::<String>() + s.len()).sum::<usize>();
+                + items
+                    .iter()
+                    .map(|s| size_of::<String>() + s.len())
+                    .sum::<usize>();
         }
         (num_files, num_items, bytes)
     }
@@ -586,9 +587,7 @@ fn top_matching_keys<'a>(keys: &'a [CachedKey], search_term: &str) -> Vec<&'a Ca
     ranked.sort_by(|a, b| {
         let a_starts = a.lower.starts_with(search_term);
         let b_starts = b.lower.starts_with(search_term);
-        b_starts
-            .cmp(&a_starts)
-            .then_with(|| a.lower.cmp(&b.lower))
+        b_starts.cmp(&a_starts).then_with(|| a.lower.cmp(&b.lower))
     });
     ranked.dedup_by(|a, b| a.raw == b.raw);
     ranked.truncate(12);
@@ -628,14 +627,18 @@ impl CCslipsApp {
     ) -> Option<SymbolLocation> {
         let working_dir = Path::new(&self.config.build.working_directory);
         match kind {
-            SymbolKind::Citation => self.workspace_intel.bib_index.entries.get(key).map(|e| {
-                SymbolLocation {
-                    file: e.file.clone(),
-                    line: e.line,
-                    char_start: 0,
-                    preview: e.short_preview(),
-                }
-            }),
+            SymbolKind::Citation => {
+                self.workspace_intel
+                    .bib_index
+                    .entries
+                    .get(key)
+                    .map(|e| SymbolLocation {
+                        file: e.file.clone(),
+                        line: e.line,
+                        char_start: 0,
+                        preview: e.short_preview(),
+                    })
+            }
             SymbolKind::Label => {
                 self.workspace_intel
                     .latex_index
@@ -689,7 +692,11 @@ impl CCslipsApp {
     }
 
     /// Resolves and opens the definition of the token under the editor cursor (`Ctrl+Enter`).
-    pub fn go_to_definition_at_cursor(&mut self, ctx: &egui::Context, _editor_id: egui::Id) -> bool {
+    pub fn go_to_definition_at_cursor(
+        &mut self,
+        ctx: &egui::Context,
+        _editor_id: egui::Id,
+    ) -> bool {
         let Some(file) = self.current_file.clone() else {
             return false;
         };
@@ -801,8 +808,7 @@ impl CCslipsApp {
             self.active_menu = None;
         }
 
-        let evaluate_autocomplete =
-            self.active_menu.is_some() || output.changed || just_hydrated;
+        let evaluate_autocomplete = self.active_menu.is_some() || output.changed || just_hydrated;
         if !(evaluate_autocomplete && output.has_focus && !autocomplete_handled) {
             return;
         }
@@ -1069,11 +1075,7 @@ impl CCslipsApp {
     /// Renders a two-column autocomplete popout:
     /// - Left column: scrollable compact label rows.
     /// - Right column: structured detail card for the selected item plus `Ctrl+Enter: Go to def`.
-    pub fn draw_autocomplete_popup(
-        &mut self,
-        ui: &mut egui::Ui,
-        output: &VirtualEditorOutput,
-    ) {
+    pub fn draw_autocomplete_popup(&mut self, ui: &mut egui::Ui, output: &VirtualEditorOutput) {
         let Some(menu) = &mut self.active_menu else {
             return;
         };
@@ -1161,11 +1163,9 @@ fn render_two_panel_completion_popout(
                                 let kind_padded = format!("{} {:<5}", prefix_marker, item.kind);
 
                                 // 2. Apply egui::RichText styling
-                                let mut type_text = egui::RichText::new(kind_padded)
-                                    .size(12.0)
-                                    .monospace();
-                                let mut word_text =
-                                    egui::RichText::new(&item.display).size(14.0);
+                                let mut type_text =
+                                    egui::RichText::new(kind_padded).size(12.0).monospace();
+                                let mut word_text = egui::RichText::new(&item.display).size(14.0);
 
                                 if is_selected {
                                     type_text =
@@ -1214,8 +1214,7 @@ fn render_two_panel_completion_popout(
     let mut detail_rect = None;
 
     if show_right_pane && let Some(sel) = selected_item {
-        let detail_x = (list_rect.max.x + 6.0)
-            .min((ctx.screen_rect().max.x - 320.0).max(0.0));
+        let detail_x = (list_rect.max.x + 6.0).min((ctx.screen_rect().max.x - 320.0).max(0.0));
         let detail_pos = egui::pos2(detail_x, list_rect.min.y);
 
         let detail_area = egui::Area::new(egui::Id::new("autocomplete_detail_popup"))
@@ -1244,11 +1243,7 @@ fn render_two_panel_completion_popout(
     (list_rect, detail_rect, clicked_insert, clicked_def)
 }
 
-fn render_completion_detail_card(
-    ui: &mut egui::Ui,
-    item: &CompletionItem,
-    detail_size: f32,
-) {
+fn render_completion_detail_card(ui: &mut egui::Ui, item: &CompletionItem, detail_size: f32) {
     let accent = egui::Color32::from_rgb(130, 185, 255);
 
     if let Some(detail) = &item.detail {
@@ -1262,10 +1257,8 @@ fn render_completion_detail_card(
                 // Separate visual sections: Title, Year badge, then Abstract / Note (if present).
                 if let Some(t) = title {
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(t).size(detail_size + 1.0).strong(),
-                        )
-                        .wrap(true),
+                        egui::Label::new(egui::RichText::new(t).size(detail_size + 1.0).strong())
+                            .wrap(true),
                     );
                 } else {
                     ui.strong(&item.display);
@@ -1277,7 +1270,10 @@ fn render_completion_detail_card(
                         ui.weak(egui::RichText::new("Year:").size(detail_size - 0.5));
                         ui.colored_label(
                             accent,
-                            egui::RichText::new(y).size(detail_size).monospace().strong(),
+                            egui::RichText::new(y)
+                                .size(detail_size)
+                                .monospace()
+                                .strong(),
                         );
                     });
                 }
@@ -1286,18 +1282,14 @@ fn render_completion_detail_card(
                     ui.add_space(4.0);
                     ui.separator();
                     ui.weak(egui::RichText::new("Abstract").size(detail_size - 1.5));
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(abs).size(detail_size)).wrap(true),
-                    );
+                    ui.add(egui::Label::new(egui::RichText::new(abs).size(detail_size)).wrap(true));
                 }
 
                 if let Some(n) = note {
                     ui.add_space(4.0);
                     ui.separator();
                     ui.weak(egui::RichText::new("Note").size(detail_size - 1.5));
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(n).size(detail_size)).wrap(true),
-                    );
+                    ui.add(egui::Label::new(egui::RichText::new(n).size(detail_size)).wrap(true));
                 }
             }
             CompletionDetail::Label {
@@ -1308,7 +1300,9 @@ fn render_completion_detail_card(
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         accent,
-                        egui::RichText::new(&item.display).size(detail_size).strong(),
+                        egui::RichText::new(&item.display)
+                            .size(detail_size)
+                            .strong(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.weak(format!("{} refs", refs));
@@ -1317,9 +1311,7 @@ fn render_completion_detail_card(
                 if let Some(cap) = caption {
                     ui.add_space(4.0);
                     ui.separator();
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(cap).size(detail_size)).wrap(true),
-                    );
+                    ui.add(egui::Label::new(egui::RichText::new(cap).size(detail_size)).wrap(true));
                 }
                 if !location.is_empty() {
                     ui.add_space(4.0);
@@ -1360,7 +1352,9 @@ fn render_completion_detail_card(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.colored_label(
                     accent,
-                    egui::RichText::new("Ctrl+Enter: Go to def").monospace().small(),
+                    egui::RichText::new("Ctrl+Enter: Go to def")
+                        .monospace()
+                        .small(),
                 );
             });
         }
@@ -1393,7 +1387,8 @@ mod tests {
             "@article{doe25, author={Doe}, title={Paper}, journal={SIGOPS}, year={2025}}\n",
         )
         .unwrap();
-        let tex_src = "\\section{Intro}\\label{sec:intro}\nSee \\cite{doe25} and \\ref{sec:intro}.\n";
+        let tex_src =
+            "\\section{Intro}\\label{sec:intro}\nSee \\cite{doe25} and \\ref{sec:intro}.\n";
         fs::write(&tex_path, tex_src).unwrap();
 
         let mut intel = WorkspaceIntelState {
@@ -1402,7 +1397,10 @@ mod tests {
             ..WorkspaceIntelState::default()
         };
 
-        assert_eq!(intel.bib_index.entries["doe25"].year.as_deref(), Some("2025"));
+        assert_eq!(
+            intel.bib_index.entries["doe25"].year.as_deref(),
+            Some("2025")
+        );
 
         let cite_char = tex_src.find("doe25").unwrap();
         let tok = intel
@@ -1416,7 +1414,10 @@ mod tests {
         intel
             .latex_index
             .reindex_single_file(&tex_path, &updated_src);
-        assert_eq!(intel.latex_index.ref_count(SymbolKind::Label, "sec:intro"), 2);
+        assert_eq!(
+            intel.latex_index.ref_count(SymbolKind::Label, "sec:intro"),
+            2
+        );
     }
 
     #[test]
@@ -1470,9 +1471,18 @@ mod tests {
             selected = 16;
         }
 
-        assert!(list_rect.height() <= 280.0, "list height overflowed: {list_rect:?}");
-        assert!(detail_rect.min.x >= list_rect.max.x + 5.0, "panels overlapped: {list_rect:?} vs {detail_rect:?}");
-        assert!(detail_rect.height() < list_rect.height(), "detail should use independent compact height");
+        assert!(
+            list_rect.height() <= 280.0,
+            "list height overflowed: {list_rect:?}"
+        );
+        assert!(
+            detail_rect.min.x >= list_rect.max.x + 5.0,
+            "panels overlapped: {list_rect:?} vs {detail_rect:?}"
+        );
+        assert!(
+            detail_rect.height() < list_rect.height(),
+            "detail should use independent compact height"
+        );
     }
 
     #[test]

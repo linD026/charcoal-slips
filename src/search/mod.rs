@@ -33,9 +33,7 @@ fn collect_matches_in_text(
 
     while let Some(idx) = content[absolute_byte_start..].find(query) {
         let match_byte_pos = absolute_byte_start + idx;
-        let skipped_chars = content[absolute_byte_start..match_byte_pos]
-            .chars()
-            .count();
+        let skipped_chars = content[absolute_byte_start..match_byte_pos].chars().count();
         let char_start = absolute_char_start + skipped_chars;
 
         out.push(SearchResult {
@@ -258,7 +256,8 @@ pub(crate) fn run_workspace_search(
         let path = active_file.map(Path::to_path_buf).unwrap_or_default();
         let count = collect_matches_in_text(&path, active_text, &query, &mut state.matches);
         if !preserve_replace_progress {
-            state.searched_files_count = usize::from(!path.as_os_str().is_empty() || !active_text.is_empty());
+            state.searched_files_count =
+                usize::from(!path.as_os_str().is_empty() || !active_text.is_empty());
             if count > 0 {
                 state.file_summaries = vec![FileSearchSummary {
                     file: path,
@@ -433,11 +432,8 @@ impl CCslipsApp {
                 let _ = fs::write(path, self.editor.flat_text());
             }
 
-            let files = collect_workspace_files(
-                Path::new(&self.config.build.working_directory),
-                None,
-                &[],
-            );
+            let files =
+                collect_workspace_files(Path::new(&self.config.build.working_directory), None, &[]);
             for path in files {
                 let Ok(content) = fs::read_to_string(&path) else {
                     continue;
@@ -491,7 +487,14 @@ mod tests {
             ..SearchState::default()
         };
 
-        run_workspace_search(&mut state, Some(&a_path), "sys and sys", tmp.path(), false, false);
+        run_workspace_search(
+            &mut state,
+            Some(&a_path),
+            "sys and sys",
+            tmp.path(),
+            false,
+            false,
+        );
         assert_eq!(state.searched_files_count, 3);
         assert_eq!(state.matches.len(), 3);
         assert_eq!(state.replace_target_total, 3);
@@ -501,7 +504,14 @@ mod tests {
 
         // Simulate replacing one match in a.tex and re-running search preserving progress.
         state.record_file_replaced(&a_path, 1);
-        run_workspace_search(&mut state, Some(&a_path), "tool and sys", tmp.path(), false, true);
+        run_workspace_search(
+            &mut state,
+            Some(&a_path),
+            "tool and sys",
+            tmp.path(),
+            false,
+            true,
+        );
         assert_eq!(state.replaced_count, 1);
         assert_eq!(state.replace_target_total, 3);
         assert_eq!(state.file_summaries[0].initial_matches, 2);

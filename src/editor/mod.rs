@@ -472,19 +472,15 @@ impl VirtualCodeEditor {
 
             let line_str = self.line_str_trimmed(idx);
             let (_, new_end) = highlight_latex_line(
-                &line_str,
-                cur_state,
-                font_size,
-                wrap_width,
-                &colors,
-                &label_set,
+                &line_str, cur_state, font_size, wrap_width, &colors, &label_set,
             );
             self.lines[idx].start_state = cur_state;
             self.lines[idx].end_state = new_end;
             self.lines[idx].galley = None;
             cur_state = new_end;
 
-            if idx > start_line && prev_start == self.lines[idx].start_state && prev_end == new_end {
+            if idx > start_line && prev_start == self.lines[idx].start_state && prev_end == new_end
+            {
                 break;
             }
         }
@@ -562,7 +558,9 @@ impl VirtualCodeEditor {
 
         let font_size = f32::from_bits(self.font_size_bits).max(8.0);
         let wrap_width = f32::from_bits(self.wrap_width_bits).max(80.0);
-        let colors = self.colors.expect("sync_style must run before ensure_line_galley");
+        let colors = self
+            .colors
+            .expect("sync_style must run before ensure_line_galley");
         let label_set: HashSet<&str> = self.label_cmds.iter().map(String::as_str).collect();
         let start_state = if line_idx == 0 {
             LexerState::Normal
@@ -657,7 +655,9 @@ impl VirtualCodeEditor {
             };
 
             // Ignore escaped braces like `\{` / `\}`.
-            if is_escaped_in_rope(&self.rope, target_idx) || is_commented_in_rope(&self.rope, target_idx) {
+            if is_escaped_in_rope(&self.rope, target_idx)
+                || is_commented_in_rope(&self.rope, target_idx)
+            {
                 return None;
             }
 
@@ -985,7 +985,10 @@ mod tests {
         // Cursor on `{` of `\cite{ok}` (index 20)
         let open_pos = ed.flat_text().rfind('{').unwrap();
         let close_pos = ed.flat_text().rfind('}').unwrap();
-        assert_eq!(ed.find_matching_brackets(open_pos), Some((open_pos, close_pos)));
+        assert_eq!(
+            ed.find_matching_brackets(open_pos),
+            Some((open_pos, close_pos))
+        );
         // Cursor on escaped `\{` (index 13) should not match.
         let esc_pos = ed.flat_text().find("\\{").unwrap() + 1;
         assert_eq!(ed.find_matching_brackets(esc_pos), None);

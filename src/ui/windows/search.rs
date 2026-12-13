@@ -232,8 +232,7 @@ impl CCslipsApp {
                                         let count_label = if summary.replaced_count > 0 {
                                             format!(
                                                 "{} left / {} found",
-                                                summary.remaining_matches,
-                                                summary.initial_matches
+                                                summary.remaining_matches, summary.initial_matches
                                             )
                                         } else if summary.initial_matches == 1 {
                                             "1 match".to_string()

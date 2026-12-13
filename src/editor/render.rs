@@ -55,10 +55,8 @@ impl VirtualCodeEditor {
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
                 let desired_width = avail_w.max(gutter_width + 80.0);
-                let (_, full_rect) =
-                    ui.allocate_space(egui::vec2(desired_width, total_height));
-                let mut response =
-                    ui.interact(full_rect, editor_id, egui::Sense::click_and_drag());
+                let (_, full_rect) = ui.allocate_space(egui::vec2(desired_width, total_height));
+                let mut response = ui.interact(full_rect, editor_id, egui::Sense::click_and_drag());
 
                 let text_origin = egui::pos2(full_rect.min.x + gutter_width, full_rect.min.y);
                 let first_line = self
@@ -161,7 +159,8 @@ impl VirtualCodeEditor {
                             let line_end = line_start + line_len;
 
                             if sel_end > line_start && sel_start <= line_end {
-                                let local_start = sel_start.saturating_sub(line_start).min(line_len);
+                                let local_start =
+                                    sel_start.saturating_sub(line_start).min(line_len);
                                 let local_end = sel_end.saturating_sub(line_start).min(line_len);
                                 let mut row_char_offset = 0usize;
                                 for row in &galley.rows {
@@ -180,8 +179,14 @@ impl VirtualCodeEditor {
                                         }
                                         if x1 > x0 {
                                             let sel_rect = egui::Rect::from_min_max(
-                                                egui::pos2(line_pos.x + x0, line_pos.y + row.rect.min.y),
-                                                egui::pos2(line_pos.x + x1, line_pos.y + row.rect.max.y),
+                                                egui::pos2(
+                                                    line_pos.x + x0,
+                                                    line_pos.y + row.rect.min.y,
+                                                ),
+                                                egui::pos2(
+                                                    line_pos.x + x1,
+                                                    line_pos.y + row.rect.max.y,
+                                                ),
                                             );
                                             painter.rect_filled(sel_rect, 0.0, selection_bg);
                                         }
@@ -330,7 +335,10 @@ impl VirtualCodeEditor {
         };
         egui::Rect::from_min_max(
             egui::pos2(text_origin.x + x0, line_y + p0.min.y),
-            egui::pos2(text_origin.x + x1, line_y + p0.max.y.max(p0.min.y + row_height)),
+            egui::pos2(
+                text_origin.x + x1,
+                line_y + p0.max.y.max(p0.min.y + row_height),
+            ),
         )
     }
 }

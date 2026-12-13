@@ -21,7 +21,6 @@ pub fn render_dir_tree(
     let mut action = None;
     let (dirs, files) = crate::fileops::list_sorted_dir_entries(path, None, false);
     if !dirs.is_empty() || !files.is_empty() {
-
         for d in dirs {
             let name = d
                 .file_name()

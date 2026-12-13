@@ -166,8 +166,7 @@ fn inverse_search_cli(
     }
 
     let stdout = String::from_utf8_lossy(&out.stdout);
-    parse_synctex_edit_output(&stdout)
-        .ok_or_else(|| "No SyncTeX inverse match found".to_string())
+    parse_synctex_edit_output(&stdout).ok_or_else(|| "No SyncTeX inverse match found".to_string())
 }
 
 fn parse_synctex_edit_output(output: &str) -> Option<InverseJumpResult> {

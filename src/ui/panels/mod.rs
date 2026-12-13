@@ -79,41 +79,39 @@ pub fn render_collapsible_side_panel(
             egui::Frame::none()
                 .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        match side {
-                            PanelSide::Left => {
-                                if !title.is_empty() {
-                                    ui.label(egui::RichText::new(title).strong());
-                                }
-                                add_header_extra(ui);
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .small_button("◀")
-                                            .on_hover_text("Collapse panel")
-                                            .clicked()
-                                        {
-                                            *is_open = false;
-                                            toggled = true;
-                                        }
-                                    },
-                                );
+                    ui.horizontal(|ui| match side {
+                        PanelSide::Left => {
+                            if !title.is_empty() {
+                                ui.label(egui::RichText::new(title).strong());
                             }
-                            PanelSide::Right => {
-                                if ui
-                                    .small_button("▶")
-                                    .on_hover_text("Collapse panel")
-                                    .clicked()
-                                {
-                                    *is_open = false;
-                                    toggled = true;
-                                }
-                                if !title.is_empty() {
-                                    ui.label(egui::RichText::new(title).strong());
-                                }
-                                add_header_extra(ui);
+                            add_header_extra(ui);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button("◀")
+                                        .on_hover_text("Collapse panel")
+                                        .clicked()
+                                    {
+                                        *is_open = false;
+                                        toggled = true;
+                                    }
+                                },
+                            );
+                        }
+                        PanelSide::Right => {
+                            if ui
+                                .small_button("▶")
+                                .on_hover_text("Collapse panel")
+                                .clicked()
+                            {
+                                *is_open = false;
+                                toggled = true;
                             }
+                            if !title.is_empty() {
+                                ui.label(egui::RichText::new(title).strong());
+                            }
+                            add_header_extra(ui);
                         }
                     });
                     ui.separator();

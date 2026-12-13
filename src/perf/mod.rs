@@ -522,8 +522,8 @@ impl MonitoredResource for PerfResource {
             };
         };
         let rolling_items: usize = reg.slots.iter().map(|s| s.rolling.len()).sum();
-        let bytes = reg.slots.len() * size_of::<SlotRecord>()
-            + rolling_items * size_of::<RollingSample>();
+        let bytes =
+            reg.slots.len() * size_of::<SlotRecord>() + rolling_items * size_of::<RollingSample>();
         ResourceMetrics {
             item_count: reg.slots.len(),
             item_label: "slots",
@@ -662,7 +662,9 @@ fn pop_span_in_state(state: &mut ThreadPerfState, slot_id: usize) {
     }
 
     if state.frame_scratch.len() <= slot_id {
-        state.frame_scratch.resize(slot_id + 1, FrameSlotAcc::default());
+        state
+            .frame_scratch
+            .resize(slot_id + 1, FrameSlotAcc::default());
     }
     let is_first = state.frame_scratch[slot_id].calls == 0;
     if is_first {
@@ -713,7 +715,11 @@ fn is_background_slot(slot_id: usize) -> bool {
     store()
         .lock()
         .ok()
-        .and_then(|reg| reg.slots.get(slot_id).map(|s| s.group == PerfGroup::Background))
+        .and_then(|reg| {
+            reg.slots
+                .get(slot_id)
+                .map(|s| s.group == PerfGroup::Background)
+        })
         .unwrap_or(false)
 }
 
@@ -750,12 +756,24 @@ mod tests {
         assert_eq!(snap.all_frames, 1);
         assert_eq!(snap.edit_frames, 1);
 
-        let outer_row = snap.rows.iter().find(|r| r.name == "frame.test_outer").unwrap();
-        let inner_row = snap.rows.iter().find(|r| r.name == "editor.test_inner").unwrap();
+        let outer_row = snap
+            .rows
+            .iter()
+            .find(|r| r.name == "frame.test_outer")
+            .unwrap();
+        let inner_row = snap
+            .rows
+            .iter()
+            .find(|r| r.name == "editor.test_inner")
+            .unwrap();
 
         assert_eq!(inner_row.calls_per_frame, 3.0);
         // Inner took ~6 ms across 3 calls; outer self-time should exclude inner (~2 ms, < 5 ms).
-        assert!(inner_row.mean_frame_ms >= 5.0, "inner was {}", inner_row.mean_frame_ms);
+        assert!(
+            inner_row.mean_frame_ms >= 5.0,
+            "inner was {}",
+            inner_row.mean_frame_ms
+        );
         assert!(
             outer_row.mean_frame_ms < inner_row.mean_frame_ms,
             "outer self-time {} should exclude nested inner {}",
@@ -791,11 +809,21 @@ mod tests {
         assert_eq!(all_snap.all_frames, 2);
         assert_eq!(edit_snap.edit_frames, 1);
         assert_eq!(
-            all_snap.rows.iter().find(|r| r.name == "editor.test_burst").unwrap().active_frames,
+            all_snap
+                .rows
+                .iter()
+                .find(|r| r.name == "editor.test_burst")
+                .unwrap()
+                .active_frames,
             2
         );
         assert_eq!(
-            edit_snap.rows.iter().find(|r| r.name == "editor.test_burst").unwrap().active_frames,
+            edit_snap
+                .rows
+                .iter()
+                .find(|r| r.name == "editor.test_burst")
+                .unwrap()
+                .active_frames,
             1
         );
     }
