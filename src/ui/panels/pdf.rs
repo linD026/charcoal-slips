@@ -227,10 +227,7 @@ impl CCslipsApp {
         });
 
         let old_scale = self.pdf_state.zoom;
-        let scroll_id = egui::Id::new("pdf_scroll_area");
-        let prev_scroll_offset = egui::scroll_area::State::load(ui.ctx(), scroll_id)
-            .map(|s| s.offset)
-            .unwrap_or(egui::Vec2::ZERO);
+        let prev_scroll_offset = self.pdf_state.last_scroll_offset;
 
         if let Some((factor, hover_pos)) = ctrl_zoom_delta {
             // Capture PDF point under cursor before changing zoom.
@@ -347,7 +344,7 @@ impl CCslipsApp {
         let mut click_link_action: Option<LinkTarget> = None;
         let mut inverse_sync_request: Option<(usize, f32, f32, PdfPoint)> = None;
 
-        scroll_area.show_viewport(ui, |ui, viewport| {
+        let scroll_out = scroll_area.show_viewport(ui, |ui, viewport| {
             let (_id, canvas_rect) = ui.allocate_space(egui::vec2(max_content_width, total_height));
             let painter = ui.painter_at(canvas_rect);
 
@@ -581,6 +578,7 @@ impl CCslipsApp {
             self.pdf_state
                 .cleanup_prev_gen_if_visible_ready(first_vis..=last_vis);
         });
+        self.pdf_state.last_scroll_offset = scroll_out.state.offset;
 
         // Copy selected PDF text on Ctrl+C when hovering PDF panel or when PDF selection is active without editor focus.
         let copy_shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::C);

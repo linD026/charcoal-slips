@@ -59,6 +59,45 @@ pub fn plain_pdf_fallback_jump(
         }
     }
 
+    let tex_files = collect_workspace_files(working_dir, Some(&["tex"]), &[]);
+
+    // Pass 1: If a section heading was detected above the clicked PDF word, search inside
+    // that matching `\section{...}` / `\subsection{...}` scope first.
+    if let Some(sec_hint) = ctx.section_hint.as_deref() {
+        if let Some(cur_path) = active_file
+            && let Some(hit) = search_section_first(
+                active_text,
+                sec_hint,
+                &candidates,
+                &macros,
+            )
+        {
+            return Some(InverseJumpResult {
+                file: cur_path.to_path_buf(),
+                line: hit.0,
+                column: hit.1,
+                used_fallback: true,
+            });
+        }
+        for path in &tex_files {
+            if active_file == Some(path.as_path()) {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(path) else {
+                continue;
+            };
+            if let Some(hit) = search_section_first(&content, sec_hint, &candidates, &macros) {
+                return Some(InverseJumpResult {
+                    file: path.clone(),
+                    line: hit.0,
+                    column: hit.1,
+                    used_fallback: true,
+                });
+            }
+        }
+    }
+
+    // Pass 2: Full-file fallback when no section matched or the phrase spans outside it.
     if let Some(cur_path) = active_file {
         for &(words, target_in_window) in &candidates {
             if let Some((line, col)) =
@@ -74,7 +113,6 @@ pub fn plain_pdf_fallback_jump(
         }
     }
 
-    let tex_files = collect_workspace_files(working_dir, Some(&["tex"]), &[]);
     for path in tex_files {
         if active_file == Some(path.as_path()) {
             continue;
@@ -97,6 +135,76 @@ pub fn plain_pdf_fallback_jump(
     }
 
     None
+}
+
+fn search_section_first(
+    source: &str,
+    section_hint: &str,
+    candidates: &[(&[String], usize)],
+    macros: &MacroTable,
+) -> Option<(u32, u32)> {
+    let (sec_start, sec_end, base_line) = find_section_byte_span(source, section_hint)?;
+    let slice = &source[sec_start..sec_end];
+    for &(words, target_in_window) in candidates {
+        if let Some((rel_line, col)) =
+            find_words_in_tex_with_macros(slice, words, target_in_window, macros)
+        {
+            return Some((base_line + rel_line - 1, col));
+        }
+    }
+    None
+}
+
+fn find_section_byte_span(source: &str, section_hint: &str) -> Option<(usize, usize, u32)> {
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let target = norm(section_hint);
+    if target.is_empty() {
+        return None;
+    }
+
+    let cmds = [
+        ("\\section", 1u8),
+        ("\\subsection", 2u8),
+        ("\\subsubsection", 3u8),
+        ("\\paragraph", 4u8),
+    ];
+
+    let mut headings: Vec<(usize, u8, String)> = Vec::new();
+    let mut offset = 0usize;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with('%') {
+            for &(cmd, level) in &cmds {
+                if let Some(cmd_rel) = line.find(cmd) {
+                    let after = &line[cmd_rel + cmd.len()..];
+                    let after = after.strip_prefix('*').unwrap_or(after).trim_start();
+                    if let Some(inner) = after.strip_prefix('{')
+                        && let Some(close) = inner.rfind('}')
+                    {
+                        headings.push((offset + cmd_rel, level, norm(&inner[..close])));
+                    }
+                    break;
+                }
+            }
+        }
+        offset += line.len();
+    }
+
+    let match_idx = headings
+        .iter()
+        .position(|(_, _, title)| title == &target || title.contains(&target) || target.contains(title))?;
+    let (start_byte, match_level, _) = &headings[match_idx];
+    let end_byte = headings[match_idx + 1..]
+        .iter()
+        .find(|(_, lvl, _)| lvl <= match_level)
+        .map_or(source.len(), |(b, _, _)| *b);
+    let base_line = source[..*start_byte].bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+    Some((*start_byte, end_byte, base_line))
 }
 
 /// Collects zero-argument LaTeX macro definitions across workspace `.tex`/`.sty`/`.cls` files.
@@ -550,11 +658,28 @@ mod tests {
         let single_ctx = WordContext {
             words: vec!["LocalLeaf".to_string()],
             target_offset: 0,
+            section_hint: None,
         };
         let single_hit = plain_pdf_fallback_jump(&single_ctx, None, "", tmp.path())
             .expect("single macro word should jump to usage, not definition");
         assert_eq!(single_hit.file, eval_path);
         assert_eq!(single_hit.line, 2);
         assert_eq!(single_hit.column, line2.find("\\sys").unwrap() as u32 + 1);
+
+        // Section-first lookup should match inside the targeted section rather than earlier ones.
+        let sec_tex = "\
+\\section{Intro}
+The latency is fast.
+\\section{Evaluation}
+The latency is fast.
+";
+        let sec_ctx = WordContext {
+            words: vec!["latency".into(), "is".into(), "fast".into()],
+            target_offset: 0,
+            section_hint: Some("Evaluation".into()),
+        };
+        let jump_sec =
+            plain_pdf_fallback_jump(&sec_ctx, Some(&eval_path), sec_tex, tmp.path()).unwrap();
+        assert_eq!(jump_sec.line, 4);
     }
 }

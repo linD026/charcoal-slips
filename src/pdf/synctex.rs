@@ -17,6 +17,8 @@ pub struct WordContext {
     pub words: Vec<String>,
     /// Index inside `words` where the editor cursor should land (start of clicked/selected text).
     pub target_offset: usize,
+    /// Nearest numbered section heading above the clicked position, if detected on the page.
+    pub section_hint: Option<String>,
 }
 
 /// Source file location returned by PDF -> Editor lookup.
@@ -118,6 +120,7 @@ pub fn word_context_at(chars: &[PdfCharInfo], char_idx: usize, radius: usize) ->
         return WordContext {
             words: Vec::new(),
             target_offset: 0,
+            section_hint: None,
         };
     }
 
@@ -126,6 +129,7 @@ pub fn word_context_at(chars: &[PdfCharInfo], char_idx: usize, radius: usize) ->
         return WordContext {
             words: Vec::new(),
             target_offset: 0,
+            section_hint: None,
         };
     }
 
@@ -138,6 +142,73 @@ pub fn word_context_at(chars: &[PdfCharInfo], char_idx: usize, radius: usize) ->
             .map(|(_, _, w)| w.clone())
             .collect(),
         target_offset: center_word_idx - win_start,
+        section_hint: extract_section_hint(chars, char_idx),
+    }
+}
+
+/// Scans backwards from `char_idx` across reconstructed visual lines in `chars` to find the
+/// nearest numbered section/subsection heading (e.g., `3.2 System Design` -> `"System Design"`).
+pub fn extract_section_hint(chars: &[PdfCharInfo], char_idx: usize) -> Option<String> {
+    if chars.is_empty() {
+        return None;
+    }
+    let end = (char_idx + 1).min(chars.len());
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_y: Option<f32> = None;
+
+    for c in &chars[..end] {
+        let y_mid = 0.5 * (c.rect.bottom + c.rect.top);
+        let line_break = c.ch == '\n'
+            || prev_y.is_some_and(|py| (y_mid - py).abs() > 4.0);
+        if line_break {
+            let trimmed = cur.trim();
+            if !trimmed.is_empty() {
+                lines.push(trimmed.to_string());
+            }
+            cur.clear();
+        }
+        if c.ch != '\n' && c.ch != '\r' {
+            cur.push(c.ch);
+            prev_y = Some(y_mid);
+        }
+    }
+    let trimmed = cur.trim();
+    if !trimmed.is_empty() {
+        lines.push(trimmed.to_string());
+    }
+
+    for line in lines.iter().rev() {
+        if let Some(title) = parse_numbered_heading_title(line) {
+            return Some(title);
+        }
+    }
+    None
+}
+
+fn parse_numbered_heading_title(line: &str) -> Option<String> {
+    if line.len() > 90 {
+        return None;
+    }
+    let trimmed = line.trim();
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let prefix = parts.next()?.trim_end_matches('.');
+    let rest = parts.next()?.trim();
+    if rest.is_empty() || !rest.chars().any(char::is_alphabetic) {
+        return None;
+    }
+
+    let is_arabic = !prefix.is_empty()
+        && prefix.split('.').all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()));
+    let is_roman = !prefix.is_empty()
+        && prefix.len() <= 5
+        && prefix.chars().all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C'));
+    let is_alpha = prefix.len() == 1 && prefix.chars().all(|c| c.is_ascii_uppercase());
+
+    if is_arabic || is_roman || is_alpha {
+        Some(rest.to_string())
+    } else {
+        None
     }
 }
 

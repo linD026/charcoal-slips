@@ -264,6 +264,8 @@ pub struct PdfViewerState {
     pub scroll_anchor: Option<(usize, f32)>,
     pub pending_reload_scroll: Option<(usize, f32)>,
     pub scroll_to_target: Option<(usize, Option<f32>)>,
+    /// Ground-truth scroll offset from the most recent `ScrollArea::show_viewport` call.
+    pub last_scroll_offset: egui::Vec2,
 
     pub texture_cache: PdfTextureCache,
     pub metadata_cache: PdfMetadataCache,
@@ -303,6 +305,7 @@ impl PdfViewerState {
             scroll_anchor: None,
             pending_reload_scroll: None,
             scroll_to_target: None,
+            last_scroll_offset: egui::Vec2::ZERO,
             texture_cache: PdfTextureCache::default(),
             metadata_cache: PdfMetadataCache::default(),
             synctex: PdfSyncTeXState::default(),
@@ -497,8 +500,14 @@ impl PdfViewerState {
     }
 
     /// Updates `zoom` immediately for 60 FPS texture scaling and arms the re-render debounce.
+    ///
+    /// Preserves the current `(top_page, normalized_y)` anchor when zooming via toolbar controls
+    /// (where no `pending_cursor_anchor` was captured).
     pub fn request_zoom_change(&mut self, new_zoom: f32) {
         self.zoom = new_zoom.clamp(0.25, 5.0);
+        if self.pending_cursor_anchor.is_none() && self.pending_reload_scroll.is_none() {
+            self.pending_reload_scroll = self.scroll_anchor;
+        }
         self.zoom_debounce_deadline =
             Some(Instant::now() + Duration::from_millis(ZOOM_DEBOUNCE_MS));
     }
@@ -762,7 +771,16 @@ impl PdfViewerState {
                 if let Some(char_idx) = self.hit_test_char(page_index, pdf_pt)
                     && let Some(meta) = self.metadata_cache.page_metadata.get(&page_index)
                 {
-                    let words = synctex::word_context_at(&meta.chars, char_idx, 4);
+                    let mut words = synctex::word_context_at(&meta.chars, char_idx, 4);
+                    if words.section_hint.is_none() && page_index > 0
+                        && let Some(prev_meta) = self.metadata_cache.page_metadata.get(&(page_index - 1))
+                        && !prev_meta.chars.is_empty()
+                    {
+                        words.section_hint = synctex::extract_section_hint(
+                            &prev_meta.chars,
+                            prev_meta.chars.len() - 1,
+                        );
+                    }
                     if let Some(fallback) = crate::search::pdf_sync::plain_pdf_fallback_jump(
                         &words,
                         active_file,
@@ -869,5 +887,13 @@ mod tests {
         assert!(parsed.ui.show_right_panel);
         assert!(parsed.ui.show_pdf_panel);
         assert!((parsed.ui.pdf_panel_width - 420.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn zoom_change_preserves_scroll_anchor_when_no_cursor_anchor() {
+        let mut state = PdfViewerState::new();
+        state.scroll_anchor = Some((4, 0.35));
+        state.request_zoom_change(1.5);
+        assert_eq!(state.pending_reload_scroll, Some((4, 0.35)));
     }
 }
