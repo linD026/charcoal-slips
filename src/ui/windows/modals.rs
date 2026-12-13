@@ -120,6 +120,35 @@ impl CCslipsApp {
                         ui.horizontal(|ui| { ui.label(egui::RichText::new("4.").strong()); ui.label("Begin typing to push text to all lines simultaneously."); });
                         ui.horizontal(|ui| { ui.label(egui::RichText::new("5.").strong()); ui.label("Press"); ui.label(egui::RichText::new("Escape").strong().code()); ui.label("or click anywhere to return to normal editing."); });
                     });
+
+                    ui.add_space(12.0);
+
+                    ui.group(|ui| {
+                        ui.heading("🧭 Navigation, Hover & Autocomplete");
+                        ui.separator();
+                        ui.label("• Vim Tag Stack: Press Ctrl/Cmd + ] (or Ctrl/Cmd + Enter) on a \\cite, \\ref, \\macro, \\gls, or \\input to jump to its definition; press Ctrl/Cmd + T to jump back.");
+                        ui.label("• Live Hover Cards: Hover a specific key inside \\cite{B, A, C} or \\ref{...} to inspect that entry, or hover \\cite{ / \\ref{ to list all entries in the command. Hover \\label{...} to browse clickable references.");
+                        ui.label("• Autocomplete: Use Up/Down to select, Tab/Enter to insert, Ctrl/Cmd + Enter to jump to definition, and Esc to close.");
+                    });
+
+                    ui.add_space(12.0);
+
+                    ui.group(|ui| {
+                        ui.heading("📄 PDF Reader & Editor Sync");
+                        ui.separator();
+                        ui.label("• Inverse Sync: Double-click any word in the PDF to jump to its LaTeX source (SyncTeX when available, or section-first text fallback).");
+                        ui.label("• Zoom & Search: Use Ctrl/Cmd + Scroll over the PDF to zoom at the cursor while keeping your position. Press Ctrl/Cmd + F while hovering the PDF to search inside it.");
+                        ui.label("• Text Selection: Click and drag in the PDF to select text, then press Ctrl/Cmd + C to copy.");
+                    });
+
+                    ui.add_space(12.0);
+
+                    ui.group(|ui| {
+                        ui.heading("🛠 Panels, Perf & Memory Monitor");
+                        ui.separator();
+                        ui.label("• Panels & Settings: Fold or expand side/PDF panels from their headers. Open Settings (top-left) to edit and reload config.");
+                        ui.label("• Perf & Monitor Tabs: Use ⚡ Perf to record/pause frame timings and export reports, and Monitor to inspect or clean up cached buffers and GPU textures.");
+                    });
                 });
             });
 
