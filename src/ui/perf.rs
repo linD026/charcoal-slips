@@ -10,11 +10,65 @@ use std::time::{Duration, Instant};
 const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 const CAPTURE_BURST_FRAMES: u64 = 120;
 
+struct FormattedPerfRow {
+    name: &'static str,
+    group: PerfGroup,
+    calls: String,
+    mean: String,
+    max: String,
+    total: String,
+    share: String,
+}
+
+struct CachedPerfView {
+    status: String,
+    summary: String,
+    rows: Vec<FormattedPerfRow>,
+}
+
+impl CachedPerfView {
+    fn from_snapshot(snap: PerfSnapshot) -> Self {
+        let status = if let Some(rem) = snap.capture_remaining {
+            format!("Capturing ({}f left)", rem)
+        } else if snap.enabled {
+            "Recording".to_string()
+        } else {
+            "Paused".to_string()
+        };
+        let summary = format!(
+            "| Frames: {} ({} edit) | Total UI: {:.1} ms | Avg Frame: {:.2} ms",
+            snap.all_frames, snap.edit_frames, snap.total_ui_ms, snap.avg_frame_ms
+        );
+        let rows = snap
+            .rows
+            .into_iter()
+            .map(|r| FormattedPerfRow {
+                name: r.name,
+                group: r.group,
+                calls: format!("{:.1}", r.calls_per_frame),
+                mean: format!("{:.2} ms", r.mean_frame_ms),
+                max: format!("{:.2} ms", r.max_frame_ms),
+                total: format!("{:.1} ms", r.total_ms),
+                share: if r.group == PerfGroup::Background {
+                    "—".to_string()
+                } else {
+                    format!("{:.1}%", r.share_pct)
+                },
+            })
+            .collect();
+        Self {
+            status,
+            summary,
+            rows,
+        }
+    }
+}
+
 /// Persistent UI state for the `⚡ Perf` tab in the right panel.
 pub struct PerfPanelState {
     pub view_mode: PerfViewMode,
     last_refresh: Option<Instant>,
-    cached: Option<PerfSnapshot>,
+    cached: Option<CachedPerfView>,
 }
 
 impl Default for PerfPanelState {
@@ -82,32 +136,22 @@ impl PerfPanelState {
                 .is_none_or(|t| t.elapsed() >= REFRESH_INTERVAL);
 
         if needs_refresh {
-            self.cached = Some(snapshot(self.view_mode));
+            self.cached = Some(CachedPerfView::from_snapshot(snapshot(self.view_mode)));
             self.last_refresh = Some(Instant::now());
         }
 
-        let Some(snap) = &self.cached else {
+        let Some(view) = &self.cached else {
             return;
         };
 
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            let status = if let Some(rem) = snap.capture_remaining {
-                format!("Capturing ({}f left)", rem)
-            } else if snap.enabled {
-                "Recording".to_string()
-            } else {
-                "Paused".to_string()
-            };
-            ui.strong(status);
-            ui.weak(format!(
-                "| Frames: {} ({} edit) | Total UI: {:.1} ms | Avg Frame: {:.2} ms",
-                snap.all_frames, snap.edit_frames, snap.total_ui_ms, snap.avg_frame_ms
-            ));
+            ui.strong(&view.status);
+            ui.weak(&view.summary);
         });
         ui.separator();
 
-        if snap.rows.is_empty() {
+        if view.rows.is_empty() {
             ui.weak("No samples recorded yet. Type, scroll, or click Record / Capture Burst.");
             return;
         }
@@ -125,7 +169,7 @@ impl PerfPanelState {
                 ];
                 for group in groups {
                     let group_rows: Vec<_> =
-                        snap.rows.iter().filter(|r| r.group == group).collect();
+                        view.rows.iter().filter(|r| r.group == group).collect();
                     if group_rows.is_empty() {
                         continue;
                     }
@@ -147,32 +191,11 @@ impl PerfPanelState {
 
                             for row in group_rows {
                                 ui.label(egui::RichText::new(row.name).monospace().small());
-                                ui.label(
-                                    egui::RichText::new(format!("{:.1}", row.calls_per_frame))
-                                        .monospace()
-                                        .small(),
-                                );
-                                ui.label(
-                                    egui::RichText::new(format!("{:.2} ms", row.mean_frame_ms))
-                                        .monospace()
-                                        .small(),
-                                );
-                                ui.label(
-                                    egui::RichText::new(format!("{:.2} ms", row.max_frame_ms))
-                                        .monospace()
-                                        .small(),
-                                );
-                                ui.label(
-                                    egui::RichText::new(format!("{:.1} ms", row.total_ms))
-                                        .monospace()
-                                        .small(),
-                                );
-                                let share = if row.group == PerfGroup::Background {
-                                    "—".to_string()
-                                } else {
-                                    format!("{:.1}%", row.share_pct)
-                                };
-                                ui.label(egui::RichText::new(share).monospace().small());
+                                ui.label(egui::RichText::new(&row.calls).monospace().small());
+                                ui.label(egui::RichText::new(&row.mean).monospace().small());
+                                ui.label(egui::RichText::new(&row.max).monospace().small());
+                                ui.label(egui::RichText::new(&row.total).monospace().small());
+                                ui.label(egui::RichText::new(&row.share).monospace().small());
                                 ui.end_row();
                             }
                         });

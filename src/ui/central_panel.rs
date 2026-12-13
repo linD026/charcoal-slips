@@ -1,7 +1,101 @@
-use crate::config::parse_hex;
+use crate::config::{SyntaxTheme, parse_hex};
+use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use crate::syntax_highlights::highlight_latex;
 use crate::CCslipsApp;
 use eframe::egui;
+use std::sync::Arc;
+
+/// Caches the most recent [`egui::Galley`] produced for the LaTeX editor so idle frames
+/// and `TextEdit`'s pre-input layout pass reuse `Arc<Galley>` without re-lexing or shaping.
+#[derive(Default)]
+pub struct EditorGalleyCache {
+    galley: Option<Arc<egui::Galley>>,
+    wrap_width_bits: u32,
+    font_size_bits: u32,
+    dark_mode: bool,
+    syntax_theme: Option<SyntaxTheme>,
+    label_cmds: Vec<String>,
+}
+
+impl EditorGalleyCache {
+    /// Returns a cached `Arc<Galley>` when text and style inputs match, or lays out once and caches it.
+    fn get_or_layout(
+        &mut self,
+        ui: &egui::Ui,
+        text: &str,
+        wrap_width: f32,
+        font_size: f32,
+        dark_mode: bool,
+        syntax_theme: &SyntaxTheme,
+        label_cmds: &[String],
+    ) -> Arc<egui::Galley> {
+        let wrap_bits = wrap_width.to_bits();
+        let font_bits = font_size.to_bits();
+
+        if let Some(cached) = &self.galley
+            && self.wrap_width_bits == wrap_bits
+            && self.font_size_bits == font_bits
+            && self.dark_mode == dark_mode
+            && self.syntax_theme.as_ref() == Some(syntax_theme)
+            && self.label_cmds == label_cmds
+            && cached.job.text == text
+        {
+            return Arc::clone(cached);
+        }
+
+        let mut layout_job = {
+            let _g_lex = crate::perf_scope!("editor.highlight_lex");
+            highlight_latex(text, font_size, syntax_theme, label_cmds)
+        };
+        layout_job.wrap.max_width = wrap_width;
+        let galley = {
+            let _g_layout = crate::perf_scope!("editor.font_layout");
+            ui.fonts(|f| f.layout_job(layout_job))
+        };
+
+        self.galley = Some(Arc::clone(&galley));
+        self.wrap_width_bits = wrap_bits;
+        self.font_size_bits = font_bits;
+        self.dark_mode = dark_mode;
+        self.syntax_theme = Some(syntax_theme.clone());
+        if self.label_cmds != label_cmds {
+            self.label_cmds = label_cmds.to_vec();
+        }
+        galley
+    }
+}
+
+impl MonitoredResource for EditorGalleyCache {
+    fn resource_name(&self) -> &str {
+        "Editor Galley Cache"
+    }
+
+    fn resource_category(&self) -> ResourceCategory {
+        ResourceCategory::Buffers
+    }
+
+    fn metrics(&self) -> ResourceMetrics {
+        let (rows, bytes) = match &self.galley {
+            Some(g) => (
+                g.rows.len(),
+                g.job.text.len()
+                    + g.job.sections.len() * std::mem::size_of::<egui::text::LayoutSection>()
+                    + g.rows.len() * std::mem::size_of::<egui::epaint::text::Row>(),
+            ),
+            None => (0, 0),
+        };
+        ResourceMetrics {
+            item_count: rows,
+            item_label: "rows",
+            bytes,
+            detail: None,
+        }
+    }
+
+    fn clear_resource(&mut self) {
+        self.galley = None;
+    }
+}
 
 // ==========================================
 // ENVIRONMENT SYNCHRONIZATION ENGINE
@@ -266,6 +360,7 @@ impl CCslipsApp {
         let syntax_theme = active_theme.syntax.clone();
         let gutter_color = parse_hex(&active_theme.ui.gutter_text);
         let editor_selection_bg = parse_hex(&active_theme.ui.editor_selection_bg);
+        let dark_mode = self.config.ui.dark_mode;
 
         let label_cmds = self.config.editor.label_cmds.clone();
 
@@ -277,14 +372,17 @@ impl CCslipsApp {
         }
         ui.visuals_mut().selection.stroke.color = egui::Color32::TRANSPARENT;
 
+        let galley_cache = &mut self.editor_galley_cache;
         let mut layouter = move |ui: &egui::Ui, string: &str, wrap_width: f32| {
-            let mut layout_job = {
-                let _g_lex = crate::perf_scope!("editor.highlight_lex");
-                highlight_latex(string, font_size, &syntax_theme, &label_cmds)
-            };
-            layout_job.wrap.max_width = wrap_width;
-            let _g_layout = crate::perf_scope!("editor.font_layout");
-            ui.fonts(|f| f.layout_job(layout_job))
+            galley_cache.get_or_layout(
+                ui,
+                string,
+                wrap_width,
+                font_size,
+                dark_mode,
+                &syntax_theme,
+                &label_cmds,
+            )
         };
 
         let mut window_just_focused = false;
@@ -634,7 +732,10 @@ impl CCslipsApp {
 
 #[cfg(test)]
 mod tests {
-    use super::find_matching_brackets;
+    use super::{EditorGalleyCache, find_matching_brackets};
+    use crate::config::CCslipsConfig;
+    use eframe::egui;
+    use std::sync::Arc;
 
     #[test]
     fn matching_brackets_supports_ascii_and_unicode_paths() {
@@ -646,5 +747,32 @@ mod tests {
         let unicode = "α{β(γ)δ}";
         assert_eq!(find_matching_brackets(unicode, 1), Some((1, 7)));
         assert_eq!(find_matching_brackets(unicode, 8), Some((1, 7)));
+    }
+
+    #[test]
+    fn editor_galley_cache_reuses_arc_until_inputs_change() {
+        let ctx = egui::Context::default();
+        let cfg = CCslipsConfig::default();
+        let theme = cfg.ui.active_theme().syntax.clone();
+        let cmds = vec!["\\cite".to_string()];
+        let mut cache = EditorGalleyCache::default();
+
+        let mut g1: Option<Arc<egui::Galley>> = None;
+        let mut g2: Option<Arc<egui::Galley>> = None;
+        let mut g3: Option<Arc<egui::Galley>> = None;
+
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let a = cache.get_or_layout(ui, "\\section{Hi}", 400.0, 12.0, true, &theme, &cmds);
+                let b = cache.get_or_layout(ui, "\\section{Hi}", 400.0, 12.0, true, &theme, &cmds);
+                let c = cache.get_or_layout(ui, "\\section{Hi!}", 400.0, 12.0, true, &theme, &cmds);
+                g1 = Some(a);
+                g2 = Some(b);
+                g3 = Some(c);
+            });
+        });
+
+        assert!(Arc::ptr_eq(g1.as_ref().unwrap(), g2.as_ref().unwrap()));
+        assert!(!Arc::ptr_eq(g1.as_ref().unwrap(), g3.as_ref().unwrap()));
     }
 }

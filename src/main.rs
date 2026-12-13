@@ -101,6 +101,7 @@ pub struct CCslipsApp {
     pub show_help_window: bool,
     pub settings_state: SettingsState,
     pub perf_panel: ui::perf::PerfPanelState,
+    pub editor_galley_cache: ui::central_panel::EditorGalleyCache,
     pub frame_was_edit: bool,
 
     // FIle Operation States
@@ -172,6 +173,7 @@ impl CCslipsApp {
             show_help_window: false,
             settings_state: SettingsState::default(),
             perf_panel: ui::perf::PerfPanelState::default(),
+            editor_galley_cache: ui::central_panel::EditorGalleyCache::default(),
             frame_was_edit: false,
             active_file_op: FileOperation::None,
             file_op_input: String::new(),

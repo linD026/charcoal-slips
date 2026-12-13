@@ -49,7 +49,7 @@ pub struct UiTheme {
     pub bracket_match_stroke: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SyntaxTheme {
     pub normal: String,
     pub command: String,
