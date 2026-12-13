@@ -124,11 +124,54 @@ impl CCslipsApp {
                     ui.add_space(12.0);
 
                     ui.group(|ui| {
-                        ui.heading("🧭 Navigation, Hover & Autocomplete");
+                        ui.heading("🔍 Navigation, Hover & Autocomplete");
                         ui.separator();
-                        ui.label("• Vim Tag Stack: Press Ctrl/Cmd + ] (or Ctrl/Cmd + Enter) on a \\cite, \\ref, \\macro, \\gls, or \\input to jump to its definition; press Ctrl/Cmd + T to jump back.");
-                        ui.label("• Live Hover Cards: Hover a specific key inside \\cite{B, A, C} or \\ref{...} to inspect that entry, or hover \\cite{ / \\ref{ to list all entries in the command. Hover \\label{...} to browse clickable references.");
-                        ui.label("• Autocomplete: Use Up/Down to select, Tab/Enter to insert, Ctrl/Cmd + Enter to jump to definition, and Esc to close.");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("1.").strong());
+                            ui.label("Vim Tag Stack: Press");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + ]").strong().code());
+                            ui.label("or");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + Enter").strong().code());
+                            ui.label("on a");
+                            ui.label(egui::RichText::new("\\cite").strong().code());
+                            ui.label("/");
+                            ui.label(egui::RichText::new("\\ref").strong().code());
+                            ui.label("/");
+                            ui.label(egui::RichText::new("\\macro").strong().code());
+                            ui.label("/");
+                            ui.label(egui::RichText::new("\\gls").strong().code());
+                            ui.label("/");
+                            ui.label(egui::RichText::new("\\input").strong().code());
+                            ui.label("to jump to its definition; press");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + T").strong().code());
+                            ui.label("to jump back.");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("2.").strong());
+                            ui.label("Live Hover Cards: Hover a specific key inside");
+                            ui.label(egui::RichText::new("\\cite{B, A, C}").strong().code());
+                            ui.label("or");
+                            ui.label(egui::RichText::new("\\ref{...}").strong().code());
+                            ui.label("to inspect that entry, or hover");
+                            ui.label(egui::RichText::new("\\cite{").strong().code());
+                            ui.label("/");
+                            ui.label(egui::RichText::new("\\ref{").strong().code());
+                            ui.label("to list all entries. Hover");
+                            ui.label(egui::RichText::new("\\label{...}").strong().code());
+                            ui.label("to browse clickable references.");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("3.").strong());
+                            ui.label("Autocomplete: Use");
+                            ui.label(egui::RichText::new("Up / Down").strong().code());
+                            ui.label("to select,");
+                            ui.label(egui::RichText::new("Tab / Enter").strong().code());
+                            ui.label("to insert,");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + Enter").strong().code());
+                            ui.label("to jump to definition, and");
+                            ui.label(egui::RichText::new("Esc").strong().code());
+                            ui.label("to close.");
+                        });
                     });
 
                     ui.add_space(12.0);
@@ -136,9 +179,26 @@ impl CCslipsApp {
                     ui.group(|ui| {
                         ui.heading("📄 PDF Reader & Editor Sync");
                         ui.separator();
-                        ui.label("• Inverse Sync: Double-click any word in the PDF to jump to its LaTeX source (SyncTeX when available, or section-first text fallback).");
-                        ui.label("• Zoom & Search: Use Ctrl/Cmd + Scroll over the PDF to zoom at the cursor while keeping your position. Press Ctrl/Cmd + F while hovering the PDF to search inside it.");
-                        ui.label("• Text Selection: Click and drag in the PDF to select text, then press Ctrl/Cmd + C to copy.");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("1.").strong());
+                            ui.label("Inverse Sync:");
+                            ui.label(egui::RichText::new("Double-click").strong().code());
+                            ui.label("any word in the PDF to jump to its LaTeX source (SyncTeX when available, or section-first text fallback).");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("2.").strong());
+                            ui.label("Zoom & Search: Use");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + Scroll").strong().code());
+                            ui.label("over the PDF to zoom at the cursor while keeping your position. Press");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + F").strong().code());
+                            ui.label("while hovering the PDF to search inside it.");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("3.").strong());
+                            ui.label("Text Selection: Click and drag in the PDF to select text, then press");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + C").strong().code());
+                            ui.label("to copy.");
+                        });
                     });
 
                     ui.add_space(12.0);
@@ -146,8 +206,20 @@ impl CCslipsApp {
                     ui.group(|ui| {
                         ui.heading("🛠 Panels, Perf & Memory Monitor");
                         ui.separator();
-                        ui.label("• Panels & Settings: Fold or expand side/PDF panels from their headers. Open Settings (top-left) to edit and reload config.");
-                        ui.label("• Perf & Monitor Tabs: Use ⚡ Perf to record/pause frame timings and export reports, and Monitor to inspect or clean up cached buffers and GPU textures.");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("1.").strong());
+                            ui.label("Panels & Settings: Fold or expand side/PDF panels from their headers. Open");
+                            ui.label(egui::RichText::new("Settings").strong().code());
+                            ui.label("(top-left) to edit and reload config.");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("2.").strong());
+                            ui.label("Perf & Monitor Tabs: Use");
+                            ui.label(egui::RichText::new("⚡ Perf").strong().code());
+                            ui.label("to record/pause frame timings and export reports, and");
+                            ui.label(egui::RichText::new("Monitor").strong().code());
+                            ui.label("to inspect or clean up cached buffers and GPU textures.");
+                        });
                     });
                 });
             });
