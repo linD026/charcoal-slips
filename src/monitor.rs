@@ -34,10 +34,10 @@ impl ResourceCategory {
     /// Display heading with icon for each resource group.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Buffers => "📝 Text & Log Buffers",
+            Self::Buffers => "Text & Log Buffers",
             Self::Autocomplete => "Autocomplete Caches",
-            Self::Pdf => "📄 PDF & SyncTeX Caches",
-            Self::Subsystems => "🔍 Search & AI Subsystems",
+            Self::Pdf => "PDF & SyncTeX Caches",
+            Self::Subsystems => "Search & AI Subsystems",
             Self::Runtime => "Runtime & Binary Assets",
         }
     }
@@ -247,7 +247,7 @@ pub fn render_monitor_view(
             // --- Summary Card ---
             ui.group(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("📊 Summary").strong());
+                    ui.label(egui::RichText::new("Summary").strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add_enabled(any_clearable_active, egui::Button::new("🗑 All").small())
