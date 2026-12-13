@@ -207,7 +207,20 @@ fn find_matching_brackets(text: &str, cursor_idx: usize) -> Option<(usize, usize
 }
 
 impl CCslipsApp {
-    pub fn render_toolbar(&mut self, ui: &mut egui::Ui, current_selection: Option<(usize, usize)>) {
+    /// Renders the full-width top toolbar combining editor actions, build status, and PDF controls.
+    pub fn render_global_toolbar(&mut self, ctx: &egui::Context) {
+        let editor_id = egui::Id::new("latex_editor");
+        let mut current_selection = None;
+        if let Some(state) = egui::TextEdit::load_state(ctx, editor_id)
+            && let Some(range) = state.cursor.char_range()
+        {
+            let start = range.primary.index.min(range.secondary.index);
+            let end = range.primary.index.max(range.secondary.index);
+            if start != end {
+                current_selection = Some((start, end));
+            }
+        }
+
         let (ai_bg_hex, ai_fg_hex) = if self.config.ui.dark_mode {
             (
                 self.config.ui.dark_theme.ui.ai_button_bg.clone(),
@@ -220,89 +233,277 @@ impl CCslipsApp {
             )
         };
 
-        ui.horizontal(|ui| {
-            //if ui.button("💾 Save & Build (Ctrl+S)").clicked() {
-            if ui.button("💾 Save (Ctrl+S)").clicked() {
-                self.save_current_file();
-                self.execute_build();
-            }
-            if ui.button("🚀 Build").clicked() {
-                self.execute_build();
-            }
-            ui.separator();
+        egui::TopBottomPanel::top("global_toolbar").show(ctx, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("💾 Save (Ctrl+S)").clicked() {
+                    self.save_current_file();
+                    self.execute_build(ui.ctx());
+                }
+                let compiling = self.pdf_state.build_status == crate::pdf::BuildStatus::Compiling;
+                if ui
+                    .add_enabled(!compiling, egui::Button::new("🚀 Build"))
+                    .clicked()
+                {
+                    self.execute_build(ui.ctx());
+                }
 
-            let theme_icon = if self.config.ui.dark_mode {
-                "🌙 Dark"
-            } else {
-                "☀️  Light"
-            };
-            if ui.button(theme_icon).clicked() {
-                self.config.ui.dark_mode = !self.config.ui.dark_mode;
-                self.save_config();
-            }
-            ui.separator();
-
-            if ui.button("🔍-").on_hover_text("Zoom Out UI").clicked() {
-                self.config.ui.zoom_factor = (self.config.ui.zoom_factor - 0.1).clamp(0.5, 3.0);
-            }
-            if ui.button("🔍+").on_hover_text("Zoom In UI").clicked() {
-                self.config.ui.zoom_factor = (self.config.ui.zoom_factor + 0.1).clamp(0.5, 3.0);
-            }
-            ui.separator();
-
-            let ai_triggered = self.shortcuts.check_action(ui.ctx(), AppAction::SendToAi);
-
-            if let Some((start, end)) = current_selection {
-                if let Some(path) = &self.current_file {
-                    let ai_bg = parse_hex(&ai_bg_hex);
-                    let ai_fg = parse_hex(&ai_fg_hex);
-                    let ai_btn = egui::Button::new(
-                        egui::RichText::new("🧠 Send to AI (Ctrl+I)").color(ai_fg),
-                    )
-                    .fill(ai_bg);
-
-                    if ui.add(ai_btn).clicked() || ai_triggered {
-                        let selected_str: String = self
-                            .editor_text
-                            .chars()
-                            .skip(start)
-                            .take(end - start)
-                            .collect();
-                        trigger_ai_indexing(
-                            self.config.ai.clone(),
-                            path.clone(),
-                            selected_str.clone(),
-                            start,
-                            end,
-                            self.tx_ai.clone(),
+                match &self.pdf_state.build_status {
+                    crate::pdf::BuildStatus::Idle => {}
+                    crate::pdf::BuildStatus::Compiling => {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Compiling...").small());
+                    }
+                    crate::pdf::BuildStatus::Success => {
+                        ui.label(
+                            egui::RichText::new("✅ Built")
+                                .color(egui::Color32::from_rgb(100, 200, 120))
+                                .small(),
                         );
-                        self.active_right_tab = RightTab::Index;
-                        self.is_generating = true;
+                    }
+                    crate::pdf::BuildStatus::Failed(_) => {
+                        if ui
+                            .button(
+                                egui::RichText::new("❌ Failed")
+                                    .color(egui::Color32::from_rgb(240, 100, 100))
+                                    .small(),
+                            )
+                            .on_hover_text("Open Terminal logs")
+                            .clicked()
+                        {
+                            self.active_right_tab = RightTab::Terminal;
+                        }
+                    }
+                }
+                ui.separator();
 
-                        let clean_str = selected_str.replace('\n', " ");
-                        let preview = if clean_str.len() > 50 {
-                            format!("{}...", &clean_str[..50])
-                        } else {
-                            clean_str
-                        };
-                        self.append_log(&format!(
-                            "[AI] 📡 Sending request to backend: \"{}\"",
-                            preview
-                        ));
+                let theme_icon = if self.config.ui.dark_mode {
+                    "🌙 Dark"
+                } else {
+                    "☀️ Light"
+                };
+                if ui.button(theme_icon).clicked() {
+                    self.config.ui.dark_mode = !self.config.ui.dark_mode;
+                    self.save_config();
+                }
+                ui.separator();
+
+                if ui.button("🔍-").on_hover_text("Zoom Out UI").clicked() {
+                    self.config.ui.zoom_factor = (self.config.ui.zoom_factor - 0.1).clamp(0.5, 3.0);
+                }
+                if ui.button("🔍+").on_hover_text("Zoom In UI").clicked() {
+                    self.config.ui.zoom_factor = (self.config.ui.zoom_factor + 0.1).clamp(0.5, 3.0);
+                }
+                ui.separator();
+
+                let ai_triggered = self.shortcuts.check_action(ui.ctx(), AppAction::SendToAi);
+
+                if let Some((start, end)) = current_selection {
+                    if let Some(path) = &self.current_file {
+                        let ai_bg = parse_hex(&ai_bg_hex);
+                        let ai_fg = parse_hex(&ai_fg_hex);
+                        let ai_btn = egui::Button::new(
+                            egui::RichText::new("🧠 Send to AI (Ctrl+I)").color(ai_fg),
+                        )
+                        .fill(ai_bg);
+
+                        if ui.add(ai_btn).clicked() || ai_triggered {
+                            let selected_str: String = self
+                                .editor_text
+                                .chars()
+                                .skip(start)
+                                .take(end - start)
+                                .collect();
+                            trigger_ai_indexing(
+                                self.config.ai.clone(),
+                                path.clone(),
+                                selected_str.clone(),
+                                start,
+                                end,
+                                self.tx_ai.clone(),
+                            );
+                            self.active_right_tab = RightTab::Index;
+                            self.is_generating = true;
+
+                            let clean_str = selected_str.replace('\n', " ");
+                            let preview = if clean_str.len() > 50 {
+                                format!("{}...", &clean_str[..50])
+                            } else {
+                                clean_str
+                            };
+                            self.append_log(&format!(
+                                "[AI] 📡 Sending request to backend: \"{}\"",
+                                preview
+                            ));
+                        }
+                    } else {
+                        ui.add_enabled(false, egui::Button::new("Save file first to use AI"));
                     }
                 } else {
-                    ui.add_enabled(false, egui::Button::new("Save file first to use AI"));
+                    ui.add_enabled(false, egui::Button::new("Highlight text to index..."));
                 }
-            } else {
-                ui.add_enabled(false, egui::Button::new("Highlight text to index..."));
-            }
 
-            if ui.button("❓ Help").clicked() {
-                self.show_help_window = !self.show_help_window;
-            }
-            ui.separator();
+                if ui.button("❓ Help").clicked() {
+                    self.show_help_window = !self.show_help_window;
+                }
+                ui.separator();
+
+                // --- Combined PDF Controls ---
+                let pdf_label = if self.config.ui.show_pdf_panel {
+                    egui::RichText::new("📄 PDF").strong()
+                } else {
+                    egui::RichText::new("📄 PDF").weak()
+                };
+                if ui
+                    .selectable_label(self.config.ui.show_pdf_panel, pdf_label)
+                    .on_hover_text("Toggle PDF Reader Panel")
+                    .clicked()
+                {
+                    self.config.ui.show_pdf_panel = !self.config.ui.show_pdf_panel;
+                    self.save_config();
+                }
+
+                if self.config.ui.show_pdf_panel {
+                    let page_count = self.pdf_state.page_sizes.len();
+                    let has_doc = page_count > 0;
+
+                    if ui
+                        .add_enabled(has_doc && self.pdf_state.current_page > 0, egui::Button::new("◀"))
+                        .on_hover_text("Previous PDF Page")
+                        .clicked()
+                    {
+                        let target = self.pdf_state.current_page.saturating_sub(1);
+                        self.pdf_state.scroll_to_target = Some((target, None));
+                    }
+
+                    let page_resp = ui.add_enabled(
+                        has_doc,
+                        egui::TextEdit::singleline(&mut self.pdf_state.page_input_buf)
+                            .desired_width(30.0),
+                    );
+                    if page_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if let Ok(p) = self.pdf_state.page_input_buf.trim().parse::<usize>()
+                            && p >= 1
+                            && p <= page_count
+                        {
+                            self.pdf_state.scroll_to_target = Some((p - 1, None));
+                        }
+                        self.pdf_state.page_input_buf = (self.pdf_state.current_page + 1).to_string();
+                    }
+                    ui.label(format!("/ {}", page_count));
+
+                    if ui
+                        .add_enabled(
+                            has_doc && self.pdf_state.current_page + 1 < page_count,
+                            egui::Button::new("▶"),
+                        )
+                        .on_hover_text("Next PDF Page")
+                        .clicked()
+                    {
+                        let target = (self.pdf_state.current_page + 1).min(page_count.saturating_sub(1));
+                        self.pdf_state.scroll_to_target = Some((target, None));
+                    }
+
+                    ui.separator();
+
+                    if ui
+                        .add_enabled(has_doc, egui::Button::new("−"))
+                        .on_hover_text("Zoom Out PDF")
+                        .clicked()
+                    {
+                        let z = (self.pdf_state.effective_zoom / 1.15).clamp(0.25, 5.0);
+                        self.pdf_state.request_zoom_change(crate::pdf::ZoomMode::Custom(z));
+                    }
+
+                    let zoom_pct = (self.pdf_state.effective_zoom * 100.0).round() as u32;
+                    egui::ComboBox::from_id_source("pdf_zoom_combo")
+                        .selected_text(format!("{}%", zoom_pct))
+                        .width(64.0)
+                        .show_ui(ui, |ui| {
+                            for preset in [0.5_f32, 0.75, 1.0, 1.25, 1.5, 2.0] {
+                                let label = format!("{}%", (preset * 100.0) as u32);
+                                let selected = matches!(
+                                    self.pdf_state.zoom_mode,
+                                    crate::pdf::ZoomMode::Custom(z) if (z - preset).abs() < 0.02
+                                );
+                                if ui.selectable_label(selected, label).clicked() {
+                                    self.pdf_state
+                                        .request_zoom_change(crate::pdf::ZoomMode::Custom(preset));
+                                }
+                            }
+                        });
+
+                    if ui
+                        .add_enabled(has_doc, egui::Button::new("+"))
+                        .on_hover_text("Zoom In PDF")
+                        .clicked()
+                    {
+                        let z = (self.pdf_state.effective_zoom * 1.15).clamp(0.25, 5.0);
+                        self.pdf_state.request_zoom_change(crate::pdf::ZoomMode::Custom(z));
+                    }
+
+                    let is_fit_w = self.pdf_state.zoom_mode == crate::pdf::ZoomMode::FitWidth;
+                    if ui
+                        .selectable_label(is_fit_w, "Fit W")
+                        .on_hover_text("Fit Page Width")
+                        .clicked()
+                    {
+                        self.pdf_state.request_zoom_change(crate::pdf::ZoomMode::FitWidth);
+                    }
+
+                    let is_fit_p = self.pdf_state.zoom_mode == crate::pdf::ZoomMode::FitPage;
+                    if ui
+                        .selectable_label(is_fit_p, "Fit P")
+                        .on_hover_text("Fit Whole Page")
+                        .clicked()
+                    {
+                        self.pdf_state.request_zoom_change(crate::pdf::ZoomMode::FitPage);
+                    }
+
+                    ui.separator();
+
+                    if ui
+                        .selectable_label(self.pdf_state.search_open, "🔍")
+                        .on_hover_text("Search in PDF (Ctrl+F while hovering PDF)")
+                        .clicked()
+                    {
+                        self.pdf_state.search_open = !self.pdf_state.search_open;
+                        if self.pdf_state.search_open {
+                            self.pdf_state.focus_search_input = true;
+                        } else {
+                            self.pdf_state.search_matches.clear();
+                        }
+                    }
+
+                    if ui
+                        .add_enabled(has_doc && self.current_file.is_some(), egui::Button::new("🎯 Sync"))
+                        .on_hover_text("SyncTeX Forward Search: Editor -> PDF (Ctrl+J)")
+                        .clicked()
+                    {
+                        self.trigger_forward_synctex_from_editor(ui.ctx(), editor_id);
+                    }
+
+                    if ui
+                        .button("🔄")
+                        .on_hover_text("Reload Built PDF")
+                        .clicked()
+                    {
+                        self.reload_built_pdf(ui.ctx());
+                    }
+
+                    if ui
+                        .add_enabled(self.pdf_state.doc_path.is_some(), egui::Button::new("↗"))
+                        .on_hover_text("Open Built PDF Externally")
+                        .clicked()
+                    {
+                        if let Some(ref p) = self.pdf_state.doc_path {
+                            let _ = open::that(p);
+                        }
+                    }
+                }
+            });
+            ui.add_space(2.0);
         });
-        ui.separator();
     }
 
     pub fn render_editor_with_gutters(
@@ -604,18 +805,6 @@ impl CCslipsApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             let editor_id = egui::Id::new("latex_editor");
 
-            let mut current_selection = None;
-            if let Some(state) = egui::TextEdit::load_state(ui.ctx(), editor_id) {
-                if let Some(range) = state.cursor.char_range() {
-                    let start = range.primary.index.min(range.secondary.index);
-                    let end = range.primary.index.max(range.secondary.index);
-                    if start != end {
-                        current_selection = Some((start, end));
-                    }
-                }
-            }
-
-            self.render_toolbar(ui, current_selection);
             self.handle_vertical_edit_input(ctx, editor_id);
 
             egui::ScrollArea::both()

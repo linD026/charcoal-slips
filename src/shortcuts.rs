@@ -14,6 +14,8 @@ pub enum AppAction {
     ToggleVerticalEdit,
     AbortOrClose,
     BoldText,
+    /// Jumps from the editor cursor location to the corresponding PDF spot via SyncTeX.
+    ForwardSyncTeX,
 }
 
 #[derive(Clone)]
@@ -126,6 +128,12 @@ impl ShortcutRegistry {
                     secondary_trigger: None,
                     action: AppAction::AbortOrClose,
                     help: "Cancel current operation / Close panels",
+                },
+                ShortcutDef {
+                    trigger: egui::KeyboardShortcut::new(cmd, egui::Key::J),
+                    secondary_trigger: None,
+                    action: AppAction::ForwardSyncTeX,
+                    help: "SyncTeX forward jump (Editor -> PDF)",
                 },
             ],
         }

@@ -3,6 +3,7 @@ mod ai;
 mod autocomplete;
 mod config;
 mod fileops;
+mod pdf;
 mod search_replace;
 mod shortcuts;
 mod syntax_highlights;
@@ -14,18 +15,33 @@ use config::{CCslipsConfig, parse_hex};
 use search_replace::*;
 
 use fileops::FileOperation;
+use pdf::{BuildStatus, PdfViewerState};
 use shortcuts::ShortcutRegistry;
 
 use eframe::egui;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Instant, SystemTime};
+
+pub const CONFIG_PATH: &str = "config_charcoal_slips.json";
 
 #[derive(PartialEq)]
 pub enum RightTab {
     Index,
     Terminal,
     Monitor,
+}
+
+/// Result emitted by the background build thread upon process completion or spawn failure.
+pub enum BuildEvent {
+    Finished {
+        success: bool,
+        status_text: String,
+        stdout: String,
+        stderr: String,
+    },
+    SpawnError(String),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +53,13 @@ pub struct VerticalCursor {
 
 pub struct CCslipsApp {
     pub config: CCslipsConfig,
+    /// Last observed modification timestamp of `CONFIG_PATH` to avoid clobbering external edits.
+    pub config_mtime: Option<SystemTime>,
+    /// Guards against overwriting a malformed `CONFIG_PATH` on exit.
+    pub config_parse_error: bool,
+    pub last_config_check: Instant,
+    /// Triggers a PDF reload on the next `update()` frame after saving `CONFIG_PATH` in the editor.
+    pub pending_pdf_reload: bool,
     pub current_file: Option<PathBuf>,
     pub editor_text: String,
     pub terminal_log: String,
@@ -44,8 +67,14 @@ pub struct CCslipsApp {
     pub index_entries: Vec<IndexEntry>,
     pub tx_ai: Sender<IndexEntry>,
     pub rx_ai: Receiver<IndexEntry>,
+    pub tx_build: Sender<BuildEvent>,
+    pub rx_build: Receiver<BuildEvent>,
     pub is_generating: bool,
     pub jump_request: Option<(usize, usize)>,
+
+    pub pdf_state: PdfViewerState,
+    pub pdf_panel_hovered: bool,
+    pub pdf_search_has_focus: bool,
 
     pub bib_cache: BibCache,
     pub label_cache: LabelCache,
@@ -71,22 +100,40 @@ pub struct CCslipsApp {
 
 impl CCslipsApp {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        let config_path = "config_charcoal_slips.json";
-        let config = if let Ok(data) = fs::read_to_string(config_path) {
-            serde_json::from_str(&data).unwrap_or_else(|_| CCslipsConfig::default())
-        } else {
-            let default_cfg = CCslipsConfig::default();
-            let _ = fs::write(
-                config_path,
-                serde_json::to_string_pretty(&default_cfg).unwrap(),
-            );
-            default_cfg
+        let mut config_parse_error = false;
+        let mut startup_err: Option<String> = None;
+        let config = match fs::read_to_string(CONFIG_PATH) {
+            Ok(data) => match serde_json::from_str(&data) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    config_parse_error = true;
+                    startup_err = Some(format!(
+                        "[CONFIG] ❌ Failed to parse {}: {} (using defaults without overwriting file)",
+                        CONFIG_PATH, err
+                    ));
+                    CCslipsConfig::default()
+                }
+            },
+            Err(_) => {
+                let default_cfg = CCslipsConfig::default();
+                let _ = fs::write(
+                    CONFIG_PATH,
+                    serde_json::to_string_pretty(&default_cfg).unwrap_or_default(),
+                );
+                default_cfg
+            }
         };
+        let config_mtime = fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
 
         let (tx_ai, rx_ai) = channel();
+        let (tx_build, rx_build) = channel();
 
         let mut app = Self {
             config,
+            config_mtime,
+            config_parse_error,
+            last_config_check: Instant::now(),
+            pending_pdf_reload: false,
             current_file: None,
             editor_text: String::new(),
             terminal_log: String::new(),
@@ -94,8 +141,13 @@ impl CCslipsApp {
             index_entries: Vec::new(),
             tx_ai,
             rx_ai,
+            tx_build,
+            rx_build,
             is_generating: false,
             jump_request: None,
+            pdf_state: PdfViewerState::new(),
+            pdf_panel_hovered: false,
+            pdf_search_has_focus: false,
             active_menu: None,
             dismissed_prefix: None,
             bib_cache: BibCache::new(),
@@ -110,6 +162,9 @@ impl CCslipsApp {
             file_op_input: String::new(),
         };
         app.append_log("[SYSTEM] Charcoal Slips Editor Initialized.");
+        if let Some(err) = startup_err {
+            app.append_log(&err);
+        }
 
         if let Some(last_file) = &app.config.editor.last_opened_file.clone() {
             let path = PathBuf::from(last_file);
@@ -122,17 +177,28 @@ impl CCslipsApp {
             }
         }
 
+        app.reload_built_pdf(&_cc.egui_ctx);
+
         app
     }
 }
 
 impl eframe::App for CCslipsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.last_config_check.elapsed().as_millis() >= 500 {
+            self.last_config_check = Instant::now();
+            self.sync_config_from_disk_if_modified(Some(ctx));
+        }
+        if self.pending_pdf_reload {
+            self.pending_pdf_reload = false;
+            self.reload_built_pdf(ctx);
+        }
+
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.current_file.is_some() {
                 self.save_current_file();
             }
-            // Always saves the config
+            // Always saves the config (preserving external disk edits)
             self.save_config();
         }
 
@@ -188,10 +254,62 @@ impl eframe::App for CCslipsApp {
             self.is_generating = false;
         }
 
+        while let Ok(build_evt) = self.rx_build.try_recv() {
+            self.pdf_state.waiting_for_build = false;
+            match build_evt {
+                BuildEvent::Finished {
+                    success,
+                    status_text,
+                    stdout,
+                    stderr,
+                } => {
+                    if success {
+                        self.append_log("[SUCCESS] ✅ Build Completed.");
+                        self.pdf_state.build_status = BuildStatus::Success;
+                        self.reload_built_pdf(ctx);
+                    } else {
+                        self.append_log(&format!("[ERROR] ❌ Build Failed: {}", status_text));
+                        self.pdf_state.build_status = BuildStatus::Failed(status_text);
+                        self.active_right_tab = RightTab::Terminal;
+                    }
+                    if !stdout.is_empty() {
+                        self.append_log(&format!("[STDOUT]\n{}", stdout));
+                    }
+                    if !stderr.is_empty() {
+                        self.append_log(&format!("[STDERR]\n{}", stderr));
+                    }
+                }
+                BuildEvent::SpawnError(err) => {
+                    self.append_log(&format!("[ERROR] ❌ Pipeline failed: {}", err));
+                    self.pdf_state.build_status = BuildStatus::Failed(err);
+                    self.active_right_tab = RightTab::Terminal;
+                }
+            }
+        }
+
         // --- RENDER PIPELINE ---
+        // Render global toolbar first across full width, then side panels from outside in, then editor.
+        self.render_global_toolbar(ctx);
         self.render_left_panel(ctx);
         self.render_right_panel(ctx);
+        self.render_pdf_panel(ctx);
         self.render_central_panel(ctx);
+
+        // Apply any inverse SyncTeX jump requested from the PDF panel.
+        if let Some(inv) = self.pdf_state.pending_inverse_jump.take() {
+            let target_path = if inv.file.is_absolute() || inv.file.exists() {
+                inv.file
+            } else {
+                PathBuf::from(&self.config.build.working_directory).join(&inv.file)
+            };
+            self.open_file(target_path, true);
+            let char_idx = self.line_col_to_char_index(
+                inv.line.saturating_sub(1) as usize,
+                inv.column.saturating_sub(1) as usize,
+            );
+            self.jump_request = Some((char_idx, char_idx));
+            ctx.memory_mut(|m| m.request_focus(editor_id));
+        }
 
         // Render Floating Overlays (Always Last!)
         self.render_help_window(ctx);

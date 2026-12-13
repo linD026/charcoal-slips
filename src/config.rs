@@ -91,11 +91,22 @@ pub struct AiConfig {
     pub think: bool,
 }
 
+/// Default built PDF filename used when `build.pdf_path` is omitted from config JSON.
+fn default_pdf_path() -> Option<String> {
+    Some("main.pdf".to_string())
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BuildConfig {
     pub command: String,
     pub working_directory: String,
     pub auto_save_before_build: bool,
+    /// Relative (to `working_directory`) or absolute path to the built PDF displayed in the PDF panel.
+    #[serde(default = "default_pdf_path")]
+    pub pdf_path: Option<String>,
+    /// Optional explicit path to a custom `libpdfium` shared library (overrides embedded PDFium).
+    #[serde(default)]
+    pub pdfium_lib_path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -113,10 +124,24 @@ pub struct EditorConfig {
     pub label_cmds: Vec<String>,
 }
 
+/// Preserves backward compatibility with legacy configs missing `show_pdf_panel`.
+fn default_show_pdf_panel() -> bool {
+    true
+}
+
+/// Preserves backward compatibility with legacy configs missing `pdf_panel_width`.
+fn default_pdf_panel_width() -> f32 {
+    420.0
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct UiConfig {
     pub left_panel_width: f32,
     pub right_panel_width: f32,
+    #[serde(default = "default_pdf_panel_width")]
+    pub pdf_panel_width: f32,
+    #[serde(default = "default_show_pdf_panel")]
+    pub show_pdf_panel: bool,
     pub zoom_factor: f32,
     pub dark_mode: bool,
     pub light_theme: ThemeConfig,
@@ -494,6 +519,8 @@ impl Default for CCslipsConfig {
                 command: "make".into(),
                 working_directory: current_path,
                 auto_save_before_build: true,
+                pdf_path: default_pdf_path(),
+                pdfium_lib_path: None,
             },
             editor: EditorConfig {
                 font_size: 12.0,
@@ -505,6 +532,8 @@ impl Default for CCslipsConfig {
             ui: UiConfig {
                 left_panel_width: 200.0,
                 right_panel_width: 320.0,
+                pdf_panel_width: default_pdf_panel_width(),
+                show_pdf_panel: default_show_pdf_panel(),
                 zoom_factor: 1.0,
                 dark_mode: true,
                 light_theme: default_light_theme,
