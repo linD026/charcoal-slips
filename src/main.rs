@@ -17,6 +17,7 @@ use search_replace::*;
 use fileops::FileOperation;
 use pdf::{BuildStatus, PdfViewerState};
 use shortcuts::ShortcutRegistry;
+use ui::settings::SettingsState;
 
 use eframe::egui;
 use std::fs;
@@ -53,9 +54,11 @@ pub struct VerticalCursor {
 
 pub struct CCslipsApp {
     pub config: CCslipsConfig,
-    /// Last observed modification timestamp of `CONFIG_PATH` to avoid clobbering external edits.
+    /// Active config file path (defaults to `CONFIG_PATH`, changeable via Settings).
+    pub config_path: PathBuf,
+    /// Last observed modification timestamp of `config_path` to avoid clobbering external edits.
     pub config_mtime: Option<SystemTime>,
-    /// Guards against overwriting a malformed `CONFIG_PATH` on exit.
+    /// Guards against overwriting a malformed config file on exit.
     pub config_parse_error: bool,
     pub last_config_check: Instant,
     /// Triggers a PDF reload on the next `update()` frame after saving `CONFIG_PATH` in the editor.
@@ -90,8 +93,9 @@ pub struct CCslipsApp {
 
     pub shortcuts: ShortcutRegistry,
 
-    // Help Window State
+    // Help & Settings Window States
     pub show_help_window: bool,
+    pub settings_state: SettingsState,
 
     // FIle Operation States
     pub active_file_op: FileOperation,
@@ -130,6 +134,7 @@ impl CCslipsApp {
 
         let mut app = Self {
             config,
+            config_path: PathBuf::from(CONFIG_PATH),
             config_mtime,
             config_parse_error,
             last_config_check: Instant::now(),
@@ -158,6 +163,7 @@ impl CCslipsApp {
             last_vc_action_time: 0.0,
             shortcuts: ShortcutRegistry::new(),
             show_help_window: false,
+            settings_state: SettingsState::default(),
             active_file_op: FileOperation::None,
             file_op_input: String::new(),
         };
@@ -316,6 +322,7 @@ impl eframe::App for CCslipsApp {
 
         // Render Floating Overlays (Always Last!)
         self.render_help_window(ctx);
+        self.render_settings_window(ctx);
         self.render_file_operation_modal(ctx);
     }
 }

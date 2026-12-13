@@ -4,4 +4,5 @@ pub mod modals;
 pub mod panel;
 pub mod pdf_panel;
 pub mod right_panel;
+pub mod settings;
 pub mod toolbar;

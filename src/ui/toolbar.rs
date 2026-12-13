@@ -24,6 +24,20 @@ impl CCslipsApp {
         egui::TopBottomPanel::top("global_toolbar").show(ctx, |ui| {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(self.settings_state.is_open, "⚙ Settings")
+                    .on_hover_text("Open Settings to load or edit configuration")
+                    .clicked()
+                {
+                    if self.settings_state.is_open {
+                        self.settings_state.is_open = false;
+                    } else {
+                        self.settings_state
+                            .open_from(&self.config, &self.config_path);
+                    }
+                }
+                ui.separator();
+
                 self.render_toolbar_file_actions(ui);
                 ui.separator();
 

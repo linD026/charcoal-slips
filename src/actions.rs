@@ -1,12 +1,35 @@
 use crate::config::CCslipsConfig;
 use crate::pdf::BuildStatus;
 use crate::shortcuts::AppAction;
-use crate::{BuildEvent, CCslipsApp, CONFIG_PATH, VerticalCursor};
+use crate::{BuildEvent, CCslipsApp, VerticalCursor};
 use eframe::egui;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
+use std::time::SystemTime;
+
+/// Reads and parses a [`CCslipsConfig`] JSON file from `path`.
+pub fn parse_config_from_path(path: &Path) -> Result<CCslipsConfig, String> {
+    let data = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+    serde_json::from_str::<CCslipsConfig>(&data)
+        .map_err(|e| format!("Failed to parse '{}': {}", path.display(), e))
+}
+
+/// Serializes `cfg` as pretty JSON to `path`, creating parent directories if needed.
+pub fn write_config_to_path(path: &Path, cfg: &CCslipsConfig) -> Result<Option<SystemTime>, String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create config dir '{}': {}", parent.display(), e))?;
+    }
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("Failed to serialize config: {}", e))?;
+    fs::write(path, json).map_err(|e| format!("Failed to write '{}': {}", path.display(), e))?;
+    Ok(fs::metadata(path).and_then(|m| m.modified()).ok())
+}
 
 impl CCslipsApp {
     pub fn append_log(&mut self, message: &str) {
@@ -19,7 +42,9 @@ impl CCslipsApp {
             match fs::write(&path, &self.editor_text) {
                 Ok(_) => {
                     self.append_log(&format!("[FILE] 💾 Saved: {}", path.display()));
-                    if path.file_name().and_then(|n| n.to_str()) == Some(CONFIG_PATH) {
+                    if path == self.config_path
+                        || path.file_name() == self.config_path.file_name()
+                    {
                         self.sync_config_from_disk_if_modified(None);
                     }
                 }
@@ -28,22 +53,84 @@ impl CCslipsApp {
         }
     }
 
-    /// Reloads `config_charcoal_slips.json` if its modification time changed on disk.
+    /// Loads a new config file from `path`, making it the active `config_path` and refreshing
+    /// the PDF viewer if PDF/workspace settings changed.
+    pub fn load_config_from_path(
+        &mut self,
+        path: PathBuf,
+        ctx: Option<&egui::Context>,
+    ) -> Result<(), String> {
+        let new_cfg = parse_config_from_path(&path)?;
+        let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let pdf_changed = pdf_settings_changed(&self.config, &new_cfg);
+        self.config = new_cfg;
+        self.config_path = path.clone();
+        self.config_mtime = mtime;
+        self.config_parse_error = false;
+        self.append_log(&format!("[CONFIG] 📂 Loaded: {}", path.display()));
+        if pdf_changed {
+            if let Some(ctx) = ctx {
+                self.reload_built_pdf(ctx);
+            } else {
+                self.pending_pdf_reload = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies an edited `new_cfg` in memory, optionally persists it to `self.config_path`,
+    /// and triggers a PDF reload when PDF/workspace fields changed.
+    pub fn apply_config(
+        &mut self,
+        new_cfg: CCslipsConfig,
+        ctx: Option<&egui::Context>,
+        save_to_disk: bool,
+    ) -> Result<(), String> {
+        let pdf_changed = pdf_settings_changed(&self.config, &new_cfg);
+        self.config = new_cfg;
+        self.config_parse_error = false;
+        if save_to_disk {
+            let mtime = write_config_to_path(&self.config_path, &self.config)?;
+            self.config_mtime = mtime;
+            self.append_log(&format!(
+                "[CONFIG] 💾 Saved: {}",
+                self.config_path.display()
+            ));
+        }
+        if pdf_changed {
+            if let Some(ctx) = ctx {
+                self.reload_built_pdf(ctx);
+            } else {
+                self.pending_pdf_reload = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Persists `new_cfg` to `new_path` and switches `self.config_path` to `new_path`.
+    pub fn save_config_as(
+        &mut self,
+        new_path: PathBuf,
+        new_cfg: CCslipsConfig,
+        ctx: Option<&egui::Context>,
+    ) -> Result<(), String> {
+        self.config_path = new_path;
+        self.apply_config(new_cfg, ctx, true)
+    }
+
+    /// Reloads the active `self.config_path` if its modification time changed on disk.
     pub fn sync_config_from_disk_if_modified(&mut self, ctx: Option<&egui::Context>) {
-        let disk_mtime = fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
+        let disk_mtime = fs::metadata(&self.config_path)
+            .and_then(|m| m.modified())
+            .ok();
         if disk_mtime.is_none() || disk_mtime == self.config_mtime {
             return;
         }
         self.config_mtime = disk_mtime;
 
-        let Ok(data) = fs::read_to_string(CONFIG_PATH) else {
-            return;
-        };
-        match serde_json::from_str::<CCslipsConfig>(&data) {
+        match parse_config_from_path(&self.config_path) {
             Ok(disk_cfg) => {
-                let pdf_changed = disk_cfg.build.pdf_path != self.config.build.pdf_path
-                    || disk_cfg.build.working_directory != self.config.build.working_directory
-                    || disk_cfg.build.pdfium_lib_path != self.config.build.pdfium_lib_path;
+                let pdf_changed = pdf_settings_changed(&self.config, &disk_cfg);
                 self.config = disk_cfg;
                 self.config_parse_error = false;
                 if pdf_changed {
@@ -56,27 +143,23 @@ impl CCslipsApp {
             }
             Err(err) => {
                 self.config_parse_error = true;
-                self.append_log(&format!(
-                    "[CONFIG] ❌ Failed to parse {}: {}",
-                    CONFIG_PATH, err
-                ));
+                self.append_log(&format!("[CONFIG] ❌ {}", err));
             }
         }
     }
 
-    /// Writes `config_charcoal_slips.json` while preserving external disk edits made while running.
+    /// Writes `self.config_path` while preserving external disk edits made while running.
     pub fn save_config(&mut self) {
         if self.config_parse_error {
             return;
         }
         // If the config file on disk was edited externally since our last load/save,
         // merge disk build/ai/editor settings before writing runtime UI state back.
-        let disk_mtime = fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
-        if disk_mtime.is_some()
-            && disk_mtime != self.config_mtime
-            && let Ok(data) = fs::read_to_string(CONFIG_PATH)
-        {
-            match serde_json::from_str::<CCslipsConfig>(&data) {
+        let disk_mtime = fs::metadata(&self.config_path)
+            .and_then(|m| m.modified())
+            .ok();
+        if disk_mtime.is_some() && disk_mtime != self.config_mtime {
+            match parse_config_from_path(&self.config_path) {
                 Ok(disk_cfg) => {
                     let last_file = self.config.editor.last_opened_file.clone();
                     let ui_state = self.config.ui.clone();
@@ -98,10 +181,8 @@ impl CCslipsApp {
             }
         }
 
-        if let Ok(json) = serde_json::to_string_pretty(&self.config)
-            && fs::write(CONFIG_PATH, json).is_ok()
-        {
-            self.config_mtime = fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
+        if let Ok(mtime) = write_config_to_path(&self.config_path, &self.config) {
+            self.config_mtime = mtime;
         }
     }
 
@@ -636,6 +717,13 @@ impl CCslipsApp {
     }
 }
 
+/// Returns `true` if any setting affecting which PDF or PDFium binary is loaded changed.
+fn pdf_settings_changed(a: &CCslipsConfig, b: &CCslipsConfig) -> bool {
+    a.build.pdf_path != b.build.pdf_path
+        || a.build.working_directory != b.build.working_directory
+        || a.build.pdfium_lib_path != b.build.pdfium_lib_path
+}
+
 // Helpers for safe multi-byte unicode string slicing
 fn split_at_char_index(s: &str, char_idx: usize) -> (&str, &str) {
     let byte_idx = s
@@ -654,4 +742,40 @@ fn slice_chars(s: &str, start: usize, end: usize) -> &str {
         .unwrap_or(s.len());
     let end_byte = s.char_indices().nth(end).map(|(i, _)| i).unwrap_or(s.len());
     &s[start_byte..end_byte]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_config_write_and_parse_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("nested/paper_config.json");
+
+        let mut cfg = CCslipsConfig::default();
+        cfg.build.pdf_path = Some("paper.pdf".to_string());
+        cfg.build.command = "latexmk -pdf main.tex".to_string();
+        cfg.editor.font_size = 14.5;
+
+        let mtime = write_config_to_path(&cfg_path, &cfg).expect("write config");
+        assert!(mtime.is_some());
+
+        let loaded = parse_config_from_path(&cfg_path).expect("parse config");
+        assert_eq!(loaded.build.pdf_path.as_deref(), Some("paper.pdf"));
+        assert_eq!(loaded.build.command, "latexmk -pdf main.tex");
+        assert!((loaded.editor.font_size - 14.5).abs() < 1e-4);
+        assert!(pdf_settings_changed(&CCslipsConfig::default(), &loaded));
+    }
+
+    #[test]
+    fn parse_config_rejects_invalid_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("broken.json");
+        fs::write(&cfg_path, "{ not valid json").unwrap();
+
+        let err = parse_config_from_path(&cfg_path).unwrap_err();
+        assert!(err.contains("Failed to parse"));
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), "{ not valid json");
+    }
 }
