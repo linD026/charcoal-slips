@@ -12,7 +12,7 @@
   - Implements `MonitoredResource` (`RightTab::Monitor`) to track rope bytes, line metadata, and cached line galleys.
 - **`src/editor/render.rs`:**
   - Uses `egui::ScrollArea::vertical().show_viewport(...)` with per-line soft-wrapping at `(available_width - gutter_width - 12.0)` and `line_y_offsets` prefix sums (`partition_point` lookup in `O(log N)`).
-  - Strips trailing `\r\n` / `\n` (`line_str_trimmed`) before calling `highlight_latex_line` (`src/syntax_highlights.rs`) and `ui.fonts().layout_job(...)` so `epaint` wraps only by width without adding phantom blank rows.
+  - Strips trailing `\r\n` / `\n` (`line_str_trimmed`) before calling `highlight_latex_line` (`src/editor/syntax.rs`) and `ui.fonts().layout_job(...)` so `epaint` wraps only by width without adding phantom blank rows.
   - Renders visible lines, per-row wrapped selection rects, blinking caret, IME anchor (`IMEOutput`), drag-edge auto-scroll, and lockstep gutter line numbers in a single pass, then evicts `galley = None` beyond `±150` lines from the viewport.
 - **`src/editor/input.rs`:**
   - Installs `egui::EventFilter` (`tab`, `horizontal_arrows`, `vertical_arrows`) when focused.

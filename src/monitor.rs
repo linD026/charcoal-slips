@@ -6,7 +6,7 @@
 //!
 //! Tracked subsystems and owning files:
 //! - Editor Buffer & Line Galleys (`src/editor/mod.rs`: `VirtualCodeEditor`)
-//! - Terminal Output Log (`src/main.rs`, `src/actions.rs`, `src/ui/right_panel.rs`)
+//! - Terminal Output Log (`src/main.rs`, `src/ui/panels/right.rs`)
 //! - BibTeX, Label & Intelligence Index (`src/autocomplete/mod.rs`: `BibCache`, `LabelCache`, `WorkspaceIntelState`)
 //! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/search_window.rs`)
 //! - PDF Sync Text Search (`src/search/pdf_sync.rs`)
@@ -80,7 +80,7 @@ pub trait MonitoredResource {
 // SUBSYSTEM RESOURCE ADAPTERS
 // ==========================================
 
-/// Monitors `CCslipsApp::terminal_log` (`src/main.rs`, `src/actions.rs`, `src/ui/right_panel.rs`).
+/// Monitors `CCslipsApp::terminal_log` (`src/main.rs`, `src/ui/panels/right.rs`).
 /// Cleanup clears accumulated build/AI/system log history.
 pub struct TerminalLogResource<'a>(pub &'a mut String);
 

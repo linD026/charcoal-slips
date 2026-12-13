@@ -133,4 +133,50 @@ impl CCslipsApp {
 
         self.file_op_input.clear();
     }
+
+    /// Writes the active editor buffer to `self.current_file` and emits [`FileEventKind::Saved`].
+    pub fn save_current_file(&mut self) {
+        if let Some(path) = self.current_file.clone() {
+            match fs::write(&path, self.editor.flat_text()) {
+                Ok(_) => {
+                    self.append_log(&format!("[FILE] 💾 Saved: {}", path.display()));
+                    if path == self.config_path
+                        || path.file_name() == self.config_path.file_name()
+                    {
+                        self.sync_config_from_disk_if_modified(None);
+                    }
+                    self.notify_file_event(FileEventKind::Saved, Some(&path));
+                }
+                Err(e) => self.append_log(&format!("[ERROR] ❌ Save Failed: {}", e)),
+            }
+        }
+    }
+
+    /// Saves any active file, reads `path` into the editor, and persists `last_opened_file`.
+    pub fn open_file(&mut self, path: PathBuf, _is_jump: bool) {
+        if self.current_file.as_ref() != Some(&path) {
+            if self.current_file.is_some() {
+                self.save_current_file();
+            }
+
+            if let Ok(content) = fs::read_to_string(&path) {
+                self.editor.set_text(&content);
+                self.current_file = Some(path.clone());
+                self.config.editor.last_opened_file = Some(path.to_string_lossy().to_string());
+                self.save_config();
+            }
+        }
+    }
+
+    /// Saves and closes the currently open file, clearing the editor buffer.
+    pub fn close_file(&mut self) {
+        if self.current_file.is_some() {
+            self.save_current_file();
+            self.editor.clear();
+            self.current_file = None;
+            self.config.editor.last_opened_file = None;
+            self.save_config();
+            self.append_log("[SYSTEM] 📁 Closed current file.");
+        }
+    }
 }

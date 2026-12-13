@@ -6,10 +6,11 @@
 
 pub mod input;
 pub mod render;
+pub mod syntax;
+pub mod vertical;
 
 use crate::config::SyntaxTheme;
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
-use crate::syntax_highlights::{LexerState, SyntaxColors, highlight_latex_line};
 use eframe::egui;
 use ropey::Rope;
 use std::borrow::Cow;
@@ -17,6 +18,7 @@ use std::collections::HashSet;
 use std::mem::size_of;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use syntax::{LexerState, SyntaxColors, highlight_latex_line};
 
 const GALLEY_KEEP_RADIUS: usize = 150;
 const UNDO_COALESCE_WINDOW: Duration = Duration::from_millis(500);

@@ -1,4 +1,3 @@
-mod actions;
 mod ai;
 mod autocomplete;
 mod config;
@@ -9,7 +8,6 @@ mod pdf;
 mod perf;
 mod search;
 mod shortcuts;
-mod syntax_highlights;
 mod ui;
 
 use ai::*;
@@ -130,7 +128,7 @@ impl CCslipsApp {
             },
             Err(_) => {
                 let default_cfg = CCslipsConfig::default();
-                let _ = actions::write_config_to_path(&config_path, &default_cfg);
+                let _ = config::write_config_to_path(&config_path, &default_cfg);
                 default_cfg
             }
         };
@@ -196,6 +194,13 @@ impl CCslipsApp {
         app.reload_built_pdf(&_cc.egui_ctx);
 
         app
+    }
+}
+
+impl CCslipsApp {
+    pub fn append_log(&mut self, message: &str) {
+        self.terminal_log.push_str(message);
+        self.terminal_log.push('\n');
     }
 }
 

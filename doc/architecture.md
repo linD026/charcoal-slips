@@ -6,8 +6,8 @@
 
 | Subsystem | Location | Responsibility |
 | --- | --- | --- |
-| **App Shell & Frame Loop** | `src/main.rs`, `src/actions.rs`, `src/shortcuts.rs` | `CCslipsApp` state, config sync, shortcut routing, async channel polling, and `eframe::App::update` orchestration. |
-| **Editor & Syntax Highlighting** | `src/editor/` (`mod.rs`, `input.rs`, `render.rs`), `src/ui/panels/central.rs`, `src/syntax_highlights.rs` | Virtualized `ropey::Rope` editor, per-line incremental LaTeX lexer (`highlight_latex_line`), `Arc<Galley>` cache, lockstep gutter, bracket matching, and `\begin`/`\end` sync (`doc/editor.md`). |
+| **App Shell & Frame Loop** | `src/main.rs`, `src/shortcuts.rs` | `CCslipsApp` state, shortcut routing, async channel polling, and `eframe::App::update` orchestration. |
+| **Editor & Syntax Highlighting** | `src/editor/` (`mod.rs`, `input.rs`, `render.rs`, `syntax.rs`, `vertical.rs`), `src/ui/panels/central.rs` | Virtualized `ropey::Rope` editor, per-line incremental LaTeX lexer (`highlight_latex_line`), `Arc<Galley>` cache, lockstep gutter, bracket matching, and `\begin`/`\end` sync (`doc/editor.md`). |
 | **Panels & Windows** | `src/ui/` (`toolbar.rs`, `panels/{mod,left,central,pdf,right}.rs`, `panels/tabs/{ai_index,perf}.rs`, `windows/{modals,search,settings}.rs`) | Unified top toolbar, collapsible left workspace tree, right utility tabs (`Index`, `Terminal`, `Monitor`, `Perf`), PDF panel, and floating windows/modals. |
 | **Autocomplete & Workspace Intel** | `src/autocomplete/` (`mod.rs`, `bib.rs`, `latex_index.rs`, `editor_overlay.rs`) | Background `.bib`/`.tex`/file indexing, current-line trigger detection, two-panel completion popup, `Ctrl+Enter` Go-to-Definition, and definition hover cards. |
 | **File Operations & Hooks** | `src/fileops/` (`mod.rs`, `hooks.rs`, `workspace.rs`) | File/directory create & delete modals, shared `WalkDir` / directory listing helpers, and the `FileOpHook` lifecycle bus (`Saved`, `Created`, `Deleted`, `Built`, `WorkspaceChanged`). |
@@ -20,5 +20,5 @@
 ## Frame & Threading Boundaries
 
 1. **UI Thread (`CCslipsApp::update`):** Runs `perf::begin_frame()`, polls non-blocking channels (`rx_ai`, `rx_build`, `workspace_intel.poll_and_update`, `pdf_state.poll_worker`), renders panels/editor, and flushes `perf::end_frame(frame_was_edit)`.
-2. **Background Workers:** PDF rasterization/text extraction (`src/pdf/worker.rs`), workspace `.bib`/`.tex`/file indexing (`src/autocomplete/mod.rs`), LaTeX build execution (`src/actions.rs`), and AI HTTP requests (`src/ai.rs`) run on worker threads and signal `ctx.request_repaint()` on completion.
+2. **Background Workers:** PDF rasterization/text extraction (`src/pdf/worker.rs`), workspace `.bib`/`.tex`/file indexing (`src/autocomplete/mod.rs`), LaTeX build execution (`src/pdf/mod.rs`), and AI HTTP requests (`src/ai.rs`) run on worker threads and signal `ctx.request_repaint()` on completion.
 3. **Documentation Convention:** Overall design lives here (`doc/architecture.md`), per-subsystem implementations live in `doc/<subsystem>.md`, and binding subsystem rules for AI agents live in `doc/rules/<subsystem>.md`.

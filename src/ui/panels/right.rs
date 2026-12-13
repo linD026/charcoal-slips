@@ -1,11 +1,40 @@
+use crate::config::{TerminalTheme, parse_hex};
 use crate::monitor::{
     AiIndexResource, EmbeddedPdfiumResource, MonitoredResource, TerminalLogResource,
     render_monitor_view,
 };
-use crate::syntax_highlights::highlight_logs;
 use crate::ui::panels::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use crate::{CCslipsApp, RightTab};
 use eframe::egui;
+
+fn highlight_logs(text: &str, font_size: f32, theme: &TerminalTheme) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::monospace(font_size);
+
+    let c_success = parse_hex(&theme.success);
+    let c_error = parse_hex(&theme.error);
+    let c_info = parse_hex(&theme.info);
+    let c_ai = parse_hex(&theme.ai);
+    let c_text = parse_hex(&theme.text);
+
+    for line in text.lines() {
+        let color = if line.contains("[ERROR]") || line.contains("[STDERR]") || line.contains("❌")
+        {
+            c_error
+        } else if line.contains("[SUCCESS]") || line.contains("[FILE]") || line.contains("✅") {
+            c_success
+        } else if line.contains("[BUILD]") || line.contains("[SYSTEM]") {
+            c_info
+        } else if line.contains("[AI]") {
+            c_ai
+        } else {
+            c_text
+        };
+        job.append(line, 0.0, egui::TextFormat::simple(font.clone(), color));
+        job.append("\n", 0.0, egui::TextFormat::simple(font.clone(), color));
+    }
+    job
+}
 
 impl CCslipsApp {
 

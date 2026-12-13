@@ -1,3 +1,4 @@
+use crate::CCslipsApp;
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,5 +146,93 @@ impl ShortcutRegistry {
             }
         }
         false
+    }
+}
+
+impl CCslipsApp {
+    /// Routes global and editor-level keyboard shortcuts for the current frame.
+    pub fn process_shortcuts(&mut self, ctx: &egui::Context, editor_id: egui::Id) {
+        let global_shortcuts = self.shortcuts.global.clone();
+        for shortcut in global_shortcuts {
+            if shortcut.consume(ctx) {
+                match shortcut.action {
+                    AppAction::SaveFile => {
+                        self.save_current_file();
+                    }
+                    AppAction::CloseWindowOrFile => {
+                        if self.current_file.is_some() {
+                            self.close_file();
+                            ctx.memory_mut(|mem| mem.surrender_focus(editor_id));
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    AppAction::ZoomIn => {
+                        self.config.ui.zoom_factor =
+                            (self.config.ui.zoom_factor + 0.1).clamp(0.5, 3.0);
+                    }
+                    AppAction::ZoomOut => {
+                        self.config.ui.zoom_factor =
+                            (self.config.ui.zoom_factor - 0.1).clamp(0.5, 3.0);
+                    }
+                    AppAction::ToggleSearch => {
+                        if self.config.ui.show_pdf_panel
+                            && (self.pdf_panel_hovered || self.pdf_search_has_focus)
+                        {
+                            self.pdf_state.search_open = true;
+                            self.pdf_state.focus_search_input = true;
+                        } else {
+                            self.search_state.is_active = true;
+                            self.search_state.focus_find = true;
+                            let (start, end) = self.editor.selection_bounds();
+                            if start != end {
+                                self.search_state.find_query =
+                                    self.editor.slice_chars_string(start, end);
+                                self.perform_search(false, true);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if self.pdf_state.search_open
+            && (self.pdf_panel_hovered || self.pdf_search_has_focus || !self.search_state.is_active)
+        {
+            if self.shortcuts.check_action(ctx, AppAction::AbortOrClose) {
+                self.pdf_state.search_open = false;
+                self.pdf_state.metadata_cache.search_matches.clear();
+            }
+        } else if self.search_state.is_active && self.active_menu.is_none() {
+            if self.shortcuts.check_action(ctx, AppAction::AbortOrClose) {
+                self.search_state.is_active = false;
+                self.search_state.reset_results();
+                ctx.memory_mut(|mem| mem.request_focus(editor_id));
+            }
+        }
+
+        if self.shortcuts.check_action(ctx, AppAction::BoldText) {
+            let (start_char, end_char) = self.editor.selection_bounds();
+            let new_char_pos = if start_char != end_char {
+                let selected = self.editor.slice_chars_string(start_char, end_char);
+                let replacement = format!("\\textbf{{{}}}", selected);
+                let len = replacement.chars().count();
+                self.editor
+                    .replace_char_range(start_char, end_char, &replacement, true);
+                start_char + len
+            } else {
+                self.editor
+                    .replace_char_range(start_char, start_char, "\\textbf{}", true);
+                start_char + 8
+            };
+            self.editor.set_cursor(new_char_pos, new_char_pos, true);
+        }
+
+        // Only consume Ctrl+Enter globally when no autocomplete popup wants Ctrl+Enter first.
+        if self.active_menu.is_none() && self.shortcuts.check_action(ctx, AppAction::GoToDefinition)
+        {
+            self.go_to_definition_at_cursor(ctx, editor_id);
+        }
     }
 }
