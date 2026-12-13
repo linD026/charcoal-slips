@@ -1,6 +1,6 @@
 //! Structured BibTeX parser for autocomplete popup details, hover cards, and Go-to-Definition.
 
-use crate::fileops::collect_workspace_files;
+use crate::fileops::{collect_workspace_files, sort_paths_by_workspace_priority};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,7 @@ impl BibIndex {
                 bib_files.push(p);
             }
         }
+        sort_paths_by_workspace_priority(workspace, &mut bib_files);
 
         for path in bib_files {
             let Ok(content) = fs::read_to_string(&path) else {

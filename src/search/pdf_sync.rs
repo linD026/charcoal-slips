@@ -6,7 +6,7 @@
 //! land at the macro **usage** site rather than its preamble/macro definition.
 
 use crate::autocomplete::latex_index::is_escaped_byte;
-use crate::fileops::collect_workspace_files;
+use crate::fileops::{collect_workspace_files, workspace_tier};
 use crate::pdf::synctex::{InverseJumpResult, WordContext};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -125,59 +125,27 @@ fn prioritize_tex_files(
     active_file: Option<&Path>,
     tex_files: Vec<PathBuf>,
 ) -> Vec<PathBuf> {
-    let mut src_files = Vec::new();
-    let mut root_files = Vec::new();
-    let mut global_files = Vec::new();
-
-    let tier_of = |path: &Path| -> u8 {
-        let rel = path.strip_prefix(working_dir).unwrap_or(path);
-        let mut comps = rel.components();
-        match (comps.next(), comps.next()) {
-            (Some(std::path::Component::Normal(first)), Some(_)) if first == "src" => 0,
-            (Some(std::path::Component::Normal(_)), None) => 1,
-            _ => 2,
-        }
-    };
-
-    let push_to_tier = |path: PathBuf,
-                        tier: u8,
-                        src: &mut Vec<PathBuf>,
-                        root: &mut Vec<PathBuf>,
-                        global: &mut Vec<PathBuf>| {
-        let bucket = match tier {
-            0 => src,
-            1 => root,
-            _ => global,
-        };
-        if active_file == Some(path.as_path()) {
-            bucket.insert(0, path);
-        } else {
-            bucket.push(path);
-        }
-    };
-
+    let mut tiers: [Vec<PathBuf>; 6] = Default::default();
     let mut seen_active = false;
+
     for path in tex_files {
-        if active_file == Some(path.as_path()) {
+        let is_active = active_file == Some(path.as_path());
+        if is_active {
             seen_active = true;
         }
-        let tier = tier_of(&path);
-        push_to_tier(path, tier, &mut src_files, &mut root_files, &mut global_files);
+        let tier = (workspace_tier(working_dir, &path) as usize).min(5);
+        if is_active {
+            tiers[tier].insert(0, path);
+        } else {
+            tiers[tier].push(path);
+        }
     }
     if !seen_active && let Some(act) = active_file {
-        let tier = tier_of(act);
-        push_to_tier(
-            act.to_path_buf(),
-            tier,
-            &mut src_files,
-            &mut root_files,
-            &mut global_files,
-        );
+        let tier = (workspace_tier(working_dir, act) as usize).min(5);
+        tiers[tier].insert(0, act.to_path_buf());
     }
 
-    src_files.extend(root_files);
-    src_files.extend(global_files);
-    src_files
+    tiers.into_iter().flatten().collect()
 }
 
 fn search_section_first(

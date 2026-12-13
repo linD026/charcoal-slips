@@ -25,6 +25,52 @@ pub fn is_searchable_workspace_file(
         })
 }
 
+/// Normalizes `path` relative to `working_dir`, resolving relative/canonical mismatches and
+/// stripping any leading `./` (`Component::CurDir`) components.
+pub fn relative_workspace_path(working_dir: &Path, path: &Path) -> PathBuf {
+    let rel = if let Ok(r) = path.strip_prefix(working_dir) {
+        r.to_path_buf()
+    } else if let (Ok(wd), Ok(p)) = (fs::canonicalize(working_dir), fs::canonicalize(path)) {
+        p.strip_prefix(&wd).map(Path::to_path_buf).unwrap_or(p)
+    } else {
+        path.to_path_buf()
+    };
+
+    rel.components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect()
+}
+
+/// Returns hierarchical priority tier for a workspace path relative to `working_dir`:
+/// `0` = `src/`, `1` = `bib/`, `2` = `fig/`, `3` = `tab/`, `4` = root file, `5` = global/other.
+pub fn workspace_tier(working_dir: &Path, path: &Path) -> u8 {
+    let rel = relative_workspace_path(working_dir, path);
+    let mut comps = rel.components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(first)), Some(_)) => {
+            match first.to_string_lossy().as_ref() {
+                "src" => 0,
+                "bib" => 1,
+                "fig" => 2,
+                "tab" => 3,
+                _ => 5,
+            }
+        }
+        (Some(std::path::Component::Normal(_)), None) => 4,
+        _ => 5,
+    }
+}
+
+/// Sorts `paths` in place by `(workspace_tier, relative_workspace_path)`.
+pub fn sort_paths_by_workspace_priority(working_dir: &Path, paths: &mut [PathBuf]) {
+    paths.sort_by(|a, b| {
+        workspace_tier(working_dir, a)
+            .cmp(&workspace_tier(working_dir, b))
+            .then_with(|| relative_workspace_path(working_dir, a).cmp(&relative_workspace_path(working_dir, b)))
+            .then_with(|| a.cmp(b))
+    });
+}
+
 /// Returns deterministically sorted workspace file paths under `working_dir`.
 ///
 /// When `extensions` is `Some(&[...])`, filters to files whose extension matches any entry
@@ -61,7 +107,7 @@ pub fn collect_workspace_files(
             }
         })
         .collect();
-    files.sort();
+    sort_paths_by_workspace_priority(working_dir, &mut files);
     files
 }
 
@@ -122,13 +168,29 @@ mod tests {
         assert_eq!(
             tex,
             vec![
-                tmp.path().join("chapters/intro.tex"),
                 tmp.path().join("main.tex"),
+                tmp.path().join("chapters/intro.tex"),
             ]
         );
 
         let (dirs, json_files) = list_sorted_dir_entries(tmp.path(), Some("json"), true);
         assert_eq!(dirs, vec![tmp.path().join("chapters")]);
         assert_eq!(json_files, vec![tmp.path().join("cfg.json")]);
+    }
+
+    #[test]
+    fn workspace_tier_normalizes_paths_and_follows_full_hierarchy() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(tmp.path().join("src")).unwrap();
+        let abs_src = tmp.path().join("src/intro.tex");
+        fs::write(&abs_src, "").unwrap();
+
+        assert_eq!(workspace_tier(Path::new("."), Path::new("./src/intro.tex")), 0);
+        assert_eq!(workspace_tier(tmp.path(), &abs_src), 0);
+        assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("bib/refs.bib")), 1);
+        assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("fig/arch.tex")), 2);
+        assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("tab/res.tex")), 3);
+        assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("main.tex")), 4);
+        assert_eq!(workspace_tier(tmp.path(), &tmp.path().join("old/intro.tex")), 5);
     }
 }

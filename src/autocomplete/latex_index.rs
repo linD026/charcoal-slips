@@ -3,7 +3,7 @@
 //!
 //! Feeds autocomplete details, Go-to-Definition (`Ctrl+Enter`), and definition hover cards.
 
-use crate::fileops::collect_workspace_files;
+use crate::fileops::{collect_workspace_files, relative_workspace_path, workspace_tier};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
@@ -159,6 +159,7 @@ fn patterns() -> &'static CompiledPatterns {
 /// Aggregated LaTeX workspace symbol index.
 #[derive(Default, Clone, Debug)]
 pub struct LatexWorkspaceIndex {
+    pub working_dir: PathBuf,
     pub per_file: HashMap<PathBuf, FileSymbolData>,
     pub labels: HashMap<String, LabelDef>,
     pub macros: HashMap<String, MacroDef>,
@@ -171,7 +172,10 @@ pub struct LatexWorkspaceIndex {
 impl LatexWorkspaceIndex {
     /// Scans all workspace `.tex`, `.sty`, and `.cls` files (safe to run on a background thread).
     pub fn scan_workspace(working_dir: &Path) -> Self {
-        let mut index = Self::default();
+        let mut index = Self {
+            working_dir: working_dir.to_path_buf(),
+            ..Self::default()
+        };
         let mut tex_contents: Vec<(PathBuf, String)> = Vec::new();
 
         for path in collect_workspace_files(working_dir, Some(&["tex", "sty", "cls"]), &[]) {
@@ -246,7 +250,7 @@ impl LatexWorkspaceIndex {
                 }
             }
             for locs in index.refs_by_target.values_mut() {
-                locs.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
+                sort_refs_hierarchically(&index.working_dir, locs);
             }
             for pdata in index.per_file.values_mut() {
                 pdata.finalize_tokens();
@@ -271,7 +275,18 @@ impl LatexWorkspaceIndex {
         self.ref_counts.clear();
         self.refs_by_target.clear();
 
-        for data in self.per_file.values() {
+        let mut ordered_files: Vec<(&PathBuf, &FileSymbolData)> = self.per_file.iter().collect();
+        ordered_files.sort_by(|(pa, _), (pb, _)| {
+            workspace_tier(&self.working_dir, pa)
+                .cmp(&workspace_tier(&self.working_dir, pb))
+                .then_with(|| {
+                    relative_workspace_path(&self.working_dir, pa)
+                        .cmp(&relative_workspace_path(&self.working_dir, pb))
+                })
+                .then_with(|| pa.cmp(pb))
+        });
+
+        for (_, data) in ordered_files {
             for lbl in &data.labels {
                 self.labels
                     .entry(lbl.name.clone())
@@ -298,7 +313,7 @@ impl LatexWorkspaceIndex {
             }
         }
         for locs in self.refs_by_target.values_mut() {
-            locs.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
+            sort_refs_hierarchically(&self.working_dir, locs);
         }
     }
 
@@ -715,6 +730,25 @@ fn resolve_braced_cmd(
         is_definition,
         keys: vec![key.to_string()],
     })
+}
+
+fn sort_refs_hierarchically(working_dir: &Path, locs: &mut Vec<RefLocation>) {
+    locs.sort_by(|a, b| {
+        workspace_tier(working_dir, &a.file)
+            .cmp(&workspace_tier(working_dir, &b.file))
+            .then_with(|| {
+                relative_workspace_path(working_dir, &a.file)
+                    .cmp(&relative_workspace_path(working_dir, &b.file))
+            })
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.line.cmp(&b.line))
+    });
+    if locs
+        .iter()
+        .any(|loc| workspace_tier(working_dir, &loc.file) < 5)
+    {
+        locs.retain(|loc| workspace_tier(working_dir, &loc.file) < 5);
+    }
 }
 
 /// Parses one `.tex`/`.sty`/`.cls` file using compiled static regexes.
@@ -1202,5 +1236,30 @@ As shown in \ref{fig:overview}, latency improves.
                 keys: vec!["merrill26:terminal-bench".to_string()],
             })
         );
+    }
+
+    #[test]
+    fn ref_locations_follow_src_root_global_hierarchy() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let src_dir = tmp.path().join("src");
+        let old_dir = tmp.path().join("archive");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&old_dir).unwrap();
+
+        let old_tex = old_dir.join("old.tex");
+        let root_tex = tmp.path().join("main.tex");
+        let src_tex = src_dir.join("intro.tex");
+
+        fs::write(&old_tex, "\\label{sec:one}\nSee \\ref{sec:one}.\n").unwrap();
+        fs::write(&root_tex, "See \\ref{sec:one}.\n").unwrap();
+        fs::write(&src_tex, "\\label{sec:one}\nSee \\ref{sec:one}.\n").unwrap();
+
+        let idx = LatexWorkspaceIndex::scan_workspace(tmp.path());
+        assert_eq!(idx.labels["sec:one"].file, src_tex);
+
+        let refs = idx.ref_locations(SymbolKind::Label, "sec:one");
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].file, src_tex);
+        assert_eq!(refs[1].file, root_tex);
     }
 }

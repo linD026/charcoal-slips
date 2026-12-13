@@ -7,5 +7,5 @@ Agents modifying PDF rendering, zoom/scroll handling, or PDF-to-editor inverse s
    - Always read `prev_scroll_offset` from `PdfViewerState::last_scroll_offset` and update `self.pdf_state.last_scroll_offset = scroll_out.state.offset` immediately after `ScrollArea::show_viewport` in `src/ui/panels/pdf.rs`.
    - Keep `pending_cursor_anchor` / `pending_reload_scroll` (`scroll_anchor`) intact across zoom changes in `PdfViewerState::request_zoom_change` so zooming preserves the user's current PDF location.
 2. **Hierarchical & Exact-Section-First Plain-PDF Inverse Sync:**
-   - In `plain_pdf_fallback_jump` (`src/search/pdf_sync.rs`), always search workspace `.tex` files hierarchically in order: `src/` -> root files -> global (`prioritize_tex_files`).
+   - In `plain_pdf_fallback_jump` (`src/search/pdf_sync.rs`), always search workspace `.tex` files in the shared `fileops::workspace_tier` order: `src/` → `bib/` → `fig/` → `tab/` → root files → global (`prioritize_tex_files`).
    - When `WordContext::section_hint` is available, run exact section-title matching (`allow_substring = false`) across the hierarchy before substring section matching (`allow_substring = true`), and only then fall back to full-file search, so `"Related Work"` never resolves to `"Old Related Work"` when an exact match exists.

@@ -4,7 +4,10 @@ pub mod hooks;
 pub mod workspace;
 
 pub use hooks::{FileEvent, FileEventKind, FileOpHook, dispatch_file_hooks};
-pub use workspace::{collect_workspace_files, list_sorted_dir_entries};
+pub use workspace::{
+    collect_workspace_files, list_sorted_dir_entries, relative_workspace_path,
+    sort_paths_by_workspace_priority, workspace_tier,
+};
 
 use crate::CCslipsApp;
 use std::collections::HashSet;
