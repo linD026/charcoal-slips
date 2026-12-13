@@ -5,6 +5,7 @@ mod config;
 mod fileops;
 mod monitor;
 mod pdf;
+mod perf;
 mod search;
 mod shortcuts;
 mod syntax_highlights;
@@ -33,6 +34,7 @@ pub enum RightTab {
     Index,
     Terminal,
     Monitor,
+    Perf,
 }
 
 /// Result emitted by the background build thread upon process completion or spawn failure.
@@ -98,6 +100,8 @@ pub struct CCslipsApp {
     // Help & Settings Window States
     pub show_help_window: bool,
     pub settings_state: SettingsState,
+    pub perf_panel: ui::perf::PerfPanelState,
+    pub frame_was_edit: bool,
 
     // FIle Operation States
     pub active_file_op: FileOperation,
@@ -167,6 +171,8 @@ impl CCslipsApp {
             shortcuts: ShortcutRegistry::new(),
             show_help_window: false,
             settings_state: SettingsState::default(),
+            perf_panel: ui::perf::PerfPanelState::default(),
+            frame_was_edit: false,
             active_file_op: FileOperation::None,
             file_op_input: String::new(),
         };
@@ -194,6 +200,10 @@ impl CCslipsApp {
 
 impl eframe::App for CCslipsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        perf::begin_frame();
+        self.frame_was_edit = false;
+        let _g_frame = crate::perf_scope!("frame.update");
+
         if self.last_config_check.elapsed().as_millis() >= 500 {
             self.last_config_check = Instant::now();
             self.sync_config_from_disk_if_modified(Some(ctx));
@@ -211,33 +221,39 @@ impl eframe::App for CCslipsApp {
             self.save_config();
         }
 
-        let active_ui = &self.config.ui.active_theme().ui;
-        let bg_color = parse_hex(&active_ui.bg_color);
-        let ui_selection_bg = parse_hex(&active_ui.ui_selection_bg);
-        let ui_selection_text = parse_hex(&active_ui.ui_selection_text);
-        let cursor_color = parse_hex(&active_ui.cursor);
+        {
+            let _g_vis = crate::perf_scope!("frame.visuals");
+            let active_ui = &self.config.ui.active_theme().ui;
+            let bg_color = parse_hex(&active_ui.bg_color);
+            let ui_selection_bg = parse_hex(&active_ui.ui_selection_bg);
+            let ui_selection_text = parse_hex(&active_ui.ui_selection_text);
+            let cursor_color = parse_hex(&active_ui.cursor);
 
-        let mut visuals = if self.config.ui.dark_mode {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
+            let mut visuals = if self.config.ui.dark_mode {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            };
 
-        visuals.panel_fill = bg_color;
-        visuals.window_fill = bg_color;
-        visuals.extreme_bg_color = bg_color;
-        visuals.selection.bg_fill = ui_selection_bg;
-        visuals.selection.stroke.color = ui_selection_text;
-        visuals.text_cursor.color = cursor_color;
+            visuals.panel_fill = bg_color;
+            visuals.window_fill = bg_color;
+            visuals.extreme_bg_color = bg_color;
+            visuals.selection.bg_fill = ui_selection_bg;
+            visuals.selection.stroke.color = ui_selection_text;
+            visuals.text_cursor.color = cursor_color;
 
-        ctx.set_visuals(visuals);
-        ctx.set_zoom_factor(self.config.ui.zoom_factor);
+            ctx.set_visuals(visuals);
+            ctx.set_zoom_factor(self.config.ui.zoom_factor);
+        }
 
         // ==========================================
         // ACTION & SHORTCUT ROUTING
         // ==========================================
         let editor_id = egui::Id::new("latex_editor");
-        self.process_shortcuts(ctx, editor_id);
+        {
+            let _g_sc = crate::perf_scope!("frame.shortcuts");
+            self.process_shortcuts(ctx, editor_id);
+        }
 
         if let Ok(entry) = self.rx_ai.try_recv() {
             if entry.ai_summary.starts_with("Error:") {
@@ -296,10 +312,22 @@ impl eframe::App for CCslipsApp {
 
         // --- RENDER PIPELINE ---
         // Render global toolbar first across full width, then side panels from outside in, then editor.
-        self.render_global_toolbar(ctx);
-        self.render_left_panel(ctx);
-        self.render_right_panel(ctx);
-        self.render_pdf_panel(ctx);
+        {
+            let _g = crate::perf_scope!("panel.toolbar");
+            self.render_global_toolbar(ctx);
+        }
+        {
+            let _g = crate::perf_scope!("panel.left_tree");
+            self.render_left_panel(ctx);
+        }
+        {
+            let _g = crate::perf_scope!("panel.right");
+            self.render_right_panel(ctx);
+        }
+        {
+            let _g = crate::perf_scope!("panel.pdf");
+            self.render_pdf_panel(ctx);
+        }
         self.render_central_panel(ctx);
 
         // Apply any inverse SyncTeX jump requested from the PDF panel.
@@ -336,6 +364,9 @@ impl eframe::App for CCslipsApp {
         self.render_settings_window(ctx);
         self.render_search_window(ctx);
         self.render_file_operation_modal(ctx);
+
+        drop(_g_frame);
+        perf::end_frame(self.frame_was_edit);
     }
 }
 

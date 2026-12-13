@@ -283,6 +283,11 @@ impl CCslipsApp {
                 tooltip: "Monitor",
                 active: active_tab.get() == RightTab::Monitor,
             },
+            FoldStripButton {
+                icon: "⚡",
+                tooltip: "Performance",
+                active: active_tab.get() == RightTab::Perf,
+            },
         ];
 
         let res = render_collapsible_side_panel(
@@ -299,6 +304,7 @@ impl CCslipsApp {
                     (RightTab::Index, "🧠 AI Index"),
                     (RightTab::Terminal, "💻 Terminal"),
                     (RightTab::Monitor, "📊 Monitor"),
+                    (RightTab::Perf, "⚡ Perf"),
                 ];
                 for (tab, label) in tabs {
                     let text = if active_tab.get() == tab {
@@ -342,8 +348,9 @@ impl CCslipsApp {
                         let mut log_res = TerminalLogResource(&mut self.terminal_log);
                         let mut ai_res = AiIndexResource(&mut self.index_entries);
                         let mut pdfium_res = EmbeddedPdfiumResource;
+                        let mut perf_res = crate::perf::PerfResource;
 
-                        let mut resources: [&mut dyn MonitoredResource; 11] = [
+                        let mut resources: [&mut dyn MonitoredResource; 12] = [
                             &mut editor_res,
                             &mut log_res,
                             &mut self.bib_cache,
@@ -355,8 +362,13 @@ impl CCslipsApp {
                             &mut self.search_state,
                             &mut ai_res,
                             &mut pdfium_res,
+                            &mut perf_res,
                         ];
                         render_monitor_view(ui, &ctx, &mut resources);
+                    }
+                    RightTab::Perf => {
+                        let _g = crate::perf_scope!("panel.perf_ui");
+                        self.perf_panel.render(ui);
                     }
                 }
             },
@@ -368,7 +380,8 @@ impl CCslipsApp {
             self.active_right_tab = match idx {
                 0 => RightTab::Index,
                 1 => RightTab::Terminal,
-                _ => RightTab::Monitor,
+                2 => RightTab::Monitor,
+                _ => RightTab::Perf,
             };
         } else {
             self.active_right_tab = active_tab.get();

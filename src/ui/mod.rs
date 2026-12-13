@@ -3,6 +3,7 @@ pub mod left_panel;
 pub mod modals;
 pub mod panel;
 pub mod pdf_panel;
+pub mod perf;
 pub mod right_panel;
 pub mod search_window;
 pub mod settings;

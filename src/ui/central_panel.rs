@@ -151,18 +151,73 @@ fn get_sync_env_edits(
 }
 
 // ==========================================
-// BRACKET PAIR MATCHING (ZERO ALLOCATION)
+// BRACKET PAIR MATCHING (O(1) ASCII FAST PATH)
 // ==========================================
 fn find_matching_brackets(text: &str, cursor_idx: usize) -> Option<(usize, usize)> {
     if text.is_empty() {
         return None;
     }
 
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        let check_ascii_at = |idx: usize| -> Option<(usize, usize)> {
+            let b = *bytes.get(idx)?;
+            let (open, close, forward) = match b {
+                b'(' => (b'(', b')', true),
+                b'[' => (b'[', b']', true),
+                b'{' => (b'{', b'}', true),
+                b')' => (b'(', b')', false),
+                b']' => (b'[', b']', false),
+                b'}' => (b'{', b'}', false),
+                _ => return None,
+            };
+            let mut depth = 1usize;
+            if forward {
+                for (offset, &ch) in bytes[idx + 1..].iter().enumerate() {
+                    if ch == open {
+                        depth += 1;
+                    } else if ch == close {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some((idx, idx + 1 + offset));
+                        }
+                    }
+                }
+            } else {
+                for (rev_offset, &ch) in bytes[..idx].iter().rev().enumerate() {
+                    if ch == close {
+                        depth += 1;
+                    } else if ch == open {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some((idx - 1 - rev_offset, idx));
+                        }
+                    }
+                }
+            }
+            None
+        };
+
+        return check_ascii_at(cursor_idx)
+            .or_else(|| cursor_idx.checked_sub(1).and_then(check_ascii_at));
+    }
+
     let pairs = [('(', ')'), ('[', ']'), ('{', '}')];
+    let prev_target = cursor_idx.checked_sub(1);
+    let mut prev_pos: Option<(usize, usize, char)> = None;
+    let mut curr_pos: Option<(usize, usize, char)> = None;
 
-    let check_at = |target_char_idx: usize| -> Option<(usize, usize)> {
-        let (target_byte, c) = text.char_indices().nth(target_char_idx)?;
+    for (ci, (bi, ch)) in text.char_indices().enumerate() {
+        if prev_target == Some(ci) {
+            prev_pos = Some((ci, bi, ch));
+        }
+        if ci == cursor_idx {
+            curr_pos = Some((ci, bi, ch));
+            break;
+        }
+    }
 
+    let check_resolved = |(target_char_idx, target_byte, c): (usize, usize, char)| -> Option<(usize, usize)> {
         for &(open, close) in &pairs {
             if c == open {
                 let mut depth = 1usize;
@@ -171,25 +226,21 @@ fn find_matching_brackets(text: &str, cursor_idx: usize) -> Option<(usize, usize
                         depth += 1;
                     } else if ch == close {
                         depth -= 1;
-                    }
-                    if depth == 0 {
-                        return Some((target_char_idx, target_char_idx + 1 + offset));
+                        if depth == 0 {
+                            return Some((target_char_idx, target_char_idx + 1 + offset));
+                        }
                     }
                 }
-            }
-        }
-
-        for &(open, close) in &pairs {
-            if c == close {
+            } else if c == close {
                 let mut depth = 1usize;
                 for (rev_offset, ch) in text[..target_byte].chars().rev().enumerate() {
                     if ch == close {
                         depth += 1;
                     } else if ch == open {
                         depth -= 1;
-                    }
-                    if depth == 0 {
-                        return Some((target_char_idx - 1 - rev_offset, target_char_idx));
+                        if depth == 0 {
+                            return Some((target_char_idx - 1 - rev_offset, target_char_idx));
+                        }
                     }
                 }
             }
@@ -197,7 +248,9 @@ fn find_matching_brackets(text: &str, cursor_idx: usize) -> Option<(usize, usize
         None
     };
 
-    check_at(cursor_idx).or_else(|| cursor_idx.checked_sub(1).and_then(check_at))
+    curr_pos
+        .and_then(check_resolved)
+        .or_else(|| prev_pos.and_then(check_resolved))
 }
 
 impl CCslipsApp {
@@ -225,8 +278,12 @@ impl CCslipsApp {
         ui.visuals_mut().selection.stroke.color = egui::Color32::TRANSPARENT;
 
         let mut layouter = move |ui: &egui::Ui, string: &str, wrap_width: f32| {
-            let mut layout_job = highlight_latex(string, font_size, &syntax_theme, &label_cmds);
+            let mut layout_job = {
+                let _g_lex = crate::perf_scope!("editor.highlight_lex");
+                highlight_latex(string, font_size, &syntax_theme, &label_cmds)
+            };
             layout_job.wrap.max_width = wrap_width;
+            let _g_layout = crate::perf_scope!("editor.font_layout");
             ui.fonts(|f| f.layout_job(layout_job))
         };
 
@@ -259,9 +316,10 @@ impl CCslipsApp {
             });
         });
 
-        let total_lines = self.editor_text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
-        let gutter_width = ui
-            .fonts(|f| {
+        let gutter_width = {
+            let _g = crate::perf_scope!("editor.gutter_count");
+            let total_lines = self.editor_text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
+            ui.fonts(|f| {
                 f.layout_no_wrap(
                     total_lines.to_string(),
                     font.clone(),
@@ -270,11 +328,13 @@ impl CCslipsApp {
             })
             .rect
             .width()
-            + 15.0;
+                + 15.0
+        };
 
         let output = ui
             .horizontal_top(|ui| {
                 ui.add_space(gutter_width);
+                let _g = crate::perf_scope!("editor.text_edit_ui");
                 egui::TextEdit::multiline(&mut self.editor_text)
                     .id(editor_id)
                     .font(font.clone())
@@ -293,39 +353,42 @@ impl CCslipsApp {
         let painter = ui.painter();
         let galley = &output.galley;
 
-        let mut current_logical_line = 1;
-        let mut is_start_of_line = true;
+        {
+            let _g_gutter = crate::perf_scope!("editor.gutter_paint");
+            let mut current_logical_line = 1;
+            let mut is_start_of_line = true;
 
-        for row in &galley.rows {
-            if is_start_of_line {
+            for row in &galley.rows {
+                if is_start_of_line {
+                    let pos = egui::pos2(
+                        output.galley_pos.x - 10.0,
+                        output.galley_pos.y + row.rect.min.y,
+                    );
+                    painter.text(
+                        pos,
+                        egui::Align2::RIGHT_TOP,
+                        current_logical_line.to_string(),
+                        font.clone(),
+                        gutter_color,
+                    );
+                    current_logical_line += 1;
+                }
+                is_start_of_line = row.ends_with_newline;
+            }
+
+            if self.editor_text.ends_with('\n') {
                 let pos = egui::pos2(
                     output.galley_pos.x - 10.0,
-                    output.galley_pos.y + row.rect.min.y,
+                    output.galley_pos.y + galley.mesh_bounds.max.y,
                 );
                 painter.text(
                     pos,
                     egui::Align2::RIGHT_TOP,
                     current_logical_line.to_string(),
-                    font.clone(),
+                    font,
                     gutter_color,
                 );
-                current_logical_line += 1;
             }
-            is_start_of_line = row.ends_with_newline;
-        }
-
-        if self.editor_text.ends_with('\n') {
-            let pos = egui::pos2(
-                output.galley_pos.x - 10.0,
-                output.galley_pos.y + galley.mesh_bounds.max.y,
-            );
-            painter.text(
-                pos,
-                egui::Align2::RIGHT_TOP,
-                current_logical_line.to_string(),
-                font,
-                gutter_color,
-            );
         }
 
         if let Some(vc) = &self.vertical_cursor {
@@ -483,8 +546,10 @@ impl CCslipsApp {
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let (autocomplete_handled, local_jump_request) =
-                        self.intercept_autocomplete_navigation(ui, editor_id);
+                    let (autocomplete_handled, local_jump_request) = {
+                        let _g = crate::perf_scope!("editor.autocomplete");
+                        self.intercept_autocomplete_navigation(ui, editor_id)
+                    };
                     if local_jump_request.is_some() {
                         self.jump_request = local_jump_request;
                     }
@@ -493,6 +558,7 @@ impl CCslipsApp {
 
                     // Intercept text changes to trigger synchronous paired environment updating
                     if output.response.changed() || autocomplete_handled {
+                        self.frame_was_edit = true;
                         if let Some(cursor_range) = output.cursor_range {
                             let c_idx = cursor_range.primary.ccursor.index;
                             let byte_idx = self
@@ -531,11 +597,17 @@ impl CCslipsApp {
                         }
                     }
 
-                    self.render_highlight_matches(ui, &output);
-                    self.render_bracket_matches(ui, &output, editor_id);
-                    self.render_editor_intelligence_overlays(ui, &output);
-                    self.update_autocomplete_state(&output, autocomplete_handled);
-                    self.draw_autocomplete_popup(ui, &output);
+                    {
+                        let _g = crate::perf_scope!("editor.overlays");
+                        self.render_highlight_matches(ui, &output);
+                        self.render_bracket_matches(ui, &output, editor_id);
+                        self.render_editor_intelligence_overlays(ui, &output);
+                    }
+                    {
+                        let _g = crate::perf_scope!("editor.autocomplete");
+                        self.update_autocomplete_state(&output, autocomplete_handled);
+                        self.draw_autocomplete_popup(ui, &output);
+                    }
 
                     if let Some((start, end)) = self.jump_request.take() {
                         if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id) {
@@ -557,5 +629,22 @@ impl CCslipsApp {
                     }
                 });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_matching_brackets;
+
+    #[test]
+    fn matching_brackets_supports_ascii_and_unicode_paths() {
+        let ascii = "\\cite{a(b)c}";
+        assert_eq!(find_matching_brackets(ascii, 5), Some((5, 11)));
+        assert_eq!(find_matching_brackets(ascii, 12), Some((5, 11)));
+        assert_eq!(find_matching_brackets(ascii, 2), None);
+
+        let unicode = "α{β(γ)δ}";
+        assert_eq!(find_matching_brackets(unicode, 1), Some((1, 7)));
+        assert_eq!(find_matching_brackets(unicode, 8), Some((1, 7)));
     }
 }
