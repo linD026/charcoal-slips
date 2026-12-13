@@ -151,33 +151,29 @@ fn get_sync_env_edits(
 }
 
 // ==========================================
-// BRACKET PAIR MATCHING
+// BRACKET PAIR MATCHING (ZERO ALLOCATION)
 // ==========================================
 fn find_matching_brackets(text: &str, cursor_idx: usize) -> Option<(usize, usize)> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
+    if text.is_empty() {
         return None;
     }
 
     let pairs = [('(', ')'), ('[', ']'), ('{', '}')];
 
-    let check_idx = |idx: usize| -> Option<(usize, usize)> {
-        if idx >= chars.len() {
-            return None;
-        }
-        let c = chars[idx];
+    let check_at = |target_char_idx: usize| -> Option<(usize, usize)> {
+        let (target_byte, c) = text.char_indices().nth(target_char_idx)?;
 
         for &(open, close) in &pairs {
             if c == open {
-                let mut depth = 1;
-                for i in (idx + 1)..chars.len() {
-                    if chars[i] == open {
+                let mut depth = 1usize;
+                for (offset, ch) in text[target_byte + c.len_utf8()..].chars().enumerate() {
+                    if ch == open {
                         depth += 1;
-                    } else if chars[i] == close {
+                    } else if ch == close {
                         depth -= 1;
                     }
                     if depth == 0 {
-                        return Some((idx, i));
+                        return Some((target_char_idx, target_char_idx + 1 + offset));
                     }
                 }
             }
@@ -185,15 +181,15 @@ fn find_matching_brackets(text: &str, cursor_idx: usize) -> Option<(usize, usize
 
         for &(open, close) in &pairs {
             if c == close {
-                let mut depth = 1;
-                for i in (0..idx).rev() {
-                    if chars[i] == close {
+                let mut depth = 1usize;
+                for (rev_offset, ch) in text[..target_byte].chars().rev().enumerate() {
+                    if ch == close {
                         depth += 1;
-                    } else if chars[i] == open {
+                    } else if ch == open {
                         depth -= 1;
                     }
                     if depth == 0 {
-                        return Some((i, idx));
+                        return Some((target_char_idx - 1 - rev_offset, target_char_idx));
                     }
                 }
             }
@@ -201,7 +197,7 @@ fn find_matching_brackets(text: &str, cursor_idx: usize) -> Option<(usize, usize
         None
     };
 
-    check_idx(cursor_idx).or_else(|| cursor_idx.checked_sub(1).and_then(check_idx))
+    check_at(cursor_idx).or_else(|| cursor_idx.checked_sub(1).and_then(check_at))
 }
 
 impl CCslipsApp {
@@ -263,7 +259,7 @@ impl CCslipsApp {
             });
         });
 
-        let total_lines = self.editor_text.split('\n').count();
+        let total_lines = self.editor_text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
         let gutter_width = ui
             .fonts(|f| {
                 f.layout_no_wrap(
@@ -537,6 +533,7 @@ impl CCslipsApp {
 
                     self.render_highlight_matches(ui, &output);
                     self.render_bracket_matches(ui, &output, editor_id);
+                    self.render_editor_intelligence_overlays(ui, &output);
                     self.update_autocomplete_state(&output, autocomplete_handled);
                     self.draw_autocomplete_popup(ui, &output);
 

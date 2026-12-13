@@ -343,11 +343,12 @@ impl CCslipsApp {
                         let mut ai_res = AiIndexResource(&mut self.index_entries);
                         let mut pdfium_res = EmbeddedPdfiumResource;
 
-                        let mut resources: [&mut dyn MonitoredResource; 10] = [
+                        let mut resources: [&mut dyn MonitoredResource; 11] = [
                             &mut editor_res,
                             &mut log_res,
                             &mut self.bib_cache,
                             &mut self.label_cache,
+                            &mut self.workspace_intel,
                             &mut self.pdf_state.texture_cache,
                             &mut self.pdf_state.metadata_cache,
                             &mut self.pdf_state.synctex,

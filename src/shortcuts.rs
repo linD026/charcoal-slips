@@ -14,6 +14,7 @@ pub enum AppAction {
     ToggleVerticalEdit,
     AbortOrClose,
     BoldText,
+    GoToDefinition,
 }
 
 #[derive(Clone)]
@@ -126,6 +127,12 @@ impl ShortcutRegistry {
                     secondary_trigger: None,
                     action: AppAction::AbortOrClose,
                     help: "Cancel current operation / Close panels",
+                },
+                ShortcutDef {
+                    trigger: egui::KeyboardShortcut::new(cmd, egui::Key::Enter),
+                    secondary_trigger: None,
+                    action: AppAction::GoToDefinition,
+                    help: "Go to definition (\\cite, \\ref, \\macro, \\input, or autocomplete item)",
                 },
             ],
         }

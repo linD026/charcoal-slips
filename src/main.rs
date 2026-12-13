@@ -15,7 +15,7 @@ use autocomplete::*;
 use config::{CCslipsConfig, parse_hex};
 use search::*;
 
-use fileops::FileOperation;
+use fileops::{FileEventKind, FileOperation};
 use pdf::{BuildStatus, PdfViewerState};
 use shortcuts::ShortcutRegistry;
 use ui::settings::SettingsState;
@@ -28,7 +28,7 @@ use std::time::{Instant, SystemTime};
 
 pub const CONFIG_PATH: &str = ".ccslips/config_charcoal_slips.json";
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RightTab {
     Index,
     Terminal,
@@ -82,7 +82,8 @@ pub struct CCslipsApp {
 
     pub bib_cache: BibCache,
     pub label_cache: LabelCache,
-    pub active_menu: Option<(String, Vec<(String, String, String)>, usize, usize, usize)>,
+    pub workspace_intel: WorkspaceIntelState,
+    pub active_menu: Option<CompletionMenuState>,
     pub dismissed_prefix: Option<String>,
 
     pub search_state: SearchState,
@@ -158,6 +159,7 @@ impl CCslipsApp {
             dismissed_prefix: None,
             bib_cache: BibCache::new(),
             label_cache: LabelCache::new(),
+            workspace_intel: WorkspaceIntelState::new(),
             search_state: SearchState::default(),
             vertical_cursor: None,
             scroll_to_vc: false,
@@ -262,6 +264,7 @@ impl eframe::App for CCslipsApp {
                         self.append_log("[SUCCESS] ✅ Build Completed.");
                         self.pdf_state.build_status = BuildStatus::Success;
                         self.reload_built_pdf(ctx);
+                        self.notify_file_event(FileEventKind::Built, None);
                     } else {
                         self.append_log(&format!("[ERROR] ❌ Build Failed: {}", status_text));
                         self.pdf_state.build_status = BuildStatus::Failed(status_text);
@@ -283,6 +286,13 @@ impl eframe::App for CCslipsApp {
                 }
             }
         }
+
+        // Poll non-blocking background workspace scan results.
+        self.workspace_intel.poll_and_update(
+            ctx,
+            std::path::Path::new(&self.config.build.working_directory),
+            &self.config.editor.bib_dir,
+        );
 
         // --- RENDER PIPELINE ---
         // Render global toolbar first across full width, then side panels from outside in, then editor.

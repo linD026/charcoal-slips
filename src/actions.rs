@@ -1,4 +1,5 @@
 use crate::config::CCslipsConfig;
+use crate::fileops::FileEventKind;
 use crate::pdf::BuildStatus;
 use crate::shortcuts::AppAction;
 use crate::{BuildEvent, CCslipsApp, VerticalCursor};
@@ -47,6 +48,7 @@ impl CCslipsApp {
                     {
                         self.sync_config_from_disk_if_modified(None);
                     }
+                    self.notify_file_event(FileEventKind::Saved, Some(&path));
                 }
                 Err(e) => self.append_log(&format!("[ERROR] ❌ Save Failed: {}", e)),
             }
@@ -75,6 +77,7 @@ impl CCslipsApp {
                 self.pending_pdf_reload = true;
             }
         }
+        self.notify_file_event(FileEventKind::WorkspaceChanged, None);
         Ok(())
     }
 
@@ -104,6 +107,7 @@ impl CCslipsApp {
                 self.pending_pdf_reload = true;
             }
         }
+        self.notify_file_event(FileEventKind::WorkspaceChanged, None);
         Ok(())
     }
 
@@ -644,6 +648,12 @@ impl CCslipsApp {
                 start_char + 8
             };
             set_editor_cursor(ctx, editor_id, new_char_pos);
+        }
+
+        // Only consume Ctrl+Enter globally when no autocomplete popup wants Ctrl+Enter first.
+        if self.active_menu.is_none() && self.shortcuts.check_action(ctx, AppAction::GoToDefinition)
+        {
+            self.go_to_definition_at_cursor(ctx, editor_id);
         }
     }
 }

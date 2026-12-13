@@ -84,7 +84,7 @@ pub fn render_dir_tree(
 }
 
 impl CCslipsApp {
-    /// Renders the collapsible Workspace / Search-and-Replace left panel.
+    /// Renders the collapsible Workspace Files left panel.
     pub fn render_left_panel(&mut self, ctx: &egui::Context) {
         let mut is_open = self.config.ui.show_left_panel;
         let mut width = self.config.ui.left_panel_width;

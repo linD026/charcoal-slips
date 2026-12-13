@@ -7,7 +7,7 @@
 //! Tracked subsystems and owning files:
 //! - Editor Buffer (`src/main.rs`, `src/ui/central_panel.rs`)
 //! - Terminal Output Log (`src/main.rs`, `src/actions.rs`, `src/ui/right_panel.rs`)
-//! - BibTeX & LaTeX Label Caches (`src/autocomplete.rs`: `BibCache`, `LabelCache`)
+//! - BibTeX, Label & Intelligence Index (`src/autocomplete/mod.rs`: `BibCache`, `LabelCache`, `WorkspaceIntelState`)
 //! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/search_window.rs`)
 //! - PDF Sync Text Search (`src/search/pdf_sync.rs`)
 //! - AI Index Entries (`src/ai.rs`: `IndexEntry` list in `CCslipsApp`)

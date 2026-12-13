@@ -449,6 +449,7 @@ impl CCslipsApp {
                         self.editor_text = new_content;
                     }
                     self.search_state.record_file_replaced(&path, count);
+                    self.notify_file_event(crate::fileops::FileEventKind::Saved, Some(&path));
                 }
             }
         } else {
