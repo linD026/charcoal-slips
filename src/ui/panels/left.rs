@@ -145,6 +145,7 @@ impl CCslipsApp {
             }
         }
         if res.toggled {
+            self.editor.center_on_cursor();
             self.save_config();
         }
     }

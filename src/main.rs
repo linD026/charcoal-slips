@@ -81,8 +81,6 @@ pub struct CCslipsApp {
     pub pdf_panel_hovered: bool,
     pub pdf_search_has_focus: bool,
 
-    pub bib_cache: BibCache,
-    pub label_cache: LabelCache,
     pub workspace_intel: WorkspaceIntelState,
     pub active_menu: Option<CompletionMenuState>,
     pub dismissed_prefix: Option<String>,
@@ -96,6 +94,7 @@ pub struct CCslipsApp {
     pub last_vc_action_time: f64,
 
     pub shortcuts: ShortcutRegistry,
+    pub tag_stack: shortcuts::TagStack,
 
     // Help & Settings Window States
     pub show_help_window: bool,
@@ -162,14 +161,13 @@ impl CCslipsApp {
             active_menu: None,
             dismissed_prefix: None,
             hover_card: None,
-            bib_cache: BibCache::new(),
-            label_cache: LabelCache::new(),
             workspace_intel: WorkspaceIntelState::new(),
             search_state: SearchState::default(),
             vertical_cursor: None,
             scroll_to_vc: false,
             last_vc_action_time: 0.0,
             shortcuts: ShortcutRegistry::new(),
+            tag_stack: shortcuts::TagStack::default(),
             show_help_window: false,
             settings_state: SettingsState::default(),
             perf_panel: ui::panels::tabs::perf::PerfPanelState::default(),

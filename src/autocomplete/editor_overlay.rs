@@ -17,7 +17,7 @@ use std::path::Path;
 pub struct HoverCardState {
     pub kind: SymbolKind,
     pub is_definition: bool,
-    pub key: String,
+    pub keys: Vec<String>,
     pub anchor_pos: egui::Pos2,
     pub card_rect: Option<egui::Rect>,
 }
@@ -54,32 +54,36 @@ impl CCslipsApp {
             let mut next_card: Option<HoverCardState> = None;
             if output.response.hovered()
                 && let Some(char_idx) = output.hovered_char_idx
-                && let Some(tok) = self
-                    .workspace_intel
-                    .latex_index
-                    .token_at_char(&current_file, char_idx)
-                    .cloned()
                 && let Some(pos) = pointer_pos
             {
-                let show_card = if tok.is_definition {
-                    matches!(tok.kind, SymbolKind::Label | SymbolKind::Macro)
-                } else {
-                    true
-                };
-                if show_card {
-                    let keep_anchor = self.hover_card.as_ref().and_then(|prev| {
-                        (prev.kind == tok.kind
-                            && prev.is_definition == tok.is_definition
-                            && prev.key == tok.key)
-                            .then_some(prev.anchor_pos)
-                    });
-                    next_card = Some(HoverCardState {
-                        kind: tok.kind,
-                        is_definition: tok.is_definition,
-                        key: tok.key,
-                        anchor_pos: keep_anchor.unwrap_or_else(|| pos + egui::vec2(0.0, 6.0)),
-                        card_rect: None,
-                    });
+                let line_idx = self.editor.char_to_line(char_idx);
+                let col = char_idx.saturating_sub(self.editor.line_to_char(line_idx));
+                let line_text = self.editor.line_str_trimmed(line_idx);
+                if let Some(target) = self
+                    .workspace_intel
+                    .latex_index
+                    .hover_target_at_line_col(&line_text, col)
+                {
+                    let show_card = if target.is_definition {
+                        matches!(target.kind, SymbolKind::Label | SymbolKind::Macro)
+                    } else {
+                        true
+                    };
+                    if show_card {
+                        let keep_anchor = self.hover_card.as_ref().and_then(|prev| {
+                            (prev.kind == target.kind
+                                && prev.is_definition == target.is_definition
+                                && prev.keys == target.keys)
+                                .then_some(prev.anchor_pos)
+                        });
+                        next_card = Some(HoverCardState {
+                            kind: target.kind,
+                            is_definition: target.is_definition,
+                            keys: target.keys,
+                            anchor_pos: keep_anchor.unwrap_or_else(|| pos + egui::vec2(0.0, 6.0)),
+                            card_rect: None,
+                        });
+                    }
                 }
             }
             self.hover_card = next_card;
@@ -143,14 +147,15 @@ impl CCslipsApp {
         accent: egui::Color32,
         jump_target: &mut Option<SymbolLocation>,
     ) {
+        let key = card.keys.first().map(String::as_str).unwrap_or("");
         let refs = self
             .workspace_intel
             .latex_index
-            .ref_locations(card.kind, &card.key);
+            .ref_locations(card.kind, key);
         let symbol_header = match card.kind {
-            SymbolKind::Label => format!("\\label{{{}}}", card.key),
-            SymbolKind::Macro => format!("\\{}", card.key),
-            _ => card.key.clone(),
+            SymbolKind::Label => format!("\\label{{{}}}", key),
+            SymbolKind::Macro => format!("\\{}", key),
+            _ => key.to_string(),
         };
 
         ui.horizontal(|ui| {
@@ -225,24 +230,71 @@ impl CCslipsApp {
         accent: egui::Color32,
         jump_target: &mut Option<SymbolLocation>,
     ) {
+        let joined = card.keys.join(", ");
         let (kind_badge, header) = match card.kind {
-            SymbolKind::Label => ("Label", format!("\\ref{{{}}}", card.key)),
-            SymbolKind::Citation => ("Bib", format!("\\cite{{{}}}", card.key)),
-            SymbolKind::Macro => ("Macro", format!("\\{}", card.key)),
-            SymbolKind::Acronym => ("Acronym", card.key.clone()),
-            SymbolKind::InputFile => ("File", card.key.clone()),
-            SymbolKind::Image => ("Image", card.key.clone()),
+            SymbolKind::Label => ("Label", format!("\\ref{{{}}}", joined)),
+            SymbolKind::Citation => ("Bib", format!("\\cite{{{}}}", joined)),
+            SymbolKind::Macro => ("Macro", format!("\\{}", joined)),
+            SymbolKind::Acronym => ("Acronym", joined),
+            SymbolKind::InputFile => ("File", joined),
+            SymbolKind::Image => ("Image", joined),
         };
 
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&header).monospace().strong());
+            ui.add(egui::Label::new(egui::RichText::new(&header).monospace().strong()).wrap(true));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(kind_badge);
+                if card.keys.len() > 1 {
+                    ui.colored_label(
+                        accent,
+                        egui::RichText::new(format!("{} items", card.keys.len())).strong(),
+                    );
+                } else {
+                    ui.weak(kind_badge);
+                }
             });
         });
         ui.separator();
 
-        if let Some(loc) = self.resolve_definition(card.kind, &card.key, Some(current_file)) {
+        if card.keys.len() <= 1 {
+            let key = card.keys.first().map(String::as_str).unwrap_or("");
+            self.render_single_ref_entry(ui, card.kind, key, current_file, working_dir, accent, jump_target);
+        } else {
+            egui::ScrollArea::vertical()
+                .id_source("ref_hover_multi_scroll")
+                .max_height(280.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (idx, key) in card.keys.iter().enumerate() {
+                        if idx > 0 {
+                            ui.separator();
+                        }
+                        ui.label(egui::RichText::new(key).monospace().strong());
+                        self.render_single_ref_entry(
+                            ui,
+                            card.kind,
+                            key,
+                            current_file,
+                            working_dir,
+                            accent,
+                            jump_target,
+                        );
+                    }
+                });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_single_ref_entry(
+        &self,
+        ui: &mut egui::Ui,
+        kind: SymbolKind,
+        key: &str,
+        current_file: &Path,
+        working_dir: &Path,
+        accent: egui::Color32,
+        jump_target: &mut Option<SymbolLocation>,
+    ) {
+        if let Some(loc) = self.resolve_definition(kind, key, Some(current_file)) {
             if !loc.preview.is_empty() {
                 ui.add(egui::Label::new(&loc.preview).wrap(true));
                 ui.add_space(4.0);

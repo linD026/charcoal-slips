@@ -8,21 +8,16 @@ pub mod latex_index;
 use crate::CCslipsApp;
 use crate::config::{AutocompleteEntry, parse_hex};
 use crate::editor::VirtualEditorOutput;
-use crate::fileops::{FileEvent, FileOpHook, collect_workspace_files, list_sorted_dir_entries};
+use crate::fileops::{FileEvent, FileOpHook, collect_workspace_files};
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use bib::BibIndex;
 use eframe::egui;
 use latex_index::{LatexWorkspaceIndex, MacroDef, SymbolKind, SymbolLocation};
-use regex::Regex;
 use std::borrow::Cow;
-use std::collections::HashMap;
-use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::SystemTime;
 
 pub enum AutocompleteContext {
     Macro(String),
@@ -284,204 +279,6 @@ impl MonitoredResource for WorkspaceIntelState {
     }
 }
 
-/// Shared mtime-invalidated cache storing extracted string tokens per workspace file path.
-#[derive(Default)]
-struct MtimeStringCache {
-    files: HashMap<PathBuf, (SystemTime, Vec<String>)>,
-}
-
-impl MtimeStringCache {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn clear(&mut self) {
-        self.files.clear();
-    }
-
-    fn counts_and_bytes(&self) -> (usize, usize, usize) {
-        let num_files = self.files.len();
-        let mut num_items = 0usize;
-        let mut bytes = 0usize;
-        for (path, (_, items)) in &self.files {
-            num_items += items.len();
-            bytes += size_of::<PathBuf>()
-                + path.as_os_str().len()
-                + size_of::<SystemTime>()
-                + items
-                    .iter()
-                    .map(|s| size_of::<String>() + s.len())
-                    .sum::<usize>();
-        }
-        (num_files, num_items, bytes)
-    }
-
-    fn resource_metrics(&self, item_label: &'static str, file_suffix: &str) -> ResourceMetrics {
-        let (files, item_count, bytes) = self.counts_and_bytes();
-        ResourceMetrics {
-            item_count,
-            item_label,
-            bytes,
-            detail: Some(format!("{} {} files", files, file_suffix)),
-        }
-    }
-
-    fn collect_sorted(
-        &mut self,
-        paths: Vec<PathBuf>,
-        mut extract: impl FnMut(&str) -> Vec<String>,
-    ) -> Vec<String> {
-        let mut all_items = Vec::new();
-        for path in paths {
-            let modified = fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-
-            let needs_update = match self.files.get(&path) {
-                Some((last_mod, _)) => *last_mod < modified,
-                None => true,
-            };
-
-            if needs_update && let Ok(content) = fs::read_to_string(&path) {
-                let extracted = extract(&content);
-                self.files.insert(path.clone(), (modified, extracted));
-            }
-            if let Some((_, cached)) = self.files.get(&path) {
-                all_items.extend(cached.iter().cloned());
-            }
-        }
-        all_items.sort();
-        all_items.dedup();
-        all_items
-    }
-}
-
-pub struct BibCache {
-    cache: MtimeStringCache,
-}
-
-impl BibCache {
-    pub fn new() -> Self {
-        Self {
-            cache: MtimeStringCache::new(),
-        }
-    }
-
-    pub fn get_metrics(&self) -> (usize, usize) {
-        let (num_files, num_keys, _) = self.cache.counts_and_bytes();
-        (num_files, num_keys)
-    }
-
-    /// Drops all cached BibTeX keys so they are re-parsed lazily on next autocomplete.
-    pub fn clear(&mut self) {
-        self.cache.clear();
-    }
-
-    pub fn get_keys(&mut self, workspace: &Path, bib_dir: &str) -> Vec<String> {
-        static BIB_RE: OnceLock<Regex> = OnceLock::new();
-        let full_dir = workspace.join(bib_dir);
-        let (_, bib_files) = list_sorted_dir_entries(&full_dir, Some("bib"), true);
-        let re = BIB_RE.get_or_init(|| Regex::new(r"@(?i)[a-zA-Z]+\s*\{\s*([^,\s]+)\s*,").unwrap());
-        self.cache.collect_sorted(bib_files, |content| {
-            re.captures_iter(content)
-                .filter_map(|cap| {
-                    let full_match = cap[0].to_lowercase();
-                    if full_match.starts_with("@string") || full_match.starts_with("@comment") {
-                        None
-                    } else {
-                        Some(cap[1].to_string())
-                    }
-                })
-                .collect()
-        })
-    }
-}
-
-impl FileOpHook for BibCache {
-    fn on_file_event(&mut self, event: &FileEvent<'_>) {
-        if event.affects_extensions(&["bib"]) {
-            self.clear();
-        }
-    }
-}
-
-impl MonitoredResource for BibCache {
-    fn resource_name(&self) -> &str {
-        "BibTeX Cache"
-    }
-
-    fn resource_category(&self) -> ResourceCategory {
-        ResourceCategory::Autocomplete
-    }
-
-    fn metrics(&self) -> ResourceMetrics {
-        self.cache.resource_metrics("keys", ".bib")
-    }
-
-    fn clear_resource(&mut self) {
-        self.clear();
-    }
-}
-
-pub struct LabelCache {
-    cache: MtimeStringCache,
-}
-
-impl LabelCache {
-    pub fn new() -> Self {
-        Self {
-            cache: MtimeStringCache::new(),
-        }
-    }
-
-    pub fn get_metrics(&self) -> (usize, usize) {
-        let (num_files, num_labels, _) = self.cache.counts_and_bytes();
-        (num_files, num_labels)
-    }
-
-    /// Drops all cached LaTeX `\label` entries so they are re-scanned lazily on next autocomplete.
-    pub fn clear(&mut self) {
-        self.cache.clear();
-    }
-
-    pub fn get_labels(&mut self, workspace: &Path) -> Vec<String> {
-        static LBL_RE: OnceLock<Regex> = OnceLock::new();
-        let tex_files = collect_workspace_files(workspace, Some(&["tex"]), &[]);
-        let re = LBL_RE.get_or_init(|| Regex::new(r"\\label\{([^}]+)\}").unwrap());
-        self.cache.collect_sorted(tex_files, |content| {
-            re.captures_iter(content)
-                .map(|cap| cap[1].to_string())
-                .collect()
-        })
-    }
-}
-
-impl FileOpHook for LabelCache {
-    fn on_file_event(&mut self, event: &FileEvent<'_>) {
-        if event.affects_extensions(&["tex"]) {
-            self.clear();
-        }
-    }
-}
-
-impl MonitoredResource for LabelCache {
-    fn resource_name(&self) -> &str {
-        "LaTeX Label Cache"
-    }
-
-    fn resource_category(&self) -> ResourceCategory {
-        ResourceCategory::Autocomplete
-    }
-
-    fn metrics(&self) -> ResourceMetrics {
-        self.cache.resource_metrics("labels", ".tex")
-    }
-
-    fn clear_resource(&mut self) {
-        self.clear();
-    }
-}
-
 pub fn get_file_suggestions(workspace: &Path, prefix: &str) -> Vec<String> {
     let mut suggestions = Vec::new();
     let search_term = prefix.to_lowercase();
@@ -606,8 +403,15 @@ struct MacroCandidate<'a> {
 }
 
 impl CCslipsApp {
-    /// Jumps editor focus and cursor to `loc`.
+    /// Jumps editor focus and cursor to `loc`, saving the current position on `tag_stack` for `Ctrl+T`.
     pub fn jump_to_symbol_location(&mut self, loc: &SymbolLocation, ctx: &egui::Context) {
+        if let Some(cur_file) = self.current_file.clone() {
+            let (_, cur_char) = self.editor.cursor_range();
+            self.tag_stack.push(crate::shortcuts::vim_tags::TagLocation {
+                file: cur_file,
+                char_idx: cur_char,
+            });
+        }
         self.open_file(loc.file.clone(), true);
         let char_idx = if loc.char_start > 0 {
             loc.char_start
@@ -689,32 +493,6 @@ impl CCslipsApp {
             }),
             SymbolKind::Image => None,
         }
-    }
-
-    /// Resolves and opens the definition of the token under the editor cursor (`Ctrl+Enter`).
-    pub fn go_to_definition_at_cursor(
-        &mut self,
-        ctx: &egui::Context,
-        _editor_id: egui::Id,
-    ) -> bool {
-        let Some(file) = self.current_file.clone() else {
-            return false;
-        };
-        let (_, char_idx) = self.editor.cursor_range();
-        let Some(tok) = self
-            .workspace_intel
-            .latex_index
-            .token_at_char(&file, char_idx)
-            .cloned()
-        else {
-            return false;
-        };
-
-        if let Some(loc) = self.resolve_definition(tok.kind, &tok.key, Some(&file)) {
-            self.jump_to_symbol_location(&loc, ctx);
-            return true;
-        }
-        false
     }
 
     /// Handles keyboard navigation (`Up`/`Down`/`Tab`/`Enter`/`Ctrl+Enter`/`Esc`) on completions.
@@ -1375,6 +1153,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn workspace_intel_updates_active_file_incrementally() {

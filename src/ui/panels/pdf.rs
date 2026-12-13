@@ -66,6 +66,7 @@ impl CCslipsApp {
         self.config.ui.show_pdf_panel = is_open;
         self.config.ui.pdf_panel_width = width;
         if res.toggled {
+            self.editor.center_on_cursor();
             self.save_config();
         }
 

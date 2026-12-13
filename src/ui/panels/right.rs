@@ -124,12 +124,11 @@ impl CCslipsApp {
                     let mut pdfium_res = EmbeddedPdfiumResource;
                     let mut perf_res = crate::perf::PerfResource;
 
-                    let mut resources: [&mut dyn MonitoredResource; 12] = [
+                    let mut resources: [&mut dyn MonitoredResource; 11] = [
                         &mut self.editor,
                         &mut log_res,
-                        &mut self.bib_cache,
-                        &mut self.label_cache,
                         &mut self.workspace_intel,
+                        &mut self.tag_stack,
                         &mut self.pdf_state.texture_cache,
                         &mut self.pdf_state.metadata_cache,
                         &mut self.pdf_state.synctex,
@@ -160,6 +159,7 @@ impl CCslipsApp {
             self.active_right_tab = active_tab.get();
         }
         if res.toggled {
+            self.editor.center_on_cursor();
             self.save_config();
         }
     }

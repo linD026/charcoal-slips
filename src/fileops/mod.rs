@@ -30,14 +30,7 @@ impl CCslipsApp {
             path,
             working_dir: &working_dir,
         };
-        dispatch_file_hooks(
-            &event,
-            &mut [
-                &mut self.workspace_intel,
-                &mut self.bib_cache,
-                &mut self.label_cache,
-            ],
-        );
+        dispatch_file_hooks(&event, &mut [&mut self.workspace_intel]);
     }
 
     /// Executes the active file/directory create or delete operation and notifies hooks.

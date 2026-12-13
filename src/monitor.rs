@@ -7,7 +7,8 @@
 //! Tracked subsystems and owning files:
 //! - Editor Buffer & Line Galleys (`src/editor/mod.rs`: `VirtualCodeEditor`)
 //! - Terminal Output Log (`src/main.rs`, `src/ui/panels/right.rs`)
-//! - BibTeX, Label & Intelligence Index (`src/autocomplete/mod.rs`: `BibCache`, `LabelCache`, `WorkspaceIntelState`)
+//! - BibTeX, Label & Intelligence Index (`src/autocomplete/mod.rs`: `WorkspaceIntelState`)
+//! - Vim Tag Stack (`src/shortcuts/vim_tags.rs`: `TagStack`)
 //! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/search_window.rs`)
 //! - PDF Sync Text Search (`src/search/pdf_sync.rs`)
 //! - AI Index Entries (`src/ai.rs`: `IndexEntry` list in `CCslipsApp`)
@@ -357,8 +358,9 @@ pub fn render_monitor_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::autocomplete::{BibCache, LabelCache};
+    use crate::autocomplete::WorkspaceIntelState;
     use crate::search::{SearchResult, SearchState};
+    use crate::shortcuts::vim_tags::{TagLocation, TagStack};
     use std::path::PathBuf;
 
     #[test]
@@ -387,13 +389,18 @@ mod tests {
         search.clear_resource();
         assert_eq!(search.metrics().item_count, 0);
 
-        let mut bib = BibCache::new();
-        assert_eq!(bib.metrics().item_count, 0);
-        bib.clear_resource();
+        let mut intel = WorkspaceIntelState::new();
+        assert_eq!(intel.metrics().item_count, 0);
+        intel.clear_resource();
 
-        let mut lbl = LabelCache::new();
-        assert_eq!(lbl.metrics().item_count, 0);
-        lbl.clear_resource();
+        let mut tags = TagStack::default();
+        tags.push(TagLocation {
+            file: PathBuf::from("main.tex"),
+            char_idx: 12,
+        });
+        assert_eq!(tags.metrics().item_count, 1);
+        tags.clear_resource();
+        assert_eq!(tags.metrics().item_count, 0);
 
         let mut pdfium = EmbeddedPdfiumResource;
         assert!(!pdfium.is_clearable());

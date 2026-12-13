@@ -80,6 +80,14 @@ pub struct RefLocation {
     pub snippet: String,
 }
 
+/// Live-line hover target detected directly under the pointer without relying on stale char offsets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoverTarget {
+    pub kind: SymbolKind,
+    pub is_definition: bool,
+    pub keys: Vec<String>,
+}
+
 /// Parsed per-file summary retained so typing in one file never re-reads other workspace files.
 #[derive(Clone, Debug, Default)]
 pub struct FileSymbolData {
@@ -325,6 +333,128 @@ impl LatexWorkspaceIndex {
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
+
+    /// Detects the symbol or multi-key citation/ref group at `(line, col_char)` on the live line.
+    ///
+    /// - Hovering a specific key inside `\cite{BBBB, AAAA, CCC}` or `\ref{a, b}` returns only that key.
+    /// - Hovering the command/brace prefix (e.g. `\cite{` or `\ref{`) returns all keys in that command.
+    pub fn hover_target_at_line_col(&self, line: &str, col_char: usize) -> Option<HoverTarget> {
+        let code_line = strip_tex_comment(line);
+        let (byte_pos, _) = code_line.char_indices().nth(col_char)?;
+        let re = patterns();
+
+        if let Some(hit) = match_comma_cmd(&re.cite, code_line, byte_pos, SymbolKind::Citation) {
+            return Some(hit);
+        }
+        if let Some(hit) = match_comma_cmd(&re.ref_cmd, code_line, byte_pos, SymbolKind::Label) {
+            return Some(hit);
+        }
+        if let Some(hit) = match_single_cmd(&re.label, code_line, byte_pos, SymbolKind::Label, true) {
+            return Some(hit);
+        }
+        if let Some(hit) =
+            match_single_cmd(&re.acro_use, code_line, byte_pos, SymbolKind::Acronym, false)
+        {
+            return Some(hit);
+        }
+        if let Some(hit) = match_single_cmd(&re.img, code_line, byte_pos, SymbolKind::Image, false) {
+            return Some(hit);
+        }
+        if let Some(hit) =
+            match_single_cmd(&re.input, code_line, byte_pos, SymbolKind::InputFile, false)
+        {
+            return Some(hit);
+        }
+
+        for pat in [&re.macro_def, &re.math_op] {
+            for cap in pat.captures_iter(code_line) {
+                let Some(name_m) = cap.get(1) else { continue };
+                let start = name_m.start().saturating_sub(1);
+                if byte_pos >= start && byte_pos < name_m.end() {
+                    return Some(HoverTarget {
+                        kind: SymbolKind::Macro,
+                        is_definition: true,
+                        keys: vec![name_m.as_str().to_string()],
+                    });
+                }
+            }
+        }
+
+        for cap in re.macro_call.captures_iter(code_line) {
+            let Some(full) = cap.get(0) else { continue };
+            let Some(name_m) = cap.get(1) else { continue };
+            if byte_pos >= full.start()
+                && byte_pos < full.end()
+                && self.macros.contains_key(name_m.as_str())
+            {
+                return Some(HoverTarget {
+                    kind: SymbolKind::Macro,
+                    is_definition: false,
+                    keys: vec![name_m.as_str().to_string()],
+                });
+            }
+        }
+
+        None
+    }
+}
+
+fn match_comma_cmd(
+    re: &Regex,
+    code_line: &str,
+    byte_pos: usize,
+    kind: SymbolKind,
+) -> Option<HoverTarget> {
+    for cap in re.captures_iter(code_line) {
+        let full = cap.get(0)?;
+        if byte_pos < full.start() || byte_pos >= full.end() {
+            continue;
+        }
+        let inner = cap.get(1)?;
+        let spans = split_comma_spans(inner.as_str(), inner.start());
+        if spans.is_empty() {
+            return None;
+        }
+        for &(s, e, key) in &spans {
+            if byte_pos >= s && byte_pos < e {
+                return Some(HoverTarget {
+                    kind,
+                    is_definition: false,
+                    keys: vec![key.to_string()],
+                });
+            }
+        }
+        return Some(HoverTarget {
+            kind,
+            is_definition: false,
+            keys: spans.into_iter().map(|(_, _, k)| k.to_string()).collect(),
+        });
+    }
+    None
+}
+
+fn match_single_cmd(
+    re: &Regex,
+    code_line: &str,
+    byte_pos: usize,
+    kind: SymbolKind,
+    is_definition: bool,
+) -> Option<HoverTarget> {
+    for cap in re.captures_iter(code_line) {
+        let full = cap.get(0)?;
+        if byte_pos < full.start() || byte_pos >= full.end() {
+            continue;
+        }
+        let key = cap.get(1)?.as_str().trim();
+        if !key.is_empty() {
+            return Some(HoverTarget {
+                kind,
+                is_definition,
+                keys: vec![key.to_string()],
+            });
+        }
+    }
+    None
 }
 
 /// Parses one `.tex`/`.sty`/`.cls` file using compiled static regexes.
@@ -690,5 +820,76 @@ As shown in \ref{fig:overview}, latency improves.
         assert_eq!(locs.len(), 2);
         assert_eq!(locs[0].line, 10);
         assert_eq!(locs[1].line, 12);
+    }
+
+    #[test]
+    fn hover_target_distinguishes_specific_key_vs_command_prefix() {
+        let mut idx = LatexWorkspaceIndex::default();
+        idx.macros.insert(
+            "sys".to_string(),
+            MacroDef {
+                name: "sys".to_string(),
+                body: "\\textsc{LocalLeaf}".to_string(),
+                file: PathBuf::from("main.tex"),
+                line: 1,
+                char_start: 0,
+            },
+        );
+
+        let line = r"See \cite{BBBB, AAAA, CCC} and \cref{fig:a, fig:b} in \sys.";
+
+        // Hovering "AAAA" -> only "AAAA"
+        let aaaa_col = line.find("AAAA").unwrap() + 1;
+        assert_eq!(
+            idx.hover_target_at_line_col(line, aaaa_col),
+            Some(HoverTarget {
+                kind: SymbolKind::Citation,
+                is_definition: false,
+                keys: vec!["AAAA".to_string()],
+            })
+        );
+
+        // Hovering "\cite{" -> all keys in that \cite
+        let cite_col = line.find(r"\cite{").unwrap() + 2;
+        assert_eq!(
+            idx.hover_target_at_line_col(line, cite_col),
+            Some(HoverTarget {
+                kind: SymbolKind::Citation,
+                is_definition: false,
+                keys: vec!["BBBB".to_string(), "AAAA".to_string(), "CCC".to_string()],
+            })
+        );
+
+        // Hovering "fig:b" -> only "fig:b"; hovering "\cref{" -> both labels
+        let fig_b_col = line.find("fig:b").unwrap();
+        assert_eq!(
+            idx.hover_target_at_line_col(line, fig_b_col),
+            Some(HoverTarget {
+                kind: SymbolKind::Label,
+                is_definition: false,
+                keys: vec!["fig:b".to_string()],
+            })
+        );
+        let cref_col = line.find(r"\cref{").unwrap();
+        assert_eq!(
+            idx.hover_target_at_line_col(line, cref_col),
+            Some(HoverTarget {
+                kind: SymbolKind::Label,
+                is_definition: false,
+                keys: vec!["fig:a".to_string(), "fig:b".to_string()],
+            })
+        );
+
+        // Hovering "\sys" -> macro; hovering plain prose "See" -> None
+        let sys_col = line.find(r"\sys").unwrap() + 1;
+        assert_eq!(
+            idx.hover_target_at_line_col(line, sys_col),
+            Some(HoverTarget {
+                kind: SymbolKind::Macro,
+                is_definition: false,
+                keys: vec!["sys".to_string()],
+            })
+        );
+        assert_eq!(idx.hover_target_at_line_col(line, 1), None);
     }
 }

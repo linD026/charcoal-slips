@@ -87,6 +87,7 @@ pub struct VirtualCodeEditor {
     /// Navigation & viewport state.
     pub scroll_to_cursor: bool,
     pub pending_scroll_char: Option<(usize, Option<egui::Align>)>,
+    pub(crate) force_caret_visible: bool,
     pub last_caret_screen_pos: Option<egui::Pos2>,
     pub(crate) preferred_x: Option<f32>,
     pub(crate) is_dragging_selection: bool,
@@ -124,6 +125,7 @@ impl VirtualCodeEditor {
             offsets_dirty: true,
             scroll_to_cursor: false,
             pending_scroll_char: None,
+            force_caret_visible: false,
             last_caret_screen_pos: None,
             preferred_x: None,
             is_dragging_selection: false,
@@ -252,12 +254,18 @@ impl VirtualCodeEditor {
         )
     }
 
+    /// Queues a viewport scroll that centers the current cursor line in the middle of the editor.
+    pub fn center_on_cursor(&mut self) {
+        self.pending_scroll_char = Some((self.head_char, Some(egui::Align::Center)));
+    }
+
     /// Updates cursor/selection clamped to `rope.len_chars()`.
     pub fn set_cursor(&mut self, anchor: usize, head: usize, scroll: bool) {
         let len = self.rope.len_chars();
         self.anchor_char = anchor.min(len);
         self.head_char = head.min(len);
         self.preferred_x = None;
+        self.force_caret_visible = true;
         if scroll {
             self.scroll_to_cursor = true;
         }
@@ -496,6 +504,7 @@ impl VirtualCodeEditor {
         syntax_theme: &SyntaxTheme,
         label_cmds: &[String],
     ) {
+        let had_prior_layout = self.wrap_width_bits != 0;
         let font_bits = font_size.to_bits();
         let ppp_bits = pixels_per_point.to_bits();
         let wrap_bits = wrap_width.to_bits();
@@ -523,6 +532,9 @@ impl VirtualCodeEditor {
             self.offsets_dirty = true;
             if lex_changed {
                 self.propagate_states_from(0);
+            }
+            if had_prior_layout && layout_changed && self.pending_scroll_char.is_none() {
+                self.center_on_cursor();
             }
         }
     }

@@ -50,10 +50,32 @@ impl VirtualCodeEditor {
 
         let mut output_opt: Option<VirtualEditorOutput> = None;
 
-        egui::ScrollArea::vertical()
+        let mut scroll_area = egui::ScrollArea::vertical()
             .id_source("editor_virtual_scroll")
-            .auto_shrink([false, false])
-            .show_viewport(ui, |ui, viewport| {
+            .auto_shrink([false, false]);
+        let mut recenter_after_layout = false;
+        if let Some((target_char, Some(egui::Align::Center))) = self.pending_scroll_char {
+            self.pending_scroll_char = None;
+            recenter_after_layout = true;
+            self.force_caret_visible = true;
+            let target_line = self.char_to_line(target_char);
+            let win_start = target_line.saturating_sub(20);
+            let win_end = (target_line + 20).min(total_lines.saturating_sub(1));
+            for idx in win_start..=win_end {
+                self.ensure_line_galley(ui, idx);
+            }
+            self.ensure_offsets();
+            let target_y = self
+                .line_y_offsets
+                .get(target_line)
+                .copied()
+                .unwrap_or(0.0);
+            let avail_h = ui.available_height();
+            let centered_offset = (target_y - avail_h * 0.5 + row_height * 0.5).max(0.0);
+            scroll_area = scroll_area.vertical_scroll_offset(centered_offset);
+        }
+
+        scroll_area.show_viewport(ui, |ui, viewport| {
                 let desired_width = avail_w.max(gutter_width + 80.0);
                 let (_, full_rect) = ui.allocate_space(egui::vec2(desired_width, total_height));
                 let mut response = ui.interact(full_rect, editor_id, egui::Sense::click_and_drag());
@@ -230,9 +252,10 @@ impl VirtualCodeEditor {
                 let caret_screen_pos = Some(caret_pos);
                 self.last_caret_screen_pos = Some(caret_pos);
 
+                let force_caret = std::mem::take(&mut self.force_caret_visible);
                 if has_focus && !hide_caret_and_selection {
                     let time = ui.input(|i| i.time);
-                    let blink_on = changed || (time * 2.0).fract() < 0.55;
+                    let blink_on = changed || force_caret || (time * 2.0).fract() < 0.55;
                     if blink_on {
                         ui.painter().line_segment(
                             [caret_rect.left_top(), caret_rect.left_bottom()],
@@ -250,6 +273,12 @@ impl VirtualCodeEditor {
                 if let Some((target_char, align)) = self.pending_scroll_char.take() {
                     let rect = self.rect_for_char(ui, text_origin, row_height, target_char);
                     ui.scroll_to_rect(rect.expand(4.0), align);
+                } else if recenter_after_layout {
+                    let caret_rel_y = caret_rect.center().y - text_origin.y;
+                    if (caret_rel_y - viewport.center().y).abs() > row_height * 1.5 {
+                        ui.scroll_to_rect(caret_rect.expand(4.0), Some(egui::Align::Center));
+                        ui.ctx().request_repaint();
+                    }
                 } else if self.scroll_to_cursor || drag_scroll_to_pointer {
                     self.scroll_to_cursor = false;
                     ui.scroll_to_rect(caret_rect.expand(4.0), None);
@@ -260,7 +289,7 @@ impl VirtualCodeEditor {
                     && !changed
                     && let Some(hover_pos) = response.hover_pos()
                 {
-                    Some(self.char_at_pos(ui, text_origin, row_height, hover_pos))
+                    self.strict_char_at_pos(ui, text_origin, hover_pos)
                 } else {
                     None
                 };
@@ -308,6 +337,56 @@ impl VirtualCodeEditor {
             .index
             .min(self.line_len_chars_trimmed(line_idx));
         self.line_to_char(line_idx) + col
+    }
+
+    /// Maps a screen position strictly onto an actual rendered character glyph, returning `None`
+    /// when the pointer is in margins, blank lines, or whitespace past the end of a line.
+    pub fn strict_char_at_pos(
+        &mut self,
+        ui: &egui::Ui,
+        text_origin: egui::Pos2,
+        pos: egui::Pos2,
+    ) -> Option<usize> {
+        self.ensure_offsets();
+        let total = self.line_count();
+        if total == 0 || pos.x < text_origin.x || pos.y < text_origin.y {
+            return None;
+        }
+        let rel_y = pos.y - text_origin.y;
+        let line_idx = self
+            .line_y_offsets
+            .partition_point(|&y| y <= rel_y)
+            .saturating_sub(1);
+        if line_idx >= total {
+            return None;
+        }
+        let line_h = self.lines[line_idx].height;
+        let local_y = rel_y - self.line_y_offsets[line_idx];
+        if local_y < 0.0 || local_y > line_h {
+            return None;
+        }
+        let rel_x = pos.x - text_origin.x;
+        let line_len = self.line_len_chars_trimmed(line_idx);
+        if line_len == 0 {
+            return None;
+        }
+        let galley = self.ensure_line_galley(ui, line_idx);
+        let ccursor = galley.cursor_from_pos(egui::vec2(rel_x, local_y));
+        let row = galley.rows.get(ccursor.rcursor.row)?;
+        if rel_x > row.rect.max.x + 2.0 {
+            return None;
+        }
+        let mut col = ccursor.ccursor.index.min(line_len);
+        if col > 0 {
+            let caret_x = galley.pos_from_ccursor(ccursor.ccursor).min.x;
+            if rel_x < caret_x && caret_x - rel_x > 0.5 {
+                col -= 1;
+            }
+        }
+        if col >= line_len {
+            return None;
+        }
+        Some(self.line_to_char(line_idx) + col)
     }
 
     /// Returns the 1-character caret rect for `char_idx` using its cached wrapped line galley.

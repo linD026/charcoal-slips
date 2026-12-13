@@ -27,6 +27,7 @@ pub struct FileEvent<'a> {
 impl FileEvent<'_> {
     /// Returns `true` when `path` matches any extension in `exts` (or when no file path
     /// is attached, or the event affects the workspace broadly such as `Deleted`/`Built`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn affects_extensions(&self, exts: &[&str]) -> bool {
         if matches!(
             self.kind,
