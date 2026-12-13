@@ -81,10 +81,8 @@ impl CCslipsApp {
     pub fn render_help_window(&mut self, ctx: &egui::Context) {
         let mut is_open = self.show_help_window;
 
-        egui::Window::new("❓ Keyboard Shortcuts & Help")
+        crate::ui::windows::floating_window(ctx, "❓ Keyboard Shortcuts & Help")
             .open(&mut is_open)
-            .collapsible(false)
-            .resizable(true)
             .default_width(450.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -147,9 +145,7 @@ impl CCslipsApp {
             FileOperation::None => "",
         };
 
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(true)
+        crate::ui::windows::floating_window(ctx, title)
             .default_size([450.0, 400.0])
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.screen_rect().center())

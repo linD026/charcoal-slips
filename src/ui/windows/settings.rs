@@ -97,10 +97,8 @@ impl CCslipsApp {
         let mut close_clicked = false;
         let mut load_requested: Option<PathBuf> = None;
 
-        egui::Window::new("⚙ Settings")
+        crate::ui::windows::floating_window(ctx, "⚙ Settings")
             .open(&mut window_open)
-            .collapsible(false)
-            .resizable(true)
             .default_width(600.0)
             .default_height(460.0)
             .show(ctx, |ui| {

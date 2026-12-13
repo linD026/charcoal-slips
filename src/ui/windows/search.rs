@@ -39,9 +39,7 @@ impl CCslipsApp {
         let mut is_open = true;
         let mut jump_to_file: Option<std::path::PathBuf> = None;
 
-        egui::Window::new("🔍 Find & Replace")
-            .collapsible(false)
-            .resizable(true)
+        crate::ui::windows::floating_window(ctx, "🔍 Find & Replace")
             .default_size([470.0, 420.0])
             .min_width(360.0)
             .open(&mut is_open)
