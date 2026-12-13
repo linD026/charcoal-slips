@@ -1,16 +1,9 @@
+//! Right-panel `🧠 AI Index` tab rendering grammar-check cards with LCS word diffs.
+
+use crate::CCslipsApp;
 use crate::config::parse_hex;
-use crate::monitor::{
-    AiIndexResource, EmbeddedPdfiumResource, MonitoredResource, TerminalLogResource,
-    render_monitor_view,
-};
-use crate::syntax_highlights::highlight_logs;
-use crate::ui::panel::{FoldStripButton, PanelSide, render_collapsible_side_panel};
-use crate::{CCslipsApp, RightTab};
 use eframe::egui;
 
-// ==========================================
-// INLINE DIFF ENGINE (LCS ALGORITHM)
-// ==========================================
 #[derive(Clone, PartialEq)]
 enum DiffKind {
     Keep,
@@ -74,11 +67,11 @@ fn compute_diff(old: &str, new: &str) -> Vec<(DiffKind, String)> {
 
     let mut compacted: Vec<(DiffKind, String)> = Vec::new();
     for (kind, text) in result {
-        if let Some((last_kind, last_text)) = compacted.last_mut() {
-            if *last_kind == kind {
-                last_text.push_str(&text);
-                continue;
-            }
+        if let Some((last_kind, last_text)) = compacted.last_mut()
+            && *last_kind == kind
+        {
+            last_text.push_str(&text);
+            continue;
         }
         compacted.push((kind, text));
     }
@@ -86,6 +79,7 @@ fn compute_diff(old: &str, new: &str) -> Vec<(DiffKind, String)> {
 }
 
 impl CCslipsApp {
+    /// Renders the `🧠 AI Index` tab inside the collapsible right panel.
     pub fn render_ai_index_tab(&mut self, ui: &mut egui::Ui) {
         let mut trigger_jump = None;
         let term_theme = &self.config.ui.active_theme().terminal;
@@ -258,135 +252,6 @@ impl CCslipsApp {
         if let Some((path, start, end)) = trigger_jump {
             self.open_file(path, true);
             self.jump_request = Some((start, end));
-        }
-    }
-
-    /// Renders the collapsible AI Index / Terminal / Monitor right panel.
-    pub fn render_right_panel(&mut self, ctx: &egui::Context) {
-        let mut is_open = self.config.ui.show_right_panel;
-        let mut width = self.config.ui.right_panel_width;
-        let active_tab = std::cell::Cell::new(self.active_right_tab);
-
-        let strip = [
-            FoldStripButton {
-                icon: "🧠",
-                tooltip: "AI Index",
-                active: active_tab.get() == RightTab::Index,
-            },
-            FoldStripButton {
-                icon: "💻",
-                tooltip: "Terminal",
-                active: active_tab.get() == RightTab::Terminal,
-            },
-            FoldStripButton {
-                icon: "📊",
-                tooltip: "Monitor",
-                active: active_tab.get() == RightTab::Monitor,
-            },
-            FoldStripButton {
-                icon: "⚡",
-                tooltip: "Performance",
-                active: active_tab.get() == RightTab::Perf,
-            },
-        ];
-
-        let res = render_collapsible_side_panel(
-            ctx,
-            "right_panel",
-            PanelSide::Right,
-            "",
-            &mut is_open,
-            &mut width,
-            260.0,
-            &strip,
-            |ui| {
-                let tabs = [
-                    (RightTab::Index, "🧠 AI Index"),
-                    (RightTab::Terminal, "💻 Terminal"),
-                    (RightTab::Monitor, "📊 Monitor"),
-                    (RightTab::Perf, "⚡ Perf"),
-                ];
-                for (tab, label) in tabs {
-                    let text = if active_tab.get() == tab {
-                        egui::RichText::new(label).strong()
-                    } else {
-                        egui::RichText::new(label).weak()
-                    };
-                    if ui.add(egui::Button::new(text).frame(false)).clicked() {
-                        active_tab.set(tab);
-                    }
-                }
-            },
-            |ui| {
-                match active_tab.get() {
-                    RightTab::Index => {
-                        self.render_ai_index_tab(ui);
-                    }
-                    RightTab::Terminal => {
-                        let terminal_theme = self.config.ui.active_theme().terminal.clone();
-
-                        egui::ScrollArea::both()
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
-                                let mut layouter =
-                                    move |ui: &egui::Ui, string: &str, wrap_width: f32| {
-                                        let mut job = highlight_logs(string, 12.0, &terminal_theme);
-                                        job.wrap.max_width = wrap_width;
-                                        ui.fonts(|f| f.layout_job(job))
-                                    };
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut self.terminal_log)
-                                        .desired_width(f32::INFINITY)
-                                        .frame(false)
-                                        .layouter(&mut layouter),
-                                );
-                            });
-                    }
-                    RightTab::Monitor => {
-                        let ctx = ui.ctx().clone();
-                        let mut log_res = TerminalLogResource(&mut self.terminal_log);
-                        let mut ai_res = AiIndexResource(&mut self.index_entries);
-                        let mut pdfium_res = EmbeddedPdfiumResource;
-                        let mut perf_res = crate::perf::PerfResource;
-
-                        let mut resources: [&mut dyn MonitoredResource; 12] = [
-                            &mut self.editor,
-                            &mut log_res,
-                            &mut self.bib_cache,
-                            &mut self.label_cache,
-                            &mut self.workspace_intel,
-                            &mut self.pdf_state.texture_cache,
-                            &mut self.pdf_state.metadata_cache,
-                            &mut self.pdf_state.synctex,
-                            &mut self.search_state,
-                            &mut ai_res,
-                            &mut pdfium_res,
-                            &mut perf_res,
-                        ];
-                        render_monitor_view(ui, &ctx, &mut resources);
-                    }
-                    RightTab::Perf => {
-                        let _g = crate::perf_scope!("panel.perf_ui");
-                        self.perf_panel.render(ui);
-                    }
-                }
-            },
-        );
-
-        self.config.ui.show_right_panel = is_open;
-        self.config.ui.right_panel_width = width;
-        if let Some(idx) = res.strip_clicked {
-            self.active_right_tab = match idx {
-                0 => RightTab::Index,
-                1 => RightTab::Terminal,
-                2 => RightTab::Monitor,
-                _ => RightTab::Perf,
-            };
-        } else {
-            self.active_right_tab = active_tab.get();
-        }
-        if res.toggled {
-            self.save_config();
         }
     }
 }

@@ -4,6 +4,12 @@
 //! width persistence, and target-directory resolution across `left_panel`,
 //! `right_panel`, and `pdf_panel`.
 
+pub mod central;
+pub mod left;
+pub mod pdf;
+pub mod right;
+pub mod tabs;
+
 use eframe::egui;
 use std::path::PathBuf;
 

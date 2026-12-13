@@ -8,7 +8,7 @@ use crate::CCslipsApp;
 use crate::pdf::BuildStatus;
 use crate::pdf::transform::{PageTransform, PdfPoint, quantize_scale};
 use crate::pdf::worker::LinkTarget;
-use crate::ui::panel::{
+use crate::ui::panels::{
     FoldStripButton, PanelSide, cycle_match_index, render_collapsible_side_panel,
     render_match_navigator,
 };

@@ -1,6 +1,6 @@
 # Subsystem Rules: Performance Profiler (`src/perf/`)
 
-Agents modifying `src/perf/`, `src/ui/perf.rs`, or adding/editing instrumentation spans must follow these rules:
+Agents modifying `src/perf/`, `src/ui/panels/tabs/perf.rs`, or adding/editing instrumentation spans must follow these rules:
 
 1. **Preserve Disjoint Span Accounting (`AGENTS.md` Rule 11):**
    - Never manually add or subtract sibling timers when nesting spans; always use `crate::perf_scope!("...")` or `PerfTimer::scope()` so the thread-local stack deducts child time from parent `self_ns` automatically.

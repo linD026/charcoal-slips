@@ -1,6 +1,6 @@
 # Performance Profiler Subsystem (`src/perf/`)
 
-The `perf` subsystem provides low-overhead, disjoint frame and burst profiling for `ccslips`, exposed via `src/perf/mod.rs` and rendered in the Right Panel's `⚡ Perf` tab (`src/ui/perf.rs`).
+The `perf` subsystem provides low-overhead, disjoint frame and burst profiling for `ccslips`, exposed via `src/perf/mod.rs` and rendered in the Right Panel's `⚡ Perf` tab (`src/ui/panels/tabs/perf.rs`).
 
 ## Design Goals
 
@@ -39,8 +39,8 @@ The `perf` subsystem provides low-overhead, disjoint frame and burst profiling f
 - `perf::{start, end, begin_frame, end_frame, start_capture, set_enabled, is_enabled, reset, snapshot, report, report_for_mode}`
 - `PerfResource`: `MonitoredResource` adapter registered in `RightTab::Monitor`.
 
-## Right Panel UI (`src/ui/perf.rs`)
+## Right Panel UI (`src/ui/panels/tabs/perf.rs`)
 
-- Tab `RightTab::Perf` (`⚡ Perf`) in `src/ui/right_panel.rs`.
+- Tab `RightTab::Perf` (`⚡ Perf`) in `src/ui/panels/right.rs`.
 - Starts paused by default (`ENABLED = false`) so no profiler overhead is incurred until the user clicks `▶ Start` or `⚡ Capture Burst (120f)`.
 - While recording, renders only `⏸ Pause` so the Perf UI itself stays minimal; once paused, reveals `▶ Start`, `⚡ Capture Burst (120f)`, `Reset`, `Export data` (copies Markdown table to clipboard), the view selector (`All Frames` | `Edit Only` | `Rolling 120`), and the grouped metrics table (throttled at `250 ms` / 4 Hz).

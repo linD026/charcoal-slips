@@ -9,7 +9,7 @@ use crate::config::parse_hex;
 use crate::fileops::FileOperation;
 use crate::pdf::BuildStatus;
 use crate::shortcuts::AppAction;
-use crate::ui::panel::active_target_dir;
+use crate::ui::panels::active_target_dir;
 use crate::{CCslipsApp, RightTab};
 use eframe::egui;
 use std::collections::HashSet;

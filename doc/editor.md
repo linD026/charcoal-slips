@@ -1,6 +1,6 @@
 # Virtualized Code Editor Subsystem (`src/editor/`)
 
-`VirtualCodeEditor` replaces `egui::TextEdit::multiline` in `src/ui/central_panel.rs` with a `ropey::Rope`-backed, per-line `Arc<egui::Galley>` virtualized editor so keystrokes scale as `O(1 edited line + ~40 visible lines)` regardless of document size.
+`VirtualCodeEditor` replaces `egui::TextEdit::multiline` in `src/ui/panels/central.rs` with a `ropey::Rope`-backed, per-line `Arc<egui::Galley>` virtualized editor so keystrokes scale as `O(1 edited line + ~40 visible lines)` regardless of document size.
 
 ## Architecture & Modules
 

@@ -5,7 +5,7 @@
 //! Backing search/replace execution lives in [`crate::search`].
 
 use crate::CCslipsApp;
-use crate::ui::panel::{cycle_match_index, render_match_navigator};
+use crate::ui::panels::{cycle_match_index, render_match_navigator};
 use eframe::egui;
 use std::path::Path;
 

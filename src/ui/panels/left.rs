@@ -1,6 +1,6 @@
 use crate::CCslipsApp;
 use crate::fileops::FileOperation;
-use crate::ui::panel::{FoldStripButton, PanelSide, render_collapsible_side_panel};
+use crate::ui::panels::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use eframe::egui;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

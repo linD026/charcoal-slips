@@ -20,7 +20,7 @@ use search::*;
 use fileops::{FileEventKind, FileOperation};
 use pdf::{BuildStatus, PdfViewerState};
 use shortcuts::ShortcutRegistry;
-use ui::settings::SettingsState;
+use ui::windows::settings::SettingsState;
 
 use eframe::egui;
 use std::fs;
@@ -101,7 +101,7 @@ pub struct CCslipsApp {
     // Help & Settings Window States
     pub show_help_window: bool,
     pub settings_state: SettingsState,
-    pub perf_panel: ui::perf::PerfPanelState,
+    pub perf_panel: ui::panels::tabs::perf::PerfPanelState,
     pub frame_was_edit: bool,
 
     // FIle Operation States
@@ -172,7 +172,7 @@ impl CCslipsApp {
             shortcuts: ShortcutRegistry::new(),
             show_help_window: false,
             settings_state: SettingsState::default(),
-            perf_panel: ui::perf::PerfPanelState::default(),
+            perf_panel: ui::panels::tabs::perf::PerfPanelState::default(),
             frame_was_edit: false,
             active_file_op: FileOperation::None,
             file_op_input: String::new(),
