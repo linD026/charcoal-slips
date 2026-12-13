@@ -76,6 +76,7 @@ pub struct TokenSpan {
 pub struct RefLocation {
     pub file: PathBuf,
     pub line: u32,
+    pub char_start: usize,
     pub snippet: String,
 }
 
@@ -215,6 +216,7 @@ impl LatexWorkspaceIndex {
                                     .push(RefLocation {
                                         file: path.clone(),
                                         line: line_1based,
+                                        char_start: c_start,
                                         snippet: snippet
                                             .get_or_insert_with(|| trim_snippet(code_line))
                                             .clone(),
@@ -553,6 +555,7 @@ fn record_token(
             .push(RefLocation {
                 file: file.to_path_buf(),
                 line: line_1based,
+                char_start: c_start,
                 snippet: trim_snippet(code_line),
             });
     }

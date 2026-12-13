@@ -86,6 +86,7 @@ pub struct CCslipsApp {
     pub workspace_intel: WorkspaceIntelState,
     pub active_menu: Option<CompletionMenuState>,
     pub dismissed_prefix: Option<String>,
+    pub hover_card: Option<autocomplete::editor_overlay::HoverCardState>,
 
     pub search_state: SearchState,
 
@@ -160,6 +161,7 @@ impl CCslipsApp {
             pdf_search_has_focus: false,
             active_menu: None,
             dismissed_prefix: None,
+            hover_card: None,
             bib_cache: BibCache::new(),
             label_cache: LabelCache::new(),
             workspace_intel: WorkspaceIntelState::new(),
