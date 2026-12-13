@@ -125,6 +125,17 @@ impl CCslipsApp {
         }
     }
 
+    fn apply_pending_jump(&mut self, ctx: &egui::Context, editor_id: egui::Id) -> bool {
+        if let Some((start, end)) = self.jump_request.take() {
+            self.editor.set_cursor(start, end, false);
+            self.editor.pending_scroll_char = Some((start, Some(egui::Align::Center)));
+            ctx.memory_mut(|m| m.request_focus(editor_id));
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             let editor_id = egui::Id::new("latex_editor");
@@ -138,11 +149,7 @@ impl CCslipsApp {
             if local_jump_request.is_some() {
                 self.jump_request = local_jump_request;
             }
-            if let Some((start, end)) = self.jump_request.take() {
-                self.editor.set_cursor(start, end, false);
-                self.editor.pending_scroll_char = Some((start, Some(egui::Align::Center)));
-                ctx.memory_mut(|m| m.request_focus(editor_id));
-            }
+            self.apply_pending_jump(ctx, editor_id);
 
             let active_theme = self.config.ui.active_theme();
             let syntax_theme = active_theme.syntax.clone();
@@ -200,10 +207,7 @@ impl CCslipsApp {
                 self.draw_autocomplete_popup(ui, &output);
             }
 
-            if let Some((start, end)) = self.jump_request.take() {
-                self.editor.set_cursor(start, end, false);
-                self.editor.pending_scroll_char = Some((start, Some(egui::Align::Center)));
-                ctx.memory_mut(|m| m.request_focus(editor_id));
+            if self.apply_pending_jump(ctx, editor_id) {
                 ctx.request_repaint();
             }
         });

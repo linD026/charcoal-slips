@@ -339,17 +339,19 @@ impl LatexWorkspaceIndex {
     /// - Hovering a specific key inside `\cite{BBBB, AAAA, CCC}` or `\ref{a, b}` returns only that key.
     /// - Hovering the command/brace prefix (e.g. `\cite{` or `\ref{`) returns all keys in that command.
     pub fn hover_target_at_line_col(&self, line: &str, col_char: usize) -> Option<HoverTarget> {
-        self.detect_target_at_line_col(line, col_char, false)
+        self.target_at_line_col(line, col_char, false)
     }
 
     /// Detects the symbol or multi-key citation/ref group at `(line, col_char)` for cursor jumps
     /// (`Ctrl+]` / `Ctrl+Enter`), treating the end boundary of a key (`BBB|`) as inside that key.
     pub fn cursor_target_at_line_col(&self, line: &str, col_char: usize) -> Option<HoverTarget> {
-        self.detect_target_at_line_col(line, col_char, true)
+        self.target_at_line_col(line, col_char, true)
     }
 
-    /// Fast O(local command) slice scan without per-frame regex invocations.
-    fn detect_target_at_line_col(
+    /// Detects the symbol or multi-key citation/ref group at `(line, col_char)` on the live line.
+    ///
+    /// When `inclusive_end` is `true` (cursor jumps), `key|` at the end boundary still selects `key`.
+    pub fn target_at_line_col(
         &self,
         line: &str,
         col_char: usize,
@@ -1003,17 +1005,9 @@ pub fn resolve_asset_path(
 
 fn strip_tex_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'%' {
-            let mut backslashes = 0usize;
-            let mut k = i;
-            while k > 0 && bytes[k - 1] == b'\\' {
-                backslashes += 1;
-                k -= 1;
-            }
-            if backslashes.is_multiple_of(2) {
-                return &line[..i];
-            }
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'%' && !is_escaped_byte(bytes, i) {
+            return &line[..i];
         }
     }
     line

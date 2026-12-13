@@ -309,17 +309,12 @@ impl CCslipsApp {
         let line_idx = self.editor.char_to_line(char_idx);
         let col = char_idx.saturating_sub(self.editor.line_to_char(line_idx));
         let line_text = self.editor.line_str_trimmed(line_idx);
-        let hit = if inclusive_end {
-            self.workspace_intel
-                .latex_index
-                .cursor_target_at_line_col(&line_text, col)
-        } else {
-            self.workspace_intel
-                .latex_index
-                .hover_target_at_line_col(&line_text, col)
-        };
-        if hit.is_some() {
-            return hit;
+        if let Some(hit) = self
+            .workspace_intel
+            .latex_index
+            .target_at_line_col(&line_text, col, inclusive_end)
+        {
+            return Some(hit);
         }
 
         // Multi-line fallback: join up to 5 lines around `line_idx` into a single slice.
@@ -329,18 +324,13 @@ impl CCslipsApp {
             return None;
         }
         let start_char = self.editor.line_to_char(win_start);
-        let end_char = self.editor.line_to_char(win_end) + self.editor.line_len_chars_trimmed(win_end);
+        let end_char =
+            self.editor.line_to_char(win_end) + self.editor.line_len_chars_trimmed(win_end);
         let window_text = self.editor.slice_chars_string(start_char, end_char);
         let flat_line = window_text.replace(['\r', '\n'], " ");
         let flat_col = char_idx.saturating_sub(start_char);
-        if inclusive_end {
-            self.workspace_intel
-                .latex_index
-                .cursor_target_at_line_col(&flat_line, flat_col)
-        } else {
-            self.workspace_intel
-                .latex_index
-                .hover_target_at_line_col(&flat_line, flat_col)
-        }
+        self.workspace_intel
+            .latex_index
+            .target_at_line_col(&flat_line, flat_col, inclusive_end)
     }
 }
