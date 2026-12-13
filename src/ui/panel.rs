@@ -8,7 +8,7 @@ use eframe::egui;
 use std::path::PathBuf;
 
 /// Fixed width (in logical pixels) of a folded side-panel icon strip.
-const FOLDED_STRIP_WIDTH: f32 = 34.0;
+const FOLDED_STRIP_WIDTH: f32 = 52.0;
 
 /// Side of the main window where a collapsible panel is anchored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,53 +51,80 @@ pub fn render_collapsible_side_panel(
     let mut toggled = false;
     let mut strip_clicked = None;
 
+    // `egui 0.27`'s `SidePanel` calls `ui.set_min_width(width_range.min)` *inside* `frame.show`,
+    // which causes any non-zero `frame.inner_margin` to push `rect.max.x` past `panel_rect`
+    // into adjacent right-side panels. Keep the outer `SidePanel` frame margin at zero and apply
+    // visual padding via an inner `Frame` instead.
+    let mut outer_frame = egui::Frame::side_top_panel(&ctx.style());
+    outer_frame.inner_margin = egui::Margin::ZERO;
+
     let inner = if *is_open {
+        let panel_id = egui::Id::new(id);
         let panel = match side {
-            PanelSide::Left => egui::SidePanel::left(id),
-            PanelSide::Right => egui::SidePanel::right(id),
+            PanelSide::Left => egui::SidePanel::left(panel_id),
+            PanelSide::Right => egui::SidePanel::right(panel_id),
         }
         .resizable(true)
         .default_width(*width)
-        .min_width(min_width);
+        .min_width(min_width)
+        .frame(outer_frame);
 
         panel.show(ctx, |ui| {
-            *width = ui.available_width();
-            ui.horizontal(|ui| {
-                match side {
-                    PanelSide::Left => {
-                        if !title.is_empty() {
-                            ui.label(egui::RichText::new(title).strong());
-                        }
-                        add_header_extra(ui);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("◀").on_hover_text("Collapse panel").clicked() {
-                                *is_open = false;
-                                toggled = true;
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        match side {
+                            PanelSide::Left => {
+                                if !title.is_empty() {
+                                    ui.label(egui::RichText::new(title).strong());
+                                }
+                                add_header_extra(ui);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button("◀")
+                                            .on_hover_text("Collapse panel")
+                                            .clicked()
+                                        {
+                                            *is_open = false;
+                                            toggled = true;
+                                        }
+                                    },
+                                );
                             }
-                        });
-                    }
-                    PanelSide::Right => {
-                        if ui.small_button("▶").on_hover_text("Collapse panel").clicked() {
-                            *is_open = false;
-                            toggled = true;
+                            PanelSide::Right => {
+                                if ui
+                                    .small_button("▶")
+                                    .on_hover_text("Collapse panel")
+                                    .clicked()
+                                {
+                                    *is_open = false;
+                                    toggled = true;
+                                }
+                                if !title.is_empty() {
+                                    ui.label(egui::RichText::new(title).strong());
+                                }
+                                add_header_extra(ui);
+                            }
                         }
-                        if !title.is_empty() {
-                            ui.label(egui::RichText::new(title).strong());
-                        }
-                        add_header_extra(ui);
-                    }
-                }
-            });
-            ui.separator();
-            add_body(ui);
+                    });
+                    ui.separator();
+                    add_body(ui);
+                });
         })
     } else {
+        // Use a dedicated Id so the folded strip never overwrites the expanded panel's saved width.
+        let folded_id = egui::Id::new((id, "folded"));
+
         let panel = match side {
-            PanelSide::Left => egui::SidePanel::left(id),
-            PanelSide::Right => egui::SidePanel::right(id),
+            PanelSide::Left => egui::SidePanel::left(folded_id),
+            PanelSide::Right => egui::SidePanel::right(folded_id),
         }
         .resizable(false)
-        .exact_width(FOLDED_STRIP_WIDTH);
+        .exact_width(FOLDED_STRIP_WIDTH)
+        .frame(outer_frame);
 
         let expand_glyph = match side {
             PanelSide::Left => "▶",
@@ -105,33 +132,46 @@ pub fn render_collapsible_side_panel(
         };
 
         panel.show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(4.0);
-                if ui
-                    .small_button(expand_glyph)
-                    .on_hover_text(format!("Expand {}", title))
-                    .clicked()
-                {
-                    *is_open = true;
-                    toggled = true;
-                }
-                if !strip_buttons.is_empty() {
-                    ui.separator();
-                    for (idx, btn) in strip_buttons.iter().enumerate() {
-                        if ui
-                            .selectable_label(btn.active, btn.icon)
-                            .on_hover_text(btn.tooltip)
-                            .clicked()
-                        {
-                            *is_open = true;
-                            toggled = true;
-                            strip_clicked = Some(idx);
-                        }
-                    }
-                }
-            });
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(4.0, 6.0))
+                .show(ui, |ui| {
+                    let inner_w = (FOLDED_STRIP_WIDTH - 8.0).max(24.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(inner_w, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::Center),
+                        |ui| {
+                            ui.add_space(4.0);
+                            if ui
+                                .small_button(expand_glyph)
+                                .on_hover_text(format!("Expand {}", title))
+                                .clicked()
+                            {
+                                *is_open = true;
+                                toggled = true;
+                            }
+                            if !strip_buttons.is_empty() {
+                                ui.separator();
+                                for (idx, btn) in strip_buttons.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(btn.active, btn.icon)
+                                        .on_hover_text(btn.tooltip)
+                                        .clicked()
+                                    {
+                                        *is_open = true;
+                                        toggled = true;
+                                        strip_clicked = Some(idx);
+                                    }
+                                }
+                            }
+                        },
+                    );
+                });
         })
     };
+
+    if *is_open && !toggled {
+        *width = inner.response.rect.width().max(min_width);
+    }
 
     CollapsiblePanelResult {
         response: inner.response,
@@ -152,4 +192,152 @@ pub fn active_target_dir(current_file: Option<&PathBuf>, working_dir: &str) -> P
         }
     }
     PathBuf::from(working_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folded_and_expanded_panels_never_overlap() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+
+        let cases = [
+            (true, true, true),
+            (true, true, false),
+            (true, false, true),
+            (false, true, true),
+            (false, false, false),
+        ];
+
+        let mut left_w = 200.0;
+        let mut right_w = 320.0;
+        let mut pdf_w = 420.0;
+
+        for (left_open, right_open, pdf_open) in cases {
+            let mut l_open = left_open;
+            let mut r_open = right_open;
+            let mut p_open = pdf_open;
+
+            let mut left_rect = egui::Rect::NOTHING;
+            let mut right_rect = egui::Rect::NOTHING;
+            let mut pdf_rect = egui::Rect::NOTHING;
+            let mut central_rect = egui::Rect::NOTHING;
+
+            let _ = ctx.run(raw.clone(), |ctx| {
+                let l_res = render_collapsible_side_panel(
+                    ctx,
+                    "test_left",
+                    PanelSide::Left,
+                    "Workspace",
+                    &mut l_open,
+                    &mut left_w,
+                    160.0,
+                    &[
+                        FoldStripButton {
+                            icon: "📁",
+                            tooltip: "Files",
+                            active: false,
+                        },
+                        FoldStripButton {
+                            icon: "🔍",
+                            tooltip: "Search",
+                            active: false,
+                        },
+                    ],
+                    |_| {},
+                    |ui| {
+                        ui.label("tree");
+                    },
+                );
+                left_rect = l_res.response.rect;
+
+                let r_res = render_collapsible_side_panel(
+                    ctx,
+                    "test_right",
+                    PanelSide::Right,
+                    "",
+                    &mut r_open,
+                    &mut right_w,
+                    260.0,
+                    &[
+                        FoldStripButton {
+                            icon: "🧠",
+                            tooltip: "AI Index",
+                            active: true,
+                        },
+                        FoldStripButton {
+                            icon: "💻",
+                            tooltip: "Terminal",
+                            active: false,
+                        },
+                        FoldStripButton {
+                            icon: "📊",
+                            tooltip: "Monitor",
+                            active: false,
+                        },
+                    ],
+                    |ui| {
+                        ui.label("🧠 AI Index");
+                        ui.label("💻 Terminal");
+                        ui.label("📊 Monitor");
+                    },
+                    |ui| {
+                        ui.label("right body");
+                    },
+                );
+                right_rect = r_res.response.rect;
+
+                let p_res = render_collapsible_side_panel(
+                    ctx,
+                    "test_pdf",
+                    PanelSide::Right,
+                    "📄 PDF",
+                    &mut p_open,
+                    &mut pdf_w,
+                    240.0,
+                    &[FoldStripButton {
+                        icon: "📄",
+                        tooltip: "PDF",
+                        active: false,
+                    }],
+                    |_| {},
+                    |ui| {
+                        ui.label("pdf body");
+                    },
+                );
+                pdf_rect = p_res.response.rect;
+
+                central_rect = egui::CentralPanel::default()
+                    .show(ctx, |ui| {
+                        ui.label("editor");
+                    })
+                    .response
+                    .rect;
+            });
+
+            assert!(
+                left_rect.max.x <= central_rect.min.x + 0.5,
+                "case ({left_open},{right_open},{pdf_open}): left {left_rect:?} overlapped central {central_rect:?}"
+            );
+            assert!(
+                central_rect.max.x <= pdf_rect.min.x + 0.5,
+                "case ({left_open},{right_open},{pdf_open}): central {central_rect:?} overlapped pdf {pdf_rect:?}"
+            );
+            assert!(
+                pdf_rect.max.x <= right_rect.min.x + 0.5,
+                "case ({left_open},{right_open},{pdf_open}): pdf {pdf_rect:?} overlapped right {right_rect:?}"
+            );
+        }
+
+        // Expanded PDF width should still be preserved after folding/unfolding.
+        assert!(pdf_w >= 400.0, "pdf_w drifted to {pdf_w}");
+    }
 }

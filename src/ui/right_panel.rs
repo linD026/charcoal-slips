@@ -299,7 +299,7 @@ impl CCslipsApp {
             "",
             &mut is_open,
             &mut width,
-            200.0,
+            260.0,
             &strip,
             |ui| {
                 let tabs = [
