@@ -5,6 +5,7 @@
 //! (such as `\newcommand{\sys}{...}`) and skipping macro definition lines so jumps
 //! land at the macro **usage** site rather than its preamble/macro definition.
 
+use crate::autocomplete::latex_index::is_escaped_byte;
 use crate::fileops::collect_workspace_files;
 use crate::pdf::synctex::{InverseJumpResult, WordContext};
 use std::collections::{HashMap, HashSet};
@@ -452,16 +453,6 @@ fn project_latex_source(
     }
 }
 
-fn is_escaped_backslash(bytes: &[u8], pos: usize) -> bool {
-    let mut count = 0usize;
-    let mut cur = pos;
-    while cur > 0 && bytes[cur - 1] == b'\\' {
-        count += 1;
-        cur -= 1;
-    }
-    count % 2 == 1
-}
-
 fn read_command_name(source: &str, start: usize) -> (&str, usize) {
     let bytes = source.as_bytes();
     let mut end = start;
@@ -479,7 +470,7 @@ fn skip_ws_and_comments(source: &str, mut idx: usize) -> usize {
         };
         if ch.is_whitespace() {
             idx += ch.len_utf8();
-        } else if ch == '%' && !is_escaped_backslash(bytes, idx) {
+        } else if ch == '%' && !is_escaped_byte(bytes, idx) {
             while idx < bytes.len() && bytes[idx] != b'\n' {
                 idx += 1;
             }
@@ -507,7 +498,7 @@ fn advance_if_comment_or_newline(
         *idx += ch_len;
         return true;
     }
-    if ch == '%' && !is_escaped_backslash(bytes, *idx) {
+    if ch == '%' && !is_escaped_byte(bytes, *idx) {
         *in_comment = true;
         *idx += ch_len;
         return true;
