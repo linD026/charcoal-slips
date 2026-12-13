@@ -32,14 +32,6 @@ pub enum BuildStatus {
     Failed(String),
 }
 
-/// Active zoom policy for the PDF viewport.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ZoomMode {
-    FitWidth,
-    FitPage,
-    Custom(f32),
-}
-
 /// Lazily extracted character geometry and links for a single PDF page.
 #[derive(Clone, Debug)]
 pub struct PageMetadata {
@@ -61,8 +53,8 @@ pub struct PdfViewerState {
     pub build_status: BuildStatus,
     pub waiting_for_build: bool,
 
-    pub zoom_mode: ZoomMode,
-    pub effective_zoom: f32,
+    /// Active PDF zoom scale (`px / pt`), defaulting to `1.0` (100%).
+    pub zoom: f32,
     pub zoom_debounce_deadline: Option<Instant>,
     pub pending_cursor_anchor: Option<(usize, PdfPoint, egui::Pos2)>,
 
@@ -115,8 +107,7 @@ impl PdfViewerState {
             last_error: None,
             build_status: BuildStatus::Idle,
             waiting_for_build: false,
-            zoom_mode: ZoomMode::FitWidth,
-            effective_zoom: 1.0,
+            zoom: 1.0,
             zoom_debounce_deadline: None,
             pending_cursor_anchor: None,
             current_page: 0,
@@ -328,31 +319,9 @@ impl PdfViewerState {
         }
     }
 
-    /// Resolves the logical zoom scale (`px / pt`) from the active `ZoomMode` and viewport size.
-    pub fn compute_effective_zoom(&self, viewport_size: egui::Vec2) -> f32 {
-        let (ref_w, ref_h) = self
-            .page_sizes
-            .get(self.current_page)
-            .copied()
-            .or_else(|| self.page_sizes.first().copied())
-            .unwrap_or((612.0, 792.0));
-
-        let avail_w = (viewport_size.x - 28.0).max(120.0);
-        let avail_h = (viewport_size.y - 24.0).max(120.0);
-
-        match self.zoom_mode {
-            ZoomMode::FitWidth => (avail_w / ref_w.max(1.0)).clamp(0.25, 5.0),
-            ZoomMode::FitPage => ((avail_w / ref_w.max(1.0)).min(avail_h / ref_h.max(1.0))).clamp(0.25, 5.0),
-            ZoomMode::Custom(z) => z.clamp(0.25, 5.0),
-        }
-    }
-
-    /// Updates `zoom_mode` immediately for 60 FPS texture scaling and arms the re-render debounce.
-    pub fn request_zoom_change(&mut self, new_mode: ZoomMode) {
-        self.zoom_mode = match new_mode {
-            ZoomMode::Custom(z) => ZoomMode::Custom(z.clamp(0.25, 5.0)),
-            other => other,
-        };
+    /// Updates `zoom` immediately for 60 FPS texture scaling and arms the re-render debounce.
+    pub fn request_zoom_change(&mut self, new_zoom: f32) {
+        self.zoom = new_zoom.clamp(0.25, 5.0);
         self.zoom_debounce_deadline =
             Some(Instant::now() + Duration::from_millis(ZOOM_DEBOUNCE_MS));
     }
@@ -683,11 +652,15 @@ mod tests {
         let mut val = serde_json::to_value(&default_cfg).unwrap();
         val["build"].as_object_mut().unwrap().remove("pdf_path");
         val["build"].as_object_mut().unwrap().remove("pdfium_lib_path");
+        val["ui"].as_object_mut().unwrap().remove("show_left_panel");
+        val["ui"].as_object_mut().unwrap().remove("show_right_panel");
         val["ui"].as_object_mut().unwrap().remove("show_pdf_panel");
         val["ui"].as_object_mut().unwrap().remove("pdf_panel_width");
 
         let parsed: crate::config::CCslipsConfig = serde_json::from_value(val).unwrap();
         assert_eq!(parsed.build.pdf_path.as_deref(), Some("main.pdf"));
+        assert!(parsed.ui.show_left_panel);
+        assert!(parsed.ui.show_right_panel);
         assert!(parsed.ui.show_pdf_panel);
         assert!((parsed.ui.pdf_panel_width - 420.0).abs() < 1e-4);
     }

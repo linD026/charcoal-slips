@@ -1,5 +1,6 @@
 use crate::CCslipsApp;
 use crate::fileops::FileOperation;
+use crate::ui::panel::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use eframe::egui;
 use std::collections::HashSet;
 use std::fs;
@@ -102,49 +103,34 @@ pub fn render_dir_tree(
 }
 
 impl CCslipsApp {
+    /// Renders the collapsible Workspace / Search-and-Replace left panel.
     pub fn render_left_panel(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("left_panel")
-            .resizable(true)
-            .default_width(self.config.ui.left_panel_width)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.heading("Workspace");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let target_dir = if let Some(current) = &self.current_file {
-                            if current.is_dir() {
-                                current.clone()
-                            } else if let Some(parent) = current.parent() {
-                                parent.to_path_buf()
-                            } else {
-                                PathBuf::from(&self.config.build.working_directory)
-                            }
-                        } else {
-                            PathBuf::from(&self.config.build.working_directory)
-                        };
+        let mut is_open = self.config.ui.show_left_panel;
+        let mut width = self.config.ui.left_panel_width;
+        let strip = [
+            FoldStripButton {
+                icon: "📁",
+                tooltip: "Workspace Files",
+                active: false,
+            },
+            FoldStripButton {
+                icon: "🔍",
+                tooltip: "Find & Replace",
+                active: self.search_state.is_active,
+            },
+        ];
 
-                        if ui.button("🗑").on_hover_text("Delete Items").clicked() {
-                            self.active_file_op = FileOperation::Delete(HashSet::new());
-                        }
-                        if ui
-                            .button("📁+")
-                            .on_hover_text("New Folder in Current Dir")
-                            .clicked()
-                        {
-                            self.active_file_op = FileOperation::CreateDir(target_dir.clone());
-                            self.file_op_input.clear();
-                        }
-                        if ui
-                            .button("📄+")
-                            .on_hover_text("New File in Current Dir")
-                            .clicked()
-                        {
-                            self.active_file_op = FileOperation::CreateFile(target_dir);
-                            self.file_op_input.clear();
-                        }
-                    });
-                });
-                ui.separator();
-
+        let res = render_collapsible_side_panel(
+            ctx,
+            "left_panel",
+            PanelSide::Left,
+            "Workspace",
+            &mut is_open,
+            &mut width,
+            160.0,
+            &strip,
+            |_ui| {},
+            |ui| {
                 if self.search_state.is_active {
                     egui::TopBottomPanel::bottom("search_replace_panel")
                         .resizable(false)
@@ -179,6 +165,17 @@ impl CCslipsApp {
                         }
                     });
                 });
-            });
+            },
+        );
+
+        self.config.ui.show_left_panel = is_open;
+        self.config.ui.left_panel_width = width;
+        if res.strip_clicked == Some(1) {
+            self.search_state.is_active = true;
+            self.search_state.focus_find = true;
+        }
+        if res.toggled {
+            self.save_config();
+        }
     }
 }

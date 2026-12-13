@@ -5,9 +5,10 @@
 //! text selection, search highlights, link navigation, and inverse SyncTeX.
 
 use crate::CCslipsApp;
+use crate::pdf::BuildStatus;
 use crate::pdf::transform::{PageTransform, PdfPoint, quantize_scale};
 use crate::pdf::worker::LinkTarget;
-use crate::pdf::{BuildStatus, ZoomMode};
+use crate::ui::panel::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use eframe::egui;
 
 const PAGE_GAP_PX: f32 = 12.0;
@@ -27,35 +28,53 @@ struct PageLayout {
 }
 
 impl CCslipsApp {
-    /// Polls the PDF worker, draws the resizable PDF `SidePanel`, and tracks hover/focus state
-    /// for context-aware `Ctrl+F` and `Ctrl+C` routing.
+    /// Polls the PDF worker, draws the collapsible PDF `SidePanel` (or slim `📄` strip when
+    /// folded), and tracks hover/focus state for context-aware `Ctrl+F` and `Ctrl+C` routing.
     pub fn render_pdf_panel(&mut self, ctx: &egui::Context) {
         self.pdf_state.poll_worker(ctx);
 
-        if !self.config.ui.show_pdf_panel {
-            self.pdf_panel_hovered = false;
-            self.pdf_search_has_focus = false;
-            return;
-        }
+        let mut is_open = self.config.ui.show_pdf_panel;
+        let mut width = self.config.ui.pdf_panel_width;
+        let strip = [FoldStripButton {
+            icon: "📄",
+            tooltip: "PDF Preview",
+            active: false,
+        }];
 
         // Rendered after `right_panel` so `egui` places it immediately to the left of `right_panel`.
-        let panel_resp = egui::SidePanel::right("pdf_panel")
-            .resizable(true)
-            .default_width(self.config.ui.pdf_panel_width)
-            .min_width(240.0)
-            .show(ctx, |ui| {
-                self.config.ui.pdf_panel_width = ui.available_width();
+        let res = render_collapsible_side_panel(
+            ctx,
+            "pdf_panel",
+            PanelSide::Right,
+            "📄 PDF",
+            &mut is_open,
+            &mut width,
+            240.0,
+            &strip,
+            |_ui| {},
+            |ui| {
                 self.render_pdf_search_bar(ui);
                 self.render_pdf_status_banners(ui);
                 self.render_pdf_viewport(ui);
-            });
+            },
+        );
 
-        self.pdf_panel_hovered = panel_resp.response.hovered()
-            || ctx.input(|i| {
-                i.pointer
-                    .hover_pos()
-                    .is_some_and(|p| panel_resp.response.rect.contains(p))
-            });
+        self.config.ui.show_pdf_panel = is_open;
+        self.config.ui.pdf_panel_width = width;
+        if res.toggled {
+            self.save_config();
+        }
+
+        self.pdf_panel_hovered = is_open
+            && (res.response.hovered()
+                || ctx.input(|i| {
+                    i.pointer
+                        .hover_pos()
+                        .is_some_and(|p| res.response.rect.contains(p))
+                }));
+        if !is_open {
+            self.pdf_search_has_focus = false;
+        }
     }
 
     /// Renders the inline PDF search bar when active (`Ctrl+F` or global toolbar 🔍).
@@ -221,7 +240,7 @@ impl CCslipsApp {
             }
         });
 
-        let old_scale = self.pdf_state.effective_zoom;
+        let old_scale = self.pdf_state.zoom;
         let scroll_id = egui::Id::new("pdf_scroll_area");
         let prev_scroll_offset = egui::scroll_area::State::load(ui.ctx(), scroll_id)
             .map(|s| s.offset)
@@ -259,11 +278,10 @@ impl CCslipsApp {
                 }
             }
             let new_zoom = (old_scale * factor).clamp(0.25, 5.0);
-            self.pdf_state.request_zoom_change(ZoomMode::Custom(new_zoom));
+            self.pdf_state.request_zoom_change(new_zoom);
         }
 
-        let scale = self.pdf_state.compute_effective_zoom(avail_size);
-        self.pdf_state.effective_zoom = scale;
+        let scale = self.pdf_state.zoom;
 
         let max_content_width = self
             .pdf_state

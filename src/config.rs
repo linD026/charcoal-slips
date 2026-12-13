@@ -124,8 +124,8 @@ pub struct EditorConfig {
     pub label_cmds: Vec<String>,
 }
 
-/// Preserves backward compatibility with legacy configs missing `show_pdf_panel`.
-fn default_show_pdf_panel() -> bool {
+/// Default `true` flag for collapsible panel visibility fields omitted in legacy configs.
+fn default_true() -> bool {
     true
 }
 
@@ -140,7 +140,11 @@ pub struct UiConfig {
     pub right_panel_width: f32,
     #[serde(default = "default_pdf_panel_width")]
     pub pdf_panel_width: f32,
-    #[serde(default = "default_show_pdf_panel")]
+    #[serde(default = "default_true")]
+    pub show_left_panel: bool,
+    #[serde(default = "default_true")]
+    pub show_right_panel: bool,
+    #[serde(default = "default_true")]
     pub show_pdf_panel: bool,
     pub zoom_factor: f32,
     pub dark_mode: bool,
@@ -533,7 +537,9 @@ impl Default for CCslipsConfig {
                 left_panel_width: 200.0,
                 right_panel_width: 320.0,
                 pdf_panel_width: default_pdf_panel_width(),
-                show_pdf_panel: default_show_pdf_panel(),
+                show_left_panel: default_true(),
+                show_right_panel: default_true(),
+                show_pdf_panel: default_true(),
                 zoom_factor: 1.0,
                 dark_mode: true,
                 light_theme: default_light_theme,

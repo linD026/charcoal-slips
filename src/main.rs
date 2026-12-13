@@ -26,7 +26,7 @@ use std::time::{Instant, SystemTime};
 
 pub const CONFIG_PATH: &str = "config_charcoal_slips.json";
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum RightTab {
     Index,
     Terminal,
@@ -246,6 +246,7 @@ impl eframe::App for CCslipsApp {
         if let Ok(entry) = self.rx_ai.try_recv() {
             if entry.ai_summary.starts_with("Error:") {
                 self.append_log(&format!("[AI] ❌ Failed: {}", entry.ai_summary));
+                self.config.ui.show_right_panel = true;
                 self.active_right_tab = RightTab::Terminal;
             } else {
                 self.append_log(&format!("[AI] ✅ Generated index '{}'", entry.ai_summary));
@@ -270,6 +271,7 @@ impl eframe::App for CCslipsApp {
                     } else {
                         self.append_log(&format!("[ERROR] ❌ Build Failed: {}", status_text));
                         self.pdf_state.build_status = BuildStatus::Failed(status_text);
+                        self.config.ui.show_right_panel = true;
                         self.active_right_tab = RightTab::Terminal;
                     }
                     if !stdout.is_empty() {
@@ -282,6 +284,7 @@ impl eframe::App for CCslipsApp {
                 BuildEvent::SpawnError(err) => {
                     self.append_log(&format!("[ERROR] ❌ Pipeline failed: {}", err));
                     self.pdf_state.build_status = BuildStatus::Failed(err);
+                    self.config.ui.show_right_panel = true;
                     self.active_right_tab = RightTab::Terminal;
                 }
             }

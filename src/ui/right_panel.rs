@@ -1,5 +1,6 @@
 use crate::config::parse_hex;
 use crate::syntax_highlights::highlight_logs;
+use crate::ui::panel::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use crate::{CCslipsApp, RightTab};
 use eframe::egui;
 
@@ -263,49 +264,58 @@ impl CCslipsApp {
         }
     }
 
+    /// Renders the collapsible AI Index / Terminal / Monitor right panel.
     pub fn render_right_panel(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("right_panel")
-            .resizable(true)
-            .default_width(self.config.ui.right_panel_width)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let is_index = self.active_right_tab == RightTab::Index;
-                    let is_term = self.active_right_tab == RightTab::Terminal;
-                    let is_monitor = self.active_right_tab == RightTab::Monitor;
+        let mut is_open = self.config.ui.show_right_panel;
+        let mut width = self.config.ui.right_panel_width;
+        let active_tab = std::cell::Cell::new(self.active_right_tab);
 
-                    let index_text = if is_index {
-                        egui::RichText::new("🧠 AI Index").strong()
+        let strip = [
+            FoldStripButton {
+                icon: "🧠",
+                tooltip: "AI Index",
+                active: active_tab.get() == RightTab::Index,
+            },
+            FoldStripButton {
+                icon: "💻",
+                tooltip: "Terminal",
+                active: active_tab.get() == RightTab::Terminal,
+            },
+            FoldStripButton {
+                icon: "📊",
+                tooltip: "Monitor",
+                active: active_tab.get() == RightTab::Monitor,
+            },
+        ];
+
+        let res = render_collapsible_side_panel(
+            ctx,
+            "right_panel",
+            PanelSide::Right,
+            "",
+            &mut is_open,
+            &mut width,
+            200.0,
+            &strip,
+            |ui| {
+                let tabs = [
+                    (RightTab::Index, "🧠 AI Index"),
+                    (RightTab::Terminal, "💻 Terminal"),
+                    (RightTab::Monitor, "📊 Monitor"),
+                ];
+                for (tab, label) in tabs {
+                    let text = if active_tab.get() == tab {
+                        egui::RichText::new(label).strong()
                     } else {
-                        egui::RichText::new("🧠 AI Index").weak()
+                        egui::RichText::new(label).weak()
                     };
-                    if ui.add(egui::Button::new(index_text).frame(false)).clicked() {
-                        self.active_right_tab = RightTab::Index;
+                    if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                        active_tab.set(tab);
                     }
-
-                    let term_text = if is_term {
-                        egui::RichText::new("💻 Terminal").strong()
-                    } else {
-                        egui::RichText::new("💻 Terminal").weak()
-                    };
-                    if ui.add(egui::Button::new(term_text).frame(false)).clicked() {
-                        self.active_right_tab = RightTab::Terminal;
-                    }
-
-                    let monitor_text = if is_monitor {
-                        egui::RichText::new("📊 Monitor").strong()
-                    } else {
-                        egui::RichText::new("📊 Monitor").weak()
-                    };
-                    if ui
-                        .add(egui::Button::new(monitor_text).frame(false))
-                        .clicked()
-                    {
-                        self.active_right_tab = RightTab::Monitor;
-                    }
-                });
-                ui.separator();
-
-                match self.active_right_tab {
+                }
+            },
+            |ui| {
+                match active_tab.get() {
                     RightTab::Index => {
                         self.render_ai_index_tab(ui);
                     }
@@ -408,6 +418,22 @@ impl CCslipsApp {
                         });
                     }
                 }
-            });
+            },
+        );
+
+        self.config.ui.show_right_panel = is_open;
+        self.config.ui.right_panel_width = width;
+        if let Some(idx) = res.strip_clicked {
+            self.active_right_tab = match idx {
+                0 => RightTab::Index,
+                1 => RightTab::Terminal,
+                _ => RightTab::Monitor,
+            };
+        } else {
+            self.active_right_tab = active_tab.get();
+        }
+        if res.toggled {
+            self.save_config();
+        }
     }
 }

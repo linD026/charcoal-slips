@@ -85,6 +85,8 @@ impl CCslipsApp {
                     self.config.ui.left_panel_width = ui_state.left_panel_width;
                     self.config.ui.right_panel_width = ui_state.right_panel_width;
                     self.config.ui.pdf_panel_width = ui_state.pdf_panel_width;
+                    self.config.ui.show_left_panel = ui_state.show_left_panel;
+                    self.config.ui.show_right_panel = ui_state.show_right_panel;
                     self.config.ui.show_pdf_panel = ui_state.show_pdf_panel;
                     self.config.ui.zoom_factor = ui_state.zoom_factor;
                     self.config.ui.dark_mode = ui_state.dark_mode;
@@ -538,6 +540,7 @@ impl CCslipsApp {
                             self.pdf_state.search_open = true;
                             self.pdf_state.focus_search_input = true;
                         } else {
+                            self.config.ui.show_left_panel = true;
                             self.search_state.is_active = true;
                             self.search_state.focus_find = true;
                             if let Some(state) = egui::TextEdit::load_state(ctx, editor_id) {

@@ -10,4 +10,4 @@ pub mod synctex;
 pub mod transform;
 pub mod worker;
 
-pub use state::{BuildStatus, PdfViewerState, ZoomMode};
+pub use state::{BuildStatus, PdfViewerState};
