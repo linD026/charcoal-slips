@@ -161,6 +161,7 @@ impl Default for CCslipsConfig {
             "\\nameref",
             "\\bibliographystyle",
             "\\bibliography",
+            "\\input",
             // custom
             "\\para",
             "\\TODO",
