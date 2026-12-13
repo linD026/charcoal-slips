@@ -31,35 +31,50 @@ pub fn quantize_scale(scale: f32) -> u32 {
     (scale.clamp(0.1, 12.0) * 100.0).round() as u32
 }
 
-/// Bidirectional coordinate transform between PDF points (bottom-left origin)
+/// Bidirectional coordinate transform between PDF points (bottom-left origin,
+/// shifted by any non-zero `CropBox` origin), SyncTeX points (top-left origin),
 /// and `egui` screen logical pixels (top-left origin).
 #[derive(Clone, Copy, Debug)]
 pub struct PageTransform {
     pub page_rect: egui::Rect,
     pub scale: f32,
+    pub crop_origin: PdfPoint,
 }
 
 impl PageTransform {
     /// Builds a transform for a rendered page rectangle given the page's width in PDF points.
     pub fn new(page_rect: egui::Rect, page_width_pt: f32) -> Self {
+        Self::with_crop_origin(page_rect, page_width_pt, PdfPoint { x: 0.0, y: 0.0 })
+    }
+
+    /// Builds a transform accounting for a non-zero PDF `CropBox` `(left, bottom)` origin.
+    pub fn with_crop_origin(
+        page_rect: egui::Rect,
+        page_width_pt: f32,
+        crop_origin: PdfPoint,
+    ) -> Self {
         let scale = if page_width_pt > 0.0 {
             page_rect.width() / page_width_pt
         } else {
             1.0
         };
-        Self { page_rect, scale }
+        Self {
+            page_rect,
+            scale,
+            crop_origin,
+        }
     }
 
     /// Projects a point from PDF user space (bottom-left origin) to `egui` screen coordinates.
     pub fn pdf_to_screen(&self, pdf_pt: PdfPoint) -> egui::Pos2 {
         // Flip Y relative to `page_rect.bottom()` because PDF Y grows upward while screen Y grows downward.
         egui::pos2(
-            self.page_rect.left() + pdf_pt.x * self.scale,
-            self.page_rect.bottom() - pdf_pt.y * self.scale,
+            self.page_rect.left() + (pdf_pt.x - self.crop_origin.x) * self.scale,
+            self.page_rect.bottom() - (pdf_pt.y - self.crop_origin.y) * self.scale,
         )
     }
 
-    /// Projects a point from `egui` screen coordinates back into PDF user-space points.
+    /// Projects a point from `egui` screen coordinates back into PDF user-space points (bottom-left origin).
     pub fn screen_to_pdf(&self, pos: egui::Pos2) -> PdfPoint {
         let inv = if self.scale > 0.0 {
             1.0 / self.scale
@@ -67,9 +82,22 @@ impl PageTransform {
             1.0
         };
         PdfPoint {
-            x: (pos.x - self.page_rect.left()) * inv,
-            y: (self.page_rect.bottom() - pos.y) * inv,
+            x: self.crop_origin.x + (pos.x - self.page_rect.left()) * inv,
+            y: self.crop_origin.y + (self.page_rect.bottom() - pos.y) * inv,
         }
+    }
+
+    /// Projects an `egui` screen coordinate directly into SyncTeX coordinates (top-left origin, points).
+    pub fn screen_to_synctex(&self, pos: egui::Pos2) -> (f32, f32) {
+        let inv = if self.scale > 0.0 {
+            1.0 / self.scale
+        } else {
+            1.0
+        };
+        (
+            (pos.x - self.page_rect.left()) * inv,
+            (pos.y - self.page_rect.top()) * inv,
+        )
     }
 
     /// Converts a PDF rectangle (`top >= bottom`) into an `egui::Rect` (`top <= bottom`).
@@ -102,6 +130,23 @@ mod tests {
         let back = tx.screen_to_pdf(screen);
         assert!((back.x - pt.x).abs() < 1e-4);
         assert!((back.y - pt.y).abs() < 1e-4);
+
+        let (sx, sy) = tx.screen_to_synctex(egui::pos2(160.0, 150.0));
+        assert!((sx - 120.0).abs() < 1e-4);
+        assert!((sy - 200.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn crop_origin_offsets_pdf_projection() {
+        let page_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 700.0));
+        let tx = PageTransform::with_crop_origin(
+            page_rect,
+            500.0,
+            PdfPoint { x: 50.0, y: 40.0 },
+        );
+        let screen = tx.pdf_to_screen(PdfPoint { x: 50.0, y: 40.0 });
+        assert!((screen.x - 0.0).abs() < 1e-4);
+        assert!((screen.y - 700.0).abs() < 1e-4);
     }
 
     #[test]

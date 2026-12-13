@@ -3,7 +3,17 @@ use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use eframe::egui;
 use std::fs;
 use std::mem::size_of;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Returns `true` for regular workspace files outside hidden dot-directories (e.g. `.git`, `.ccslips`)
+/// and build artifacts (`target`).
+fn is_searchable_workspace_file(path: &Path) -> bool {
+    path.is_file()
+        && !path.components().any(|c| {
+            let s = c.as_os_str().to_string_lossy();
+            (s.starts_with('.') && s != ".") || s == "target"
+        })
+}
 
 #[derive(Default, Clone, PartialEq)]
 pub struct SearchResult {
@@ -89,7 +99,7 @@ impl CCslipsApp {
 
             for entry in sorted_entries {
                 let path = entry.path();
-                if path.is_file() && !path.to_string_lossy().contains(".git") {
+                if is_searchable_workspace_file(path) {
                     // Use the live memory buffer if this is the currently open file!
                     let content = if current_path.as_ref() == Some(&path.to_path_buf()) {
                         self.editor_text.clone()
@@ -253,7 +263,7 @@ impl CCslipsApp {
             let walker = walkdir::WalkDir::new(&self.config.build.working_directory);
             for entry in walker.into_iter().flatten() {
                 let path = entry.path();
-                if path.is_file() && !path.to_string_lossy().contains(".git") {
+                if is_searchable_workspace_file(path) {
                     if let Ok(content) = fs::read_to_string(path) {
                         if content.contains(query) {
                             let new_content = content.replace(query, replace_with);

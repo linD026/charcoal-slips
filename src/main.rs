@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Instant, SystemTime};
 
-pub const CONFIG_PATH: &str = "config_charcoal_slips.json";
+pub const CONFIG_PATH: &str = ".ccslips/config_charcoal_slips.json";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum RightTab {
@@ -105,37 +105,37 @@ pub struct CCslipsApp {
 
 impl CCslipsApp {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+        let config_path = PathBuf::from(CONFIG_PATH);
+
         let mut config_parse_error = false;
         let mut startup_err: Option<String> = None;
-        let config = match fs::read_to_string(CONFIG_PATH) {
+        let config = match fs::read_to_string(&config_path) {
             Ok(data) => match serde_json::from_str(&data) {
                 Ok(cfg) => cfg,
                 Err(err) => {
                     config_parse_error = true;
                     startup_err = Some(format!(
                         "[CONFIG] ❌ Failed to parse {}: {} (using defaults without overwriting file)",
-                        CONFIG_PATH, err
+                        config_path.display(),
+                        err
                     ));
                     CCslipsConfig::default()
                 }
             },
             Err(_) => {
                 let default_cfg = CCslipsConfig::default();
-                let _ = fs::write(
-                    CONFIG_PATH,
-                    serde_json::to_string_pretty(&default_cfg).unwrap_or_default(),
-                );
+                let _ = actions::write_config_to_path(&config_path, &default_cfg);
                 default_cfg
             }
         };
-        let config_mtime = fs::metadata(CONFIG_PATH).and_then(|m| m.modified()).ok();
+        let config_mtime = fs::metadata(&config_path).and_then(|m| m.modified()).ok();
 
         let (tx_ai, rx_ai) = channel();
         let (tx_build, rx_build) = channel();
 
         let mut app = Self {
             config,
-            config_path: PathBuf::from(CONFIG_PATH),
+            config_path,
             config_mtime,
             config_parse_error,
             last_config_check: Instant::now(),
@@ -313,10 +313,23 @@ impl eframe::App for CCslipsApp {
                 PathBuf::from(&self.config.build.working_directory).join(&inv.file)
             };
             self.open_file(target_path, true);
-            let char_idx = self.line_col_to_char_index(
+            let mut char_idx = self.line_col_to_char_index(
                 inv.line.saturating_sub(1) as usize,
                 inv.column.saturating_sub(1) as usize,
             );
+            if !inv.used_fallback {
+                // SyncTeX inverse hits can land mid-word; step back to the start of that word on the line.
+                let chars: Vec<char> = self.editor_text.chars().collect();
+                while char_idx > 0 {
+                    let prev = chars[char_idx - 1];
+                    if prev.is_alphanumeric() || prev == '_' || prev == '-' {
+                        char_idx -= 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            // Place cursor at the start of the matched word/sentence without selecting text.
             self.jump_request = Some((char_idx, char_idx));
             ctx.memory_mut(|m| m.request_focus(editor_id));
         }

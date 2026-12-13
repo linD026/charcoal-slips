@@ -243,27 +243,6 @@ impl CCslipsApp {
         }
     }
 
-    /// Converts the active `latex_editor` cursor offset into 1-based `(line, col)` and jumps the PDF.
-    pub fn trigger_forward_synctex_from_editor(&mut self, ctx: &egui::Context, editor_id: egui::Id) {
-        let Some(tex_file) = self.current_file.clone() else {
-            self.pdf_state.synctex.status_msg = Some("Open a .tex file first".to_string());
-            return;
-        };
-        let cursor_char_idx = egui::TextEdit::load_state(ctx, editor_id)
-            .and_then(|s| s.cursor.char_range())
-            .map(|r| r.primary.index)
-            .unwrap_or(0);
-        let (line_0, col_0) = self.char_index_to_line_col(cursor_char_idx);
-        let build_dir = PathBuf::from(&self.config.build.working_directory);
-        self.config.ui.show_pdf_panel = true;
-        self.pdf_state.trigger_forward_synctex(
-            &tex_file,
-            line_0 as u32 + 1,
-            col_0 as u32 + 1,
-            Some(&build_dir),
-        );
-    }
-
     /// Spawns `build.command` asynchronously on a background thread and updates `pdf_state.build_status`.
     pub fn execute_build(&mut self, ctx: &egui::Context) {
         if self.pdf_state.build_status == BuildStatus::Compiling {
@@ -661,10 +640,6 @@ impl CCslipsApp {
                 self.search_state.matches.clear();
                 ctx.memory_mut(|mem| mem.request_focus(editor_id));
             }
-        }
-
-        if self.shortcuts.check_action(ctx, AppAction::ForwardSyncTeX) {
-            self.trigger_forward_synctex_from_editor(ctx, editor_id);
         }
 
         if self.shortcuts.check_action(ctx, AppAction::BoldText) {

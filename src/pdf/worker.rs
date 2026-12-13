@@ -85,6 +85,7 @@ pub enum WorkerEvent {
         generation: u64,
         path: PathBuf,
         page_sizes: Vec<(f32, f32)>,
+        page_crop_origins: Vec<(f32, f32)>,
     },
     DocumentError {
         generation: u64,
@@ -372,12 +373,23 @@ fn run_pdfium_session(
                                 .iter()
                                 .map(|p| (p.width().value, p.height().value))
                                 .collect();
+                            let page_crop_origins: Vec<(f32, f32)> = loaded
+                                .pages()
+                                .iter()
+                                .map(|p| {
+                                    p.boundaries()
+                                        .crop()
+                                        .map(|b| (b.bounds.left().value, b.bounds.bottom().value))
+                                        .unwrap_or((0.0, 0.0))
+                                })
+                                .collect();
                             doc = Some(loaded);
                             doc_generation = generation;
                             let _ = tx_evt.send(WorkerEvent::DocumentLoaded {
                                 generation,
                                 path,
                                 page_sizes,
+                                page_crop_origins,
                             });
                             ctx.request_repaint();
                         }

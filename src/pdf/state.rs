@@ -21,8 +21,6 @@ const MAX_TEXTURE_CACHE_PAGES: usize = 24;
 const MAX_UPLOADS_PER_FRAME: usize = 2;
 /// Wait for active zoom gestures to settle before queuing crisp high-DPI renders.
 const ZOOM_DEBOUNCE_MS: u64 = 120;
-/// Duration of the SyncTeX forward-search pulse highlight.
-const SYNCTEX_PULSE_SECS: f32 = 1.5;
 
 /// Asynchronous LaTeX build status displayed in the global toolbar and PDF panel.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,21 +195,19 @@ impl MonitoredResource for PdfMetadataCache {
     }
 }
 
-/// Cached SyncTeX sidecar parser state and active forward-search pulse animation.
+/// Cached SyncTeX sidecar parser state for PDF -> Editor lookup.
 #[derive(Default)]
 pub struct PdfSyncTeXState {
     pub cache: SyncTeXCache,
     pub loaded: bool,
-    pub highlight: Option<(usize, PdfBox, Instant)>,
     pub status_msg: Option<String>,
     pub pending_inverse_jump: Option<InverseJumpResult>,
 }
 
 impl PdfSyncTeXState {
-    /// Resets the cached SyncTeX sidecar parser state and clears any active pulse highlight.
+    /// Resets the cached SyncTeX sidecar parser state and clears status messages.
     pub fn clear(&mut self) {
         self.cache = SyncTeXCache::default();
-        self.highlight = None;
         self.status_msg = None;
         self.loaded = false;
     }
@@ -257,6 +253,7 @@ pub struct PdfViewerState {
     pub doc_generation: u64,
     pub loaded_generation: u64,
     pub page_sizes: Vec<(f32, f32)>,
+    pub page_crop_origins: Vec<(f32, f32)>,
     pub last_error: Option<String>,
     pub build_status: BuildStatus,
     pub waiting_for_build: bool,
@@ -298,6 +295,7 @@ impl PdfViewerState {
             doc_generation: 0,
             loaded_generation: 0,
             page_sizes: Vec::new(),
+            page_crop_origins: Vec::new(),
             last_error: None,
             build_status: BuildStatus::Idle,
             waiting_for_build: false,
@@ -360,10 +358,11 @@ impl PdfViewerState {
         if self.doc_path.is_some() || self.last_error.is_none() {
             self.doc_path = None;
             self.page_sizes.clear();
+            self.page_crop_origins.clear();
             self.texture_cache.clear();
             self.metadata_cache.clear();
             self.last_error = Some(
-                "No built PDF configured. Set `build.pdf_path` in config_charcoal_slips.json."
+                "No built PDF configured. Set `build.pdf_path` in Settings (.ccslips/config_charcoal_slips.json)."
                     .to_string(),
             );
         }
@@ -384,6 +383,7 @@ impl PdfViewerState {
                     generation,
                     path,
                     page_sizes,
+                    page_crop_origins,
                 } => {
                     if generation < self.doc_generation {
                         continue;
@@ -409,6 +409,7 @@ impl PdfViewerState {
                     self.loaded_generation = generation;
                     self.doc_path = Some(path);
                     self.page_sizes = page_sizes;
+                    self.page_crop_origins = page_crop_origins;
                     self.last_error = None;
 
                     if self.current_page >= self.page_sizes.len() {
@@ -497,14 +498,6 @@ impl PdfViewerState {
 
         if !self.texture_cache.pending_uploads.is_empty() {
             ctx.request_repaint();
-        }
-
-        if let Some((_, _, started)) = self.synctex.highlight {
-            if started.elapsed().as_secs_f32() < SYNCTEX_PULSE_SECS {
-                ctx.request_repaint();
-            } else {
-                self.synctex.highlight = None;
-            }
         }
     }
 
@@ -731,44 +724,24 @@ impl PdfViewerState {
         out
     }
 
-    /// Runs SyncTeX forward search from `(tex_file, line, column)` and starts a pulse highlight.
-    pub fn trigger_forward_synctex(
+    /// Resolves a PDF -> Editor jump at `(page_index, synctex_x, synctex_y, pdf_pt)`.
+    ///
+    /// Attempts `.synctex.gz` inverse search first; when no SyncTeX sidecar is available,
+    /// falls back to PDFium word-context matching across `active_text` and workspace `.tex` files.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trigger_pdf_to_editor_jump(
         &mut self,
-        tex_file: &Path,
-        line: u32,
-        column: u32,
-        build_dir: Option<&Path>,
+        page_index: usize,
+        synctex_x: f32,
+        synctex_y: f32,
+        pdf_pt: PdfPoint,
+        active_file: Option<&Path>,
+        active_text: &str,
+        working_dir: &Path,
     ) {
         let Some(pdf_path) = &self.doc_path else {
-            self.synctex.status_msg = Some("No built PDF loaded".to_string());
             return;
         };
-        self.synctex.loaded = true;
-        match synctex::forward_search(
-            pdf_path,
-            tex_file,
-            line,
-            column,
-            build_dir,
-            &self.page_sizes,
-        ) {
-            Ok(jump) => {
-                self.synctex.status_msg = None;
-                self.scroll_to_target = Some((jump.page, Some(jump.rect.top)));
-                self.synctex.highlight = Some((jump.page, jump.rect, Instant::now()));
-            }
-            Err(err) => {
-                self.synctex.status_msg = Some(err);
-            }
-        }
-    }
-
-    /// Runs SyncTeX inverse search at `(page_index, pdf_pt)` and queues an editor jump.
-    pub fn trigger_inverse_synctex(&mut self, page_index: usize, pdf_pt: PdfPoint) {
-        let Some(pdf_path) = &self.doc_path else {
-            return;
-        };
-        self.synctex.loaded = true;
         let page_height_pt = self
             .page_sizes
             .get(page_index)
@@ -777,33 +750,37 @@ impl PdfViewerState {
         match synctex::inverse_search(
             pdf_path,
             page_index,
-            pdf_pt.x,
-            pdf_pt.y,
+            synctex_x,
+            synctex_y,
             page_height_pt,
             &mut self.synctex.cache,
         ) {
             Ok(res) => {
+                self.synctex.loaded = true;
                 self.synctex.status_msg = None;
                 self.synctex.pending_inverse_jump = Some(res);
             }
-            Err(err) => {
-                self.synctex.status_msg = Some(err);
+            Err(synctex_err) => {
+                if let Some(char_idx) = self.hit_test_char(page_index, pdf_pt)
+                    && let Some(meta) = self.metadata_cache.page_metadata.get(&page_index)
+                {
+                    let words = synctex::word_context_at(&meta.chars, char_idx, 4);
+                    if let Some(fallback) = synctex::plain_pdf_fallback_jump(
+                        &words,
+                        active_file,
+                        active_text,
+                        working_dir,
+                    ) {
+                        self.synctex.status_msg = Some(
+                            "Matched PDF text in source (no .synctex.gz sidecar)".to_string(),
+                        );
+                        self.synctex.pending_inverse_jump = Some(fallback);
+                        return;
+                    }
+                }
+                self.synctex.status_msg = Some(synctex_err);
             }
         }
-    }
-
-    /// Returns `(highlight_box, alpha)` while the SyncTeX forward-search pulse animation is active.
-    pub fn synctex_pulse_alpha(&self, page_index: usize) -> Option<(PdfBox, f32)> {
-        let (p, rect, started) = self.synctex.highlight?;
-        if p != page_index {
-            return None;
-        }
-        let elapsed = started.elapsed().as_secs_f32();
-        if elapsed >= SYNCTEX_PULSE_SECS {
-            return None;
-        }
-        let t = 1.0 - (elapsed / SYNCTEX_PULSE_SECS);
-        Some((rect, (t * 0.65).clamp(0.0, 0.65)))
     }
 }
 

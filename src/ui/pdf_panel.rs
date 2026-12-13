@@ -10,6 +10,7 @@ use crate::pdf::transform::{PageTransform, PdfPoint, quantize_scale};
 use crate::pdf::worker::LinkTarget;
 use crate::ui::panel::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use eframe::egui;
+use std::path::Path;
 
 const PAGE_GAP_PX: f32 = 12.0;
 const PAD_TOP_PX: f32 = 8.0;
@@ -357,7 +358,7 @@ impl CCslipsApp {
         }
 
         let mut click_link_action: Option<LinkTarget> = None;
-        let mut inverse_sync_request: Option<(usize, PdfPoint)> = None;
+        let mut inverse_sync_request: Option<(usize, f32, f32, PdfPoint)> = None;
 
         scroll_area.show_viewport(ui, |ui, viewport| {
             let (_id, canvas_rect) = ui.allocate_space(egui::vec2(max_content_width, total_height));
@@ -447,7 +448,14 @@ impl CCslipsApp {
                     );
                 }
 
-                let tx = PageTransform::new(page_rect, lay.width_pt);
+                let crop_origin = self
+                    .pdf_state
+                    .page_crop_origins
+                    .get(idx)
+                    .copied()
+                    .map(|(x, y)| PdfPoint { x, y })
+                    .unwrap_or(PdfPoint { x: 0.0, y: 0.0 });
+                let tx = PageTransform::with_crop_origin(page_rect, lay.width_pt, crop_origin);
 
                 // Paint Search Match Highlights.
                 for (m_idx, m) in self.pdf_state.metadata_cache.search_matches.iter().enumerate() {
@@ -488,26 +496,10 @@ impl CCslipsApp {
                     }
                 }
 
-                // Paint SyncTeX Forward Pulse Highlight.
-                if let Some((pulse_box, alpha)) = self.pdf_state.synctex_pulse_alpha(idx) {
-                    let a = (alpha * 255.0) as u8;
-                    let screen_rect = tx.rect_pdf_to_screen(&pulse_box).expand(3.0);
-                    painter.rect_filled(
-                        screen_rect,
-                        3.0,
-                        egui::Color32::from_rgba_unmultiplied(255, 235, 59, a),
-                    );
-                    painter.rect_stroke(
-                        screen_rect,
-                        3.0,
-                        egui::Stroke::new(
-                            1.5,
-                            egui::Color32::from_rgba_unmultiplied(230, 170, 0, a),
-                        ),
-                    );
-                }
-
-                // Interactive Page Hit-Testing (Links, Selection, Inverse SyncTeX).
+                // Interactive Page Hit-Testing with strict gesture priority:
+                // 1) Double-Click -> SyncTeX / plain-PDF source jump (to word start, no editor selection)
+                // 2) Single Click (without drag) on a link -> follow internal/URI link
+                // 3) Click / Drag -> select text across character boxes for Ctrl+C
                 let page_resp = ui.interact(
                     page_rect,
                     egui::Id::new(("pdf_page_interact", idx)),
@@ -534,13 +526,12 @@ impl CCslipsApp {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
                 }
 
-                // Inverse SyncTeX: Double-click or Ctrl+Click.
-                let ctrl_down = ui.input(|i| i.modifiers.command);
-                if page_resp.double_clicked() || (page_resp.clicked() && ctrl_down) {
+                if page_resp.double_clicked() {
                     if let Some(pos) = page_resp.interact_pointer_pos() {
-                        inverse_sync_request = Some((idx, tx.screen_to_pdf(pos)));
+                        let (sx, sy) = tx.screen_to_synctex(pos);
+                        inverse_sync_request = Some((idx, sx, sy, tx.screen_to_pdf(pos)));
                     }
-                } else if page_resp.clicked() {
+                } else if page_resp.clicked() && !page_resp.drag_stopped() {
                     if let Some(link) = hovered_link {
                         click_link_action = Some(link.target);
                     } else if let Some(pos) = page_resp.interact_pointer_pos() {
@@ -606,8 +597,16 @@ impl CCslipsApp {
             }
         }
 
-        if let Some((page_idx, pdf_pt)) = inverse_sync_request {
-            self.pdf_state.trigger_inverse_synctex(page_idx, pdf_pt);
+        if let Some((page_idx, synctex_x, synctex_y, pdf_pt)) = inverse_sync_request {
+            self.pdf_state.trigger_pdf_to_editor_jump(
+                page_idx,
+                synctex_x,
+                synctex_y,
+                pdf_pt,
+                self.current_file.as_deref(),
+                &self.editor_text,
+                Path::new(&self.config.build.working_directory),
+            );
         }
     }
 }

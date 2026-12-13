@@ -50,7 +50,7 @@ impl CCslipsApp {
                 self.render_toolbar_ai_action(ui, editor_id);
                 ui.separator();
 
-                self.render_toolbar_pdf_controls(ui, editor_id);
+                self.render_toolbar_pdf_controls(ui);
 
                 // Always keep `❓ Help` as the final, right-aligned item on the toolbar.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -212,7 +212,7 @@ impl CCslipsApp {
         }
     }
 
-    fn render_toolbar_pdf_controls(&mut self, ui: &mut egui::Ui, editor_id: egui::Id) {
+    fn render_toolbar_pdf_controls(&mut self, ui: &mut egui::Ui) {
         let page_count = self.pdf_state.page_sizes.len();
         let has_doc = page_count > 0;
 
@@ -302,14 +302,6 @@ impl CCslipsApp {
             } else {
                 self.pdf_state.metadata_cache.search_matches.clear();
             }
-        }
-
-        if ui
-            .add_enabled(has_doc && self.current_file.is_some(), egui::Button::new("🎯 Sync"))
-            .on_hover_text("SyncTeX Forward Search: Editor -> PDF (Ctrl+J)")
-            .clicked()
-        {
-            self.trigger_forward_synctex_from_editor(ui.ctx(), editor_id);
         }
 
         if ui.button("🔄").on_hover_text("Reload Built PDF").clicked() {

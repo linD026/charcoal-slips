@@ -4,7 +4,7 @@
 //! tab, and an in-app `.json` workspace browser so users can switch or modify configs
 //! live at runtime without restarting `ccslips`.
 
-use crate::CCslipsApp;
+use crate::{CCslipsApp, CONFIG_PATH};
 use crate::config::CCslipsConfig;
 use eframe::egui;
 use std::fs;
@@ -44,7 +44,7 @@ impl Default for SettingsState {
             is_open: false,
             active_tab: SettingsTab::Build,
             draft,
-            path_input: "config_charcoal_slips.json".to_string(),
+            path_input: CONFIG_PATH.to_string(),
             raw_json,
             raw_json_dirty: false,
             show_browser: false,
