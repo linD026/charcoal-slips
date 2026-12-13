@@ -9,7 +9,7 @@ use crate::fileops::collect_workspace_files;
 use crate::pdf::synctex::{InverseJumpResult, WordContext};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAX_MACRO_EXPANSION_DEPTH: usize = 6;
 
@@ -59,65 +59,45 @@ pub fn plain_pdf_fallback_jump(
         }
     }
 
-    let tex_files = collect_workspace_files(working_dir, Some(&["tex"]), &[]);
+    let ordered_files = prioritize_tex_files(
+        working_dir,
+        active_file,
+        collect_workspace_files(working_dir, Some(&["tex"]), &[]),
+    );
+    let read_source = |path: &Path| -> Option<String> {
+        if active_file == Some(path) {
+            Some(active_text.to_string())
+        } else {
+            fs::read_to_string(path).ok()
+        }
+    };
 
     // Pass 1: If a section heading was detected above the clicked PDF word, search inside
     // that matching `\section{...}` / `\subsection{...}` scope first.
+    // Run exact section title matches across `src/` -> root -> global before substring matches.
     if let Some(sec_hint) = ctx.section_hint.as_deref() {
-        if let Some(cur_path) = active_file
-            && let Some(hit) = search_section_first(
-                active_text,
-                sec_hint,
-                &candidates,
-                &macros,
-            )
-        {
-            return Some(InverseJumpResult {
-                file: cur_path.to_path_buf(),
-                line: hit.0,
-                column: hit.1,
-                used_fallback: true,
-            });
-        }
-        for path in &tex_files {
-            if active_file == Some(path.as_path()) {
-                continue;
-            }
-            let Ok(content) = fs::read_to_string(path) else {
-                continue;
-            };
-            if let Some(hit) = search_section_first(&content, sec_hint, &candidates, &macros) {
-                return Some(InverseJumpResult {
-                    file: path.clone(),
-                    line: hit.0,
-                    column: hit.1,
-                    used_fallback: true,
-                });
+        for allow_substring in [false, true] {
+            for path in &ordered_files {
+                let Some(content) = read_source(path) else {
+                    continue;
+                };
+                if let Some(hit) =
+                    search_section_first(&content, sec_hint, allow_substring, &candidates, &macros)
+                {
+                    return Some(InverseJumpResult {
+                        file: path.clone(),
+                        line: hit.0,
+                        column: hit.1,
+                        used_fallback: true,
+                    });
+                }
             }
         }
     }
 
-    // Pass 2: Full-file fallback when no section matched or the phrase spans outside it.
-    if let Some(cur_path) = active_file {
-        for &(words, target_in_window) in &candidates {
-            if let Some((line, col)) =
-                find_words_in_tex_with_macros(active_text, words, target_in_window, &macros)
-            {
-                return Some(InverseJumpResult {
-                    file: cur_path.to_path_buf(),
-                    line,
-                    column: col,
-                    used_fallback: true,
-                });
-            }
-        }
-    }
-
-    for path in tex_files {
-        if active_file == Some(path.as_path()) {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(&path) else {
+    // Pass 2: Full-file fallback across `src/` -> root -> global when no section matched.
+    for path in ordered_files {
+        let Some(content) = read_source(&path) else {
             continue;
         };
         for &(words, target_in_window) in &candidates {
@@ -137,13 +117,77 @@ pub fn plain_pdf_fallback_jump(
     None
 }
 
+/// Orders workspace `.tex` files hierarchically: `src/` -> root files -> global,
+/// keeping `active_file` first within its tier (or appending it if outside `tex_files`).
+fn prioritize_tex_files(
+    working_dir: &Path,
+    active_file: Option<&Path>,
+    tex_files: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut src_files = Vec::new();
+    let mut root_files = Vec::new();
+    let mut global_files = Vec::new();
+
+    let tier_of = |path: &Path| -> u8 {
+        let rel = path.strip_prefix(working_dir).unwrap_or(path);
+        let mut comps = rel.components();
+        match (comps.next(), comps.next()) {
+            (Some(std::path::Component::Normal(first)), Some(_)) if first == "src" => 0,
+            (Some(std::path::Component::Normal(_)), None) => 1,
+            _ => 2,
+        }
+    };
+
+    let push_to_tier = |path: PathBuf,
+                        tier: u8,
+                        src: &mut Vec<PathBuf>,
+                        root: &mut Vec<PathBuf>,
+                        global: &mut Vec<PathBuf>| {
+        let bucket = match tier {
+            0 => src,
+            1 => root,
+            _ => global,
+        };
+        if active_file == Some(path.as_path()) {
+            bucket.insert(0, path);
+        } else {
+            bucket.push(path);
+        }
+    };
+
+    let mut seen_active = false;
+    for path in tex_files {
+        if active_file == Some(path.as_path()) {
+            seen_active = true;
+        }
+        let tier = tier_of(&path);
+        push_to_tier(path, tier, &mut src_files, &mut root_files, &mut global_files);
+    }
+    if !seen_active && let Some(act) = active_file {
+        let tier = tier_of(act);
+        push_to_tier(
+            act.to_path_buf(),
+            tier,
+            &mut src_files,
+            &mut root_files,
+            &mut global_files,
+        );
+    }
+
+    src_files.extend(root_files);
+    src_files.extend(global_files);
+    src_files
+}
+
 fn search_section_first(
     source: &str,
     section_hint: &str,
+    allow_substring: bool,
     candidates: &[(&[String], usize)],
     macros: &MacroTable,
 ) -> Option<(u32, u32)> {
-    let (sec_start, sec_end, base_line) = find_section_byte_span(source, section_hint)?;
+    let (sec_start, sec_end, base_line) =
+        find_section_byte_span(source, section_hint, allow_substring)?;
     let slice = &source[sec_start..sec_end];
     for &(words, target_in_window) in candidates {
         if let Some((rel_line, col)) =
@@ -155,7 +199,11 @@ fn search_section_first(
     None
 }
 
-fn find_section_byte_span(source: &str, section_hint: &str) -> Option<(usize, usize, u32)> {
+fn find_section_byte_span(
+    source: &str,
+    section_hint: &str,
+    allow_substring: bool,
+) -> Option<(usize, usize, u32)> {
     let norm = |s: &str| -> String {
         s.chars()
             .filter(|c| c.is_alphanumeric())
@@ -197,7 +245,14 @@ fn find_section_byte_span(source: &str, section_hint: &str) -> Option<(usize, us
 
     let match_idx = headings
         .iter()
-        .position(|(_, _, title)| title == &target || title.contains(&target) || target.contains(title))?;
+        .position(|(_, _, title)| title == &target)
+        .or_else(|| {
+            allow_substring.then(|| {
+                headings
+                    .iter()
+                    .position(|(_, _, title)| title.contains(&target) || target.contains(title))
+            })?
+        })?;
     let (start_byte, match_level, _) = &headings[match_idx];
     let end_byte = headings[match_idx + 1..]
         .iter()
@@ -681,5 +736,54 @@ The latency is fast.
         let jump_sec =
             plain_pdf_fallback_jump(&sec_ctx, Some(&eval_path), sec_tex, tmp.path()).unwrap();
         assert_eq!(jump_sec.line, 4);
+    }
+
+    #[test]
+    fn related_work_exact_section_and_hierarchical_order_win() {
+        let tmp = tempfile::tempdir().expect("create temp workspace");
+        let src_dir = tmp.path().join("src");
+        let old_dir = tmp.path().join("archive");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&old_dir).unwrap();
+
+        let old_tex = old_dir.join("old.tex");
+        let root_tex = tmp.path().join("main.tex");
+        let src_tex = src_dir.join("related.tex");
+
+        // `archive/old.tex` sorts alphabetically before `main.tex` and `src/related.tex`,
+        // and has an earlier substring heading "Old Related Work".
+        fs::write(
+            &old_tex,
+            "\\section{Old Related Work}\nPrior systems cache pages.\n",
+        )
+        .unwrap();
+        fs::write(
+            &root_tex,
+            "\\section{Related Work}\nPrior systems cache pages.\n",
+        )
+        .unwrap();
+        fs::write(
+            &src_tex,
+            "\\section{Old Related Work}\nPrior systems cache pages.\n\\section{Related Work}\nPrior systems cache pages.\n",
+        )
+        .unwrap();
+
+        let ctx = WordContext {
+            words: vec!["Prior".into(), "systems".into(), "cache".into()],
+            target_offset: 0,
+            section_hint: Some("Related Work".into()),
+        };
+
+        // 1. Hierarchical order: `src/` beats `main.tex` (root) and `archive/` (global).
+        // 2. Exact match: within `src/related.tex`, `\section{Related Work}` (line 4) beats `\section{Old Related Work}` (line 2).
+        let hit = plain_pdf_fallback_jump(&ctx, None, "", tmp.path()).unwrap();
+        assert_eq!(hit.file, src_tex);
+        assert_eq!(hit.line, 4);
+
+        // If `src/` has no match, root (`main.tex`) must win over `archive/old.tex`.
+        fs::write(&src_tex, "\\section{Intro}\nNothing here.\n").unwrap();
+        let hit_root = plain_pdf_fallback_jump(&ctx, None, "", tmp.path()).unwrap();
+        assert_eq!(hit_root.file, root_tex);
+        assert_eq!(hit_root.line, 2);
     }
 }
