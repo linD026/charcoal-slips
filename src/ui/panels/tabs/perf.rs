@@ -166,7 +166,7 @@ impl PerfPanelState {
             return;
         }
 
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .id_source("perf_panel_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {

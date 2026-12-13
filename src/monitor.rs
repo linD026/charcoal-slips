@@ -35,10 +35,10 @@ impl ResourceCategory {
     pub fn label(self) -> &'static str {
         match self {
             Self::Buffers => "📝 Text & Log Buffers",
-            Self::Autocomplete => "🗄️ Autocomplete Caches",
+            Self::Autocomplete => "Autocomplete Caches",
             Self::Pdf => "📄 PDF & SyncTeX Caches",
             Self::Subsystems => "🔍 Search & AI Subsystems",
-            Self::Runtime => "⚙️ Runtime & Binary Assets",
+            Self::Runtime => "Runtime & Binary Assets",
         }
     }
 
@@ -239,27 +239,29 @@ pub fn render_monitor_view(
         .any(|(r, m)| r.is_clearable() && (m.bytes > 0 || m.item_count > 0));
     let (egui_tex_count, egui_tex_bytes) = egui_texture_stats(ctx);
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.add_space(4.0);
+    egui::ScrollArea::both()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add_space(4.0);
 
-        // --- Summary Card ---
-        ui.group(|ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("📊 Resource Summary").strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(any_clearable_active, egui::Button::new("🧹 Cleanup All"))
-                        .on_hover_text("Clear all caches and logs")
-                        .clicked()
-                    {
-                        for res in resources.iter_mut() {
-                            if res.is_clearable() {
-                                res.clear_resource();
+            // --- Summary Card ---
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("📊 Summary").strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(any_clearable_active, egui::Button::new("🗑 All").small())
+                            .on_hover_text("Clear all caches and logs")
+                            .clicked()
+                        {
+                            for res in resources.iter_mut() {
+                                if res.is_clearable() {
+                                    res.clear_resource();
+                                }
                             }
                         }
-                    }
+                    });
                 });
-            });
             ui.separator();
 
             egui::Grid::new("monitor_summary_grid")
@@ -304,7 +306,7 @@ pub fn render_monitor_view(
 
                 egui::Grid::new(("monitor_cat_grid", cat as u8))
                     .num_columns(4)
-                    .spacing([10.0, 6.0])
+                    .spacing([6.0, 4.0])
                     .striped(true)
                     .show(ui, |ui| {
                         for idx in indices {
@@ -330,13 +332,15 @@ pub fn render_monitor_view(
                             if clearable {
                                 let can_clean = m.bytes > 0 || m.item_count > 0;
                                 if ui
-                                    .add_enabled(can_clean, egui::Button::new("🧹 Cleanup").small())
+                                    .add_enabled(can_clean, egui::Button::new("🗑").small())
+                                    .on_hover_text("Clear resource")
                                     .clicked()
                                 {
                                     res.clear_resource();
                                 }
                             } else {
-                                ui.label(egui::RichText::new("Read-only").weak().small());
+                                ui.label(egui::RichText::new("🔒").weak().small())
+                                    .on_hover_text("Read-only");
                             }
                             ui.end_row();
                         }
