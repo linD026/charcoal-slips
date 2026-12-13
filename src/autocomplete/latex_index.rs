@@ -334,64 +334,120 @@ impl LatexWorkspaceIndex {
             .unwrap_or(&[])
     }
 
-    /// Detects the symbol or multi-key citation/ref group at `(line, col_char)` on the live line.
+    /// Detects the symbol or multi-key citation/ref group at `(line, col_char)` for mouse hover.
     ///
     /// - Hovering a specific key inside `\cite{BBBB, AAAA, CCC}` or `\ref{a, b}` returns only that key.
     /// - Hovering the command/brace prefix (e.g. `\cite{` or `\ref{`) returns all keys in that command.
     pub fn hover_target_at_line_col(&self, line: &str, col_char: usize) -> Option<HoverTarget> {
+        self.detect_target_at_line_col(line, col_char, false)
+    }
+
+    /// Detects the symbol or multi-key citation/ref group at `(line, col_char)` for cursor jumps
+    /// (`Ctrl+]` / `Ctrl+Enter`), treating the end boundary of a key (`BBB|`) as inside that key.
+    pub fn cursor_target_at_line_col(&self, line: &str, col_char: usize) -> Option<HoverTarget> {
+        self.detect_target_at_line_col(line, col_char, true)
+    }
+
+    /// Fast O(local command) slice scan without per-frame regex invocations.
+    fn detect_target_at_line_col(
+        &self,
+        line: &str,
+        col_char: usize,
+        inclusive_end: bool,
+    ) -> Option<HoverTarget> {
         let code_line = strip_tex_comment(line);
-        let (byte_pos, _) = code_line.char_indices().nth(col_char)?;
-        let re = patterns();
+        if !code_line.contains('\\') {
+            return None;
+        }
+        let byte_pos = if inclusive_end && col_char == code_line.chars().count() {
+            code_line.len()
+        } else {
+            code_line.char_indices().nth(col_char)?.0
+        };
+        let bytes = code_line.as_bytes();
 
-        if let Some(hit) = match_comma_cmd(&re.cite, code_line, byte_pos, SymbolKind::Citation) {
-            return Some(hit);
-        }
-        if let Some(hit) = match_comma_cmd(&re.ref_cmd, code_line, byte_pos, SymbolKind::Label) {
-            return Some(hit);
-        }
-        if let Some(hit) = match_single_cmd(&re.label, code_line, byte_pos, SymbolKind::Label, true) {
-            return Some(hit);
-        }
-        if let Some(hit) =
-            match_single_cmd(&re.acro_use, code_line, byte_pos, SymbolKind::Acronym, false)
+        // 1. Check if `byte_pos` is inside an enclosing `{...}` argument of a `\cmd[...]{...}`
+        //    (or right at `}` when `inclusive_end`).
+        let search_back = if inclusive_end && byte_pos > 0 && bytes.get(byte_pos - 1) == Some(&b'}')
         {
-            return Some(hit);
-        }
-        if let Some(hit) = match_single_cmd(&re.img, code_line, byte_pos, SymbolKind::Image, false) {
-            return Some(hit);
-        }
-        if let Some(hit) =
-            match_single_cmd(&re.input, code_line, byte_pos, SymbolKind::InputFile, false)
-        {
-            return Some(hit);
-        }
-
-        for pat in [&re.macro_def, &re.math_op] {
-            for cap in pat.captures_iter(code_line) {
-                let Some(name_m) = cap.get(1) else { continue };
-                let start = name_m.start().saturating_sub(1);
-                if byte_pos >= start && byte_pos < name_m.end() {
-                    return Some(HoverTarget {
-                        kind: SymbolKind::Macro,
-                        is_definition: true,
-                        keys: vec![name_m.as_str().to_string()],
-                    });
+            byte_pos - 1
+        } else {
+            byte_pos
+        };
+        if let Some((open_brace, close_brace)) = find_enclosing_braces(bytes, search_back) {
+            if let Some((cmd_start, cmd_name)) = find_cmd_before_brace(code_line, open_brace) {
+                if let Some(hit) = resolve_braced_cmd(
+                    cmd_name,
+                    code_line,
+                    open_brace,
+                    close_brace,
+                    byte_pos,
+                    inclusive_end,
+                ) {
+                    return Some(hit);
                 }
+                // Handle `\newcommand{\sys}` / `\DeclareMathOperator{\sys}` where `byte_pos` is inside `{\sys}`.
+                if is_macro_def_cmd(cmd_name) {
+                    let inner = code_line[open_brace + 1..close_brace].trim();
+                    if let Some(name) = inner.strip_prefix('\\')
+                        && !name.is_empty()
+                        && name.bytes().all(|b| b.is_ascii_alphabetic())
+                    {
+                        return Some(HoverTarget {
+                            kind: SymbolKind::Macro,
+                            is_definition: true,
+                            keys: vec![name.to_string()],
+                        });
+                    }
+                }
+                let _ = cmd_start;
             }
         }
 
-        for cap in re.macro_call.captures_iter(code_line) {
-            let Some(full) = cap.get(0) else { continue };
-            let Some(name_m) = cap.get(1) else { continue };
-            if byte_pos >= full.start()
-                && byte_pos < full.end()
-                && self.macros.contains_key(name_m.as_str())
-            {
+        // 2. Check if `byte_pos` is on a `\cmd` prefix itself (e.g. `\cite`, `\cite[p. 1]{`, `\sys`).
+        if let Some((cmd_start, cmd_end, cmd_name)) = find_cmd_at_pos(code_line, byte_pos, inclusive_end) {
+            if let Some((open_brace, close_brace)) = find_braced_arg_after(bytes, cmd_end) {
+                if let Some(hit) = resolve_braced_cmd(
+                    cmd_name,
+                    code_line,
+                    open_brace,
+                    close_brace,
+                    byte_pos,
+                    inclusive_end,
+                ) {
+                    return Some(hit);
+                }
+            }
+            if is_macro_def_prefix_before(code_line, cmd_start) {
+                return Some(HoverTarget {
+                    kind: SymbolKind::Macro,
+                    is_definition: true,
+                    keys: vec![cmd_name.to_string()],
+                });
+            }
+            if self.macros.contains_key(cmd_name) {
                 return Some(HoverTarget {
                     kind: SymbolKind::Macro,
                     is_definition: false,
-                    keys: vec![name_m.as_str().to_string()],
+                    keys: vec![cmd_name.to_string()],
                 });
+            }
+            return None;
+        }
+
+        // 3. Check if `byte_pos` is inside `[...]{...}` or on `{` of `\cite[...]{...}`.
+        if let Some((cmd_end, cmd_name)) = find_cmd_before_bracket_or_open_brace(code_line, byte_pos) {
+            if let Some((open_brace, close_brace)) = find_braced_arg_after(bytes, cmd_end) {
+                if byte_pos >= cmd_end && byte_pos <= open_brace {
+                    return resolve_braced_cmd(
+                        cmd_name,
+                        code_line,
+                        open_brace,
+                        close_brace,
+                        byte_pos,
+                        inclusive_end,
+                    );
+                }
             }
         }
 
@@ -399,24 +455,231 @@ impl LatexWorkspaceIndex {
     }
 }
 
-fn match_comma_cmd(
-    re: &Regex,
-    code_line: &str,
-    byte_pos: usize,
-    kind: SymbolKind,
-) -> Option<HoverTarget> {
-    for cap in re.captures_iter(code_line) {
-        let full = cap.get(0)?;
-        if byte_pos < full.start() || byte_pos >= full.end() {
+fn find_enclosing_braces(bytes: &[u8], pos: usize) -> Option<(usize, usize)> {
+    let mut i = pos.min(bytes.len());
+    while i > 0 {
+        i -= 1;
+        if bytes[i] == b'}' && !is_escaped_byte(bytes, i) {
+            return None;
+        }
+        if bytes[i] == b'{' && !is_escaped_byte(bytes, i) {
+            let mut j = i + 1;
+            while j < bytes.len() {
+                if bytes[j] == b'}' && !is_escaped_byte(bytes, j) {
+                    if pos <= j {
+                        return Some((i, j));
+                    }
+                    return None;
+                }
+                j += 1;
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn is_escaped_byte(bytes: &[u8], idx: usize) -> bool {
+    let mut backslashes = 0usize;
+    let mut k = idx;
+    while k > 0 && bytes[k - 1] == b'\\' {
+        backslashes += 1;
+        k -= 1;
+    }
+    !backslashes.is_multiple_of(2)
+}
+
+fn find_cmd_before_brace(line: &str, open_brace: usize) -> Option<(usize, &str)> {
+    let bytes = line.as_bytes();
+    let mut i = open_brace;
+    // Skip optional `[...]` arguments and whitespace.
+    loop {
+        while i > 0 && bytes[i - 1].is_ascii_whitespace() {
+            i -= 1;
+        }
+        if i > 0 && bytes[i - 1] == b']' {
+            i -= 1;
+            while i > 0 && bytes[i - 1] != b'[' {
+                i -= 1;
+            }
+            if i == 0 {
+                return None;
+            }
+            i -= 1;
             continue;
         }
-        let inner = cap.get(1)?;
-        let spans = split_comma_spans(inner.as_str(), inner.start());
+        break;
+    }
+    // Optional `*` (e.g., `\newcommand*`, `\section*`).
+    if i > 0 && bytes[i - 1] == b'*' {
+        i -= 1;
+    }
+    let cmd_end = i;
+    while i > 0 && bytes[i - 1].is_ascii_alphabetic() {
+        i -= 1;
+    }
+    if i > 0 && bytes[i - 1] == b'\\' && i < cmd_end {
+        Some((i - 1, &line[i..cmd_end]))
+    } else {
+        None
+    }
+}
+
+fn find_cmd_at_pos(line: &str, byte_pos: usize, inclusive_end: bool) -> Option<(usize, usize, &str)> {
+    let bytes = line.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut start = byte_pos.min(bytes.len());
+    if start < bytes.len() && bytes[start] == b'\\' {
+        let mut end = start + 1;
+        while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+            end += 1;
+        }
+        if end > start + 1 {
+            return Some((start, end, &line[start + 1..end]));
+        }
+        return None;
+    }
+    while start > 0 && bytes[start - 1].is_ascii_alphabetic() {
+        start -= 1;
+    }
+    if start > 0 && bytes[start - 1] == b'\\' {
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+            end += 1;
+        }
+        let in_bounds = if inclusive_end {
+            byte_pos <= end
+        } else {
+            byte_pos < end
+        };
+        if end > start && in_bounds {
+            return Some((start - 1, end, &line[start..end]));
+        }
+    }
+    None
+}
+
+fn find_braced_arg_after(bytes: &[u8], mut i: usize) -> Option<(usize, usize)> {
+    if i < bytes.len() && bytes[i] == b'*' {
+        i += 1;
+    }
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'[' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b']' {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return None;
+            }
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if i < bytes.len() && bytes[i] == b'{' {
+        let open = i;
+        let mut close = open + 1;
+        while close < bytes.len() {
+            if bytes[close] == b'}' && !is_escaped_byte(bytes, close) {
+                return Some((open, close));
+            }
+            close += 1;
+        }
+    }
+    None
+}
+
+fn find_cmd_before_bracket_or_open_brace(line: &str, byte_pos: usize) -> Option<(usize, &str)> {
+    let bytes = line.as_bytes();
+    if byte_pos >= bytes.len() {
+        return None;
+    }
+    if bytes[byte_pos] == b'{' {
+        return find_cmd_before_brace(line, byte_pos).map(|(_, name)| (byte_pos, name));
+    }
+    // Check if inside `[...]` before `{...}`.
+    let mut i = byte_pos;
+    while i > 0 {
+        if bytes[i] == b']' && i < byte_pos {
+            return None;
+        }
+        if bytes[i] == b'[' {
+            let mut end = i;
+            while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            let mut s = end;
+            while s > 0 && bytes[s - 1].is_ascii_alphabetic() {
+                s -= 1;
+            }
+            if s > 0 && bytes[s - 1] == b'\\' && s < end {
+                return Some((end, &line[s..end]));
+            }
+            return None;
+        }
+        i -= 1;
+    }
+    None
+}
+
+fn is_macro_def_cmd(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "newcommand"
+            | "renewcommand"
+            | "providecommand"
+            | "DeclareRobustCommand"
+            | "DeclareMathOperator"
+    )
+}
+
+fn is_macro_def_prefix_before(line: &str, cmd_start: usize) -> bool {
+    let before = line[..cmd_start].trim_end();
+    let trimmed = before.strip_suffix('{').unwrap_or(before).trim_end();
+    let trimmed = trimmed.strip_suffix('*').unwrap_or(trimmed);
+    is_macro_def_cmd(trimmed.rsplit('\\').next().unwrap_or(""))
+}
+
+fn resolve_braced_cmd(
+    cmd: &str,
+    code_line: &str,
+    open_brace: usize,
+    close_brace: usize,
+    byte_pos: usize,
+    inclusive_end: bool,
+) -> Option<HoverTarget> {
+    let inner = &code_line[open_brace + 1..close_brace];
+    let is_cite = cmd.starts_with("cite")
+        || cmd.starts_with("Cite")
+        || matches!(cmd, "footcite" | "textcite" | "parencite" | "nocite");
+    let is_ref = matches!(
+        cmd,
+        "ref" | "eqref" | "cref" | "Cref" | "autoref" | "nameref"
+    );
+
+    if is_cite || is_ref {
+        let kind = if is_cite {
+            SymbolKind::Citation
+        } else {
+            SymbolKind::Label
+        };
+        let spans = split_comma_spans(inner, open_brace + 1);
         if spans.is_empty() {
             return None;
         }
         for &(s, e, key) in &spans {
-            if byte_pos >= s && byte_pos < e {
+            let hit = if inclusive_end {
+                byte_pos >= s && byte_pos <= e
+            } else {
+                byte_pos >= s && byte_pos < e
+            };
+            if hit {
                 return Some(HoverTarget {
                     kind,
                     is_definition: false,
@@ -430,31 +693,25 @@ fn match_comma_cmd(
             keys: spans.into_iter().map(|(_, _, k)| k.to_string()).collect(),
         });
     }
-    None
-}
 
-fn match_single_cmd(
-    re: &Regex,
-    code_line: &str,
-    byte_pos: usize,
-    kind: SymbolKind,
-    is_definition: bool,
-) -> Option<HoverTarget> {
-    for cap in re.captures_iter(code_line) {
-        let full = cap.get(0)?;
-        if byte_pos < full.start() || byte_pos >= full.end() {
-            continue;
-        }
-        let key = cap.get(1)?.as_str().trim();
-        if !key.is_empty() {
-            return Some(HoverTarget {
-                kind,
-                is_definition,
-                keys: vec![key.to_string()],
-            });
-        }
+    let key = inner.trim();
+    if key.is_empty() {
+        return None;
     }
-    None
+    let (kind, is_definition) = match cmd {
+        "label" => (SymbolKind::Label, true),
+        "gls" | "glspl" | "Gls" | "ac" | "acp" | "Ac" | "acs" | "acl" => {
+            (SymbolKind::Acronym, false)
+        }
+        "includegraphics" => (SymbolKind::Image, false),
+        "input" | "include" => (SymbolKind::InputFile, false),
+        _ => return None,
+    };
+    Some(HoverTarget {
+        kind,
+        is_definition,
+        keys: vec![key.to_string()],
+    })
 }
 
 /// Parses one `.tex`/`.sty`/`.cls` file using compiled static regexes.
@@ -891,5 +1148,64 @@ As shown in \ref{fig:overview}, latency improves.
             })
         );
         assert_eq!(idx.hover_target_at_line_col(line, 1), None);
+
+        // Cursor right at the end of "AAAA|" (before comma) or "CCC|" (before '}') still selects that key.
+        let aaaa_end = line.find("AAAA").unwrap() + "AAAA".len();
+        assert_eq!(
+            idx.cursor_target_at_line_col(line, aaaa_end),
+            Some(HoverTarget {
+                kind: SymbolKind::Citation,
+                is_definition: false,
+                keys: vec!["AAAA".to_string()],
+            })
+        );
+        let ccc_end = line.find("CCC").unwrap() + "CCC".len();
+        assert_eq!(
+            idx.cursor_target_at_line_col(line, ccc_end),
+            Some(HoverTarget {
+                kind: SymbolKind::Citation,
+                is_definition: false,
+                keys: vec!["CCC".to_string()],
+            })
+        );
+
+        // Regression: real multi-label keys with `:` and `-`, single-line and CRLF-flattened.
+        let multi_line =
+            r"\cite{jimenez24:swe-bench, merrill26:terminal-bench, zhou24:web-arena}";
+        for key in [
+            "jimenez24:swe-bench",
+            "merrill26:terminal-bench",
+            "zhou24:web-arena",
+        ] {
+            let start = multi_line.find(key).unwrap();
+            assert_eq!(
+                idx.hover_target_at_line_col(multi_line, start + 2),
+                Some(HoverTarget {
+                    kind: SymbolKind::Citation,
+                    is_definition: false,
+                    keys: vec![key.to_string()],
+                })
+            );
+            assert_eq!(
+                idx.cursor_target_at_line_col(multi_line, start + key.len()),
+                Some(HoverTarget {
+                    kind: SymbolKind::Citation,
+                    is_definition: false,
+                    keys: vec![key.to_string()],
+                })
+            );
+        }
+
+        let crlf_flat = "\\cite{jimenez24:swe-bench,\r\n merrill26:terminal-bench,\r\n zhou24:web-arena}"
+            .replace(['\r', '\n'], " ");
+        let m_pos = crlf_flat.find("merrill26:terminal-bench").unwrap() + 4;
+        assert_eq!(
+            idx.hover_target_at_line_col(&crlf_flat, m_pos),
+            Some(HoverTarget {
+                kind: SymbolKind::Citation,
+                is_definition: false,
+                keys: vec!["merrill26:terminal-bench".to_string()],
+            })
+        );
     }
 }

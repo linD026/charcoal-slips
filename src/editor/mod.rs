@@ -71,6 +71,7 @@ pub struct VirtualCodeEditor {
     /// Lazily populated only by explicit on-demand callers (Save, Search, AI, SyncTeX).
     /// Never populated on per-frame typing paths.
     cached_flat_text: Option<String>,
+    text_generation: u64,
 
     /// Style & wrap fingerprint for invalidating per-line `Galley` caches.
     font_size_bits: u32,
@@ -113,6 +114,7 @@ impl VirtualCodeEditor {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             cached_flat_text: None,
+            text_generation: 0,
             font_size_bits: 0,
             pixels_per_point_bits: 0,
             wrap_width_bits: 0,
@@ -259,6 +261,28 @@ impl VirtualCodeEditor {
         self.pending_scroll_char = Some((self.head_char, Some(egui::Align::Center)));
     }
 
+    /// Returns a monotonic counter incremented on every buffer edit or file load.
+    pub fn text_generation(&self) -> u64 {
+        self.text_generation
+    }
+
+    /// Scans forward from `char_idx` on the same line to the end of the current identifier/key
+    /// token (stopping at `,`, `}`, `]`, `\`, or whitespace).
+    pub fn token_end_from(&self, char_idx: usize) -> usize {
+        let line_idx = self.char_to_line(char_idx);
+        let line_start = self.line_to_char(line_idx);
+        let line_end = line_start + self.line_len_chars_trimmed(line_idx);
+        let clamped = char_idx.clamp(line_start, line_end);
+        let mut pos = clamped;
+        for ch in self.rope.slice(clamped..line_end).chars() {
+            if ch.is_whitespace() || matches!(ch, ',' | '}' | ']' | '\\' | '{' | '[') {
+                break;
+            }
+            pos += 1;
+        }
+        pos
+    }
+
     /// Updates cursor/selection clamped to `rope.len_chars()`.
     pub fn set_cursor(&mut self, anchor: usize, head: usize, scroll: bool) {
         let len = self.rope.len_chars();
@@ -279,6 +303,7 @@ impl VirtualCodeEditor {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.cached_flat_text = None;
+        self.text_generation = self.text_generation.wrapping_add(1);
         self.preferred_x = None;
         let count = self.line_count();
         self.lines = vec![
@@ -410,6 +435,7 @@ impl VirtualCodeEditor {
             self.rope.insert(start_char, replacement);
         }
         self.cached_flat_text = None;
+        self.text_generation = self.text_generation.wrapping_add(1);
 
         let new_total_lines = self.line_count();
         let old_total_lines = self.lines.len();

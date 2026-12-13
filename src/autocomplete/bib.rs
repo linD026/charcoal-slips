@@ -41,18 +41,29 @@ pub struct BibIndex {
 }
 
 impl BibIndex {
+    /// Looks up a BibTeX entry by exact key first, then case-insensitively (per BibTeX rules).
+    pub fn get_entry(&self, key: &str) -> Option<&BibEntry> {
+        self.entries.get(key).or_else(|| {
+            self.entries
+                .values()
+                .find(|e| e.key.eq_ignore_ascii_case(key))
+        })
+    }
+
     /// Scans all `.bib` files inside `workspace.join(bib_dir)` (falling back to workspace
     /// root `.bib` files if `bib_dir` yields none) into a structured [`BibIndex`].
     pub fn scan_workspace(workspace: &Path, bib_dir: &str) -> Self {
         let mut index = Self::default();
         let target_dir = workspace.join(bib_dir);
-        let mut bib_files = if target_dir.is_dir() {
+        let mut bib_files = if target_dir.is_dir() && target_dir != workspace {
             collect_workspace_files(&target_dir, Some(&["bib"]), &[])
         } else {
             Vec::new()
         };
-        if bib_files.is_empty() {
-            bib_files = collect_workspace_files(workspace, Some(&["bib"]), &[]);
+        for p in collect_workspace_files(workspace, Some(&["bib"]), &[]) {
+            if !bib_files.contains(&p) {
+                bib_files.push(p);
+            }
         }
 
         for path in bib_files {
@@ -104,7 +115,8 @@ pub fn parse_bib_file(file: &Path, content: &str) -> Vec<BibEntry> {
 
         let body_start = cur + 1;
         let Some(body_end) = find_matching_entry_end(content, cur, open_delim) else {
-            break;
+            idx = at_pos + 1;
+            continue;
         };
 
         idx = body_end + 1;

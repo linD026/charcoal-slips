@@ -434,8 +434,7 @@ impl CCslipsApp {
             SymbolKind::Citation => {
                 self.workspace_intel
                     .bib_index
-                    .entries
-                    .get(key)
+                    .get_entry(key)
                     .map(|e| SymbolLocation {
                         file: e.file.clone(),
                         line: e.line,
@@ -531,11 +530,14 @@ impl CCslipsApp {
             } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
                 || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
             {
-                let item = &menu.items[menu.selected_idx];
+                let item_insert = menu.items[menu.selected_idx].insert.clone();
+                let start_char = menu.start_char;
+                let end_char = menu.end_char;
+                self.active_menu = None;
                 local_jump_request = Some(self.apply_completion_item(
-                    &item.insert.clone(),
-                    menu.start_char,
-                    menu.end_char,
+                    &item_insert,
+                    start_char,
+                    end_char,
                 ));
                 autocomplete_handled = true;
             } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -564,8 +566,13 @@ impl CCslipsApp {
         };
 
         let inserted_chars = insert_str.chars().count();
+        let replace_end = if insert_raw.contains("$CURSOR$") {
+            end_char
+        } else {
+            self.editor.token_end_from(end_char).max(end_char)
+        };
         self.editor
-            .replace_char_range(start_char, end_char, &insert_str, true);
+            .replace_char_range(start_char, replace_end, &insert_str, true);
         let new_char_pos = start_char + inserted_chars.saturating_sub(cursor_offset_chars);
 
         self.active_menu = None;
@@ -1281,5 +1288,19 @@ mod tests {
         let top = top_matching_keys(&keys, "paper_");
         assert_eq!(top.len(), 12);
         assert_eq!(top[0].raw, "paper_00");
+    }
+
+    #[test]
+    fn token_end_from_prevents_mid_token_suffix_duplication() {
+        let mut editor = crate::editor::VirtualCodeEditor::new();
+        editor.set_text(r"\cite{jimenez24:swe-bench, zhou24:web-arena}");
+        let start = r"\cite{jimenez24:swe-bench, ".len();
+        let mid_cursor = start + "zhou2".len();
+        let replace_end = editor.token_end_from(mid_cursor);
+        editor.replace_char_range(start, replace_end, "zhou24:web-arena", true);
+        assert_eq!(
+            editor.flat_text(),
+            r"\cite{jimenez24:swe-bench, zhou24:web-arena}"
+        );
     }
 }
