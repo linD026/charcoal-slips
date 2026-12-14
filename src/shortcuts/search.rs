@@ -1,0 +1,44 @@
+//! Search and Escape-to-close shortcut handlers for PDF and editor Find/Replace.
+
+use crate::CCslipsApp;
+use crate::shortcuts::AppAction;
+use eframe::egui;
+
+impl CCslipsApp {
+    pub(crate) fn handle_toggle_search_shortcut(&mut self) {
+        if self.config.ui.show_pdf_panel && (self.pdf_panel_hovered || self.pdf_search_has_focus) {
+            self.pdf_state.search_open = true;
+            self.pdf_state.focus_search_input = true;
+        } else {
+            self.search_state.is_active = true;
+            self.search_state.focus_find = true;
+            let (start, end) = self.editor.selection_bounds();
+            if start != end {
+                self.search_state.find_query = self.editor.slice_chars_string(start, end);
+                self.perform_search(false, true);
+            }
+        }
+    }
+
+    pub(crate) fn handle_search_abort_shortcut(
+        &mut self,
+        ctx: &egui::Context,
+        editor_id: egui::Id,
+    ) {
+        if self.pdf_state.search_open
+            && (self.pdf_panel_hovered || self.pdf_search_has_focus || !self.search_state.is_active)
+        {
+            if self.shortcuts.check_action(ctx, AppAction::AbortOrClose) {
+                self.pdf_state.search_open = false;
+                self.pdf_state.metadata_cache.search_matches.clear();
+            }
+        } else if self.search_state.is_active
+            && self.active_menu.is_none()
+            && self.shortcuts.check_action(ctx, AppAction::AbortOrClose)
+        {
+            self.search_state.is_active = false;
+            self.search_state.reset_results();
+            ctx.memory_mut(|mem| mem.request_focus(editor_id));
+        }
+    }
+}
