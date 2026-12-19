@@ -89,7 +89,6 @@ pub struct VirtualCodeEditor {
     /// Navigation & viewport state.
     pub scroll_to_cursor: bool,
     pub pending_scroll_char: Option<(usize, Option<egui::Align>)>,
-    pub(crate) force_caret_visible: bool,
     pub last_caret_screen_pos: Option<egui::Pos2>,
     pub(crate) preferred_x: Option<f32>,
     pub(crate) is_dragging_selection: bool,
@@ -129,7 +128,6 @@ impl VirtualCodeEditor {
             inline_spacers: Vec::new(),
             scroll_to_cursor: false,
             pending_scroll_char: None,
-            force_caret_visible: false,
             last_caret_screen_pos: None,
             preferred_x: None,
             is_dragging_selection: false,
@@ -291,7 +289,6 @@ impl VirtualCodeEditor {
         self.anchor_char = anchor.min(len);
         self.head_char = head.min(len);
         self.preferred_x = None;
-        self.force_caret_visible = true;
         if scroll {
             self.scroll_to_cursor = true;
         }

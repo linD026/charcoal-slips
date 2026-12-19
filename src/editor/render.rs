@@ -98,7 +98,6 @@ impl VirtualCodeEditor {
         if let Some((target_char, Some(egui::Align::Center))) = self.pending_scroll_char {
             self.pending_scroll_char = None;
             recenter_after_layout = true;
-            self.force_caret_visible = true;
             let target_line = self.char_to_line(target_char);
             let win_start = target_line.saturating_sub(20);
             let win_end = (target_line + 20).min(total_lines.saturating_sub(1));
@@ -308,16 +307,12 @@ impl VirtualCodeEditor {
             let caret_screen_pos = Some(caret_pos);
             self.last_caret_screen_pos = Some(caret_pos);
 
-            let force_caret = std::mem::take(&mut self.force_caret_visible);
+            // Always paint a solid vertical `|` caret while focused so idle repaints never leave it hidden.
             if has_focus && !hide_caret_and_selection {
-                let time = ui.input(|i| i.time);
-                let blink_on = changed || force_caret || (time * 2.0).fract() < 0.55;
-                if blink_on {
-                    ui.painter().line_segment(
-                        [caret_rect.left_top(), caret_rect.left_bottom()],
-                        egui::Stroke::new(1.5, cursor_color),
-                    );
-                }
+                ui.painter().line_segment(
+                    [caret_rect.left_top(), caret_rect.left_bottom()],
+                    egui::Stroke::new(1.5, cursor_color),
+                );
                 ui.ctx().output_mut(|o| {
                     o.ime = Some(egui::output::IMEOutput {
                         rect: full_rect,
