@@ -5,9 +5,9 @@
 //! (such as `\newcommand{\sys}{...}`) and skipping macro definition lines so jumps
 //! land at the macro **usage** site rather than its preamble/macro definition.
 
-use crate::autocomplete::latex_index::is_escaped_byte;
+use crate::autocomplete::latex_index::{is_escaped_byte, resolve_asset_path};
 use crate::fileops::{collect_workspace_files, workspace_tier};
-use crate::pdf::synctex::{InverseJumpResult, WordContext};
+use crate::pdf::synctex::{FloatHint, FloatKind, InverseJumpResult, WordContext};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -72,6 +72,24 @@ pub fn plain_pdf_fallback_jump(
             fs::read_to_string(path).ok()
         }
     };
+
+    // Pass 0: If the clicked text belongs to a figure or table (caption or float body),
+    // search matching `\begin{figure}` / `\begin{table}` blocks (and their `\input` files)
+    // first, prioritizing `fig/` for figures and `tab/` for tables so we never jump to
+    // matching prose in the active file.
+    if let Some(float_hint) = ctx.float_hint.as_ref()
+        && let Some(hit) = search_float_hint(
+            float_hint,
+            &ctx.words,
+            ctx.target_offset,
+            working_dir,
+            &ordered_files,
+            &read_source,
+            &macros,
+        )
+    {
+        return Some(hit);
+    }
 
     // Pass 1: If a section heading was detected above the clicked PDF word, search inside
     // that matching `\section{...}` / `\subsection{...}` scope first.
@@ -146,6 +164,462 @@ fn prioritize_tex_files(
     }
 
     tiers.into_iter().flatten().collect()
+}
+
+/// Maps `workspace_tier` into float-preferred priority order:
+/// - `Figure`: `fig/` -> `src/` -> root -> `tab/` -> `bib/` -> global
+/// - `Table`:  `tab/` -> `src/` -> root -> `fig/` -> `bib/` -> global
+fn float_file_tier(working_dir: &Path, path: &Path, kind: FloatKind) -> u8 {
+    let base = workspace_tier(working_dir, path);
+    match (kind, base) {
+        (FloatKind::Figure, 2) | (FloatKind::Table, 3) => 0,
+        (_, 0) => 1,
+        (_, 4) => 2,
+        (FloatKind::Figure, 3) | (FloatKind::Table, 2) => 3,
+        (_, 1) => 4,
+        _ => 5,
+    }
+}
+
+/// Extracted `\begin{figure[*]}` or `\begin{table[*]}` block in a `.tex` file.
+struct FloatBlock {
+    start_byte: usize,
+    end_byte: usize,
+    captions: Vec<(usize, String)>,
+    inputs: Vec<String>,
+}
+
+fn float_env_matches(env_name: &str, kind: FloatKind) -> bool {
+    match kind {
+        FloatKind::Figure => matches!(
+            env_name,
+            "figure" | "figure*" | "wrapfigure" | "sidewaysfigure" | "SCfigure"
+        ),
+        FloatKind::Table => matches!(
+            env_name,
+            "table" | "table*" | "wraptable" | "sidewaystable" | "longtable" | "SCtable"
+        ),
+    }
+}
+
+fn line_col_at_byte(source: &str, byte_offset: usize) -> (u32, u32) {
+    let clamped = byte_offset.min(source.len());
+    let before = &source[..clamped];
+    let line = before.bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+    let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let col = source[line_start..clamped].chars().count() as u32 + 1;
+    (line, col)
+}
+
+fn extract_float_blocks(source: &str, kind: FloatKind) -> Vec<FloatBlock> {
+    let bytes = source.as_bytes();
+    let mut blocks = Vec::new();
+    let mut idx = 0usize;
+    let mut in_comment = false;
+
+    let mut active_start: Option<usize> = None;
+    let mut active_env: Option<String> = None;
+    let mut depth = 0usize;
+    let mut captions: Vec<(usize, String)> = Vec::new();
+    let mut inputs: Vec<String> = Vec::new();
+
+    while idx < bytes.len() {
+        let Some(ch) = source[idx..].chars().next() else {
+            break;
+        };
+        let ch_len = ch.len_utf8();
+        if advance_if_comment_or_newline(bytes, ch, ch_len, &mut idx, &mut in_comment) {
+            continue;
+        }
+        if ch == '\\' {
+            let cmd_pos = idx;
+            let (cmd, after_cmd) = read_command_name(source, idx + 1);
+            if cmd == "begin" || cmd == "end" {
+                let cur = skip_ws_and_comments(source, after_cmd);
+                if let Some((env_raw, after_env)) = read_braced_group(source, cur) {
+                    let env_name = env_raw.trim();
+                    if cmd == "begin" {
+                        if active_start.is_none() && float_env_matches(env_name, kind) {
+                            active_start = Some(cmd_pos);
+                            active_env = Some(env_name.to_string());
+                            depth = 1;
+                            captions.clear();
+                            inputs.clear();
+                            idx = after_env;
+                            continue;
+                        } else if active_env.as_deref() == Some(env_name) {
+                            depth += 1;
+                            idx = after_env;
+                            continue;
+                        }
+                    } else if active_env.as_deref() == Some(env_name) {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0
+                            && let Some(start_byte) = active_start.take()
+                        {
+                            blocks.push(FloatBlock {
+                                start_byte,
+                                end_byte: after_env,
+                                captions: std::mem::take(&mut captions),
+                                inputs: std::mem::take(&mut inputs),
+                            });
+                            active_env = None;
+                        }
+                        idx = after_env;
+                        continue;
+                    }
+                }
+                idx = after_cmd;
+                continue;
+            } else if active_start.is_some() && (cmd == "caption" || cmd == "captionof") {
+                let mut cur = skip_ws_and_comments(source, after_cmd);
+                if cmd == "captionof"
+                    && let Some((_, after_kind)) = read_braced_group(source, cur)
+                {
+                    cur = skip_ws_and_comments(source, after_kind);
+                }
+                if bytes.get(cur) == Some(&b'*') {
+                    cur = skip_ws_and_comments(source, cur + 1);
+                }
+                if bytes.get(cur) == Some(&b'[')
+                    && let Some((_, after_opt)) = read_bracket_group(source, cur)
+                {
+                    cur = skip_ws_and_comments(source, after_opt);
+                }
+                if let Some((cap_raw, after_cap)) = read_braced_group(source, cur) {
+                    captions.push((cmd_pos, cap_raw.to_string()));
+                    idx = after_cap;
+                    continue;
+                }
+            } else if active_start.is_some() && (cmd == "input" || cmd == "include") {
+                let cur = skip_ws_and_comments(source, after_cmd);
+                if let Some((inp_raw, after_inp)) = read_braced_group(source, cur) {
+                    let trimmed = inp_raw.trim();
+                    if !trimmed.is_empty() {
+                        inputs.push(trimmed.to_string());
+                    }
+                    idx = after_inp;
+                    continue;
+                }
+            }
+            idx = after_cmd.max(cmd_pos + ch_len);
+            continue;
+        }
+        idx += ch_len;
+    }
+
+    // Handle an unclosed float environment gracefully if encountered during editing.
+    if let Some(start_byte) = active_start {
+        blocks.push(FloatBlock {
+            start_byte,
+            end_byte: source.len(),
+            captions,
+            inputs,
+        });
+    }
+
+    blocks
+}
+
+fn expand_tex_caption(raw_caption: &str, macros: &MacroTable) -> String {
+    let mut visited = HashSet::new();
+    expand_tex_caption_inner(raw_caption, macros, 0, &mut visited)
+}
+
+fn expand_tex_caption_inner(
+    raw_caption: &str,
+    macros: &MacroTable,
+    depth: usize,
+    visited: &mut HashSet<String>,
+) -> String {
+    let mut out = String::with_capacity(raw_caption.len());
+    let mut i = 0usize;
+    let bytes = raw_caption.as_bytes();
+    while i < bytes.len() {
+        let Some(ch) = raw_caption[i..].chars().next() else {
+            break;
+        };
+        if ch == '\\' {
+            let (cmd, after) = read_command_name(raw_caption, i + 1);
+            if depth < MAX_MACRO_EXPANSION_DEPTH
+                && let Some(body) = macros.get(cmd)
+                && visited.insert(cmd.to_string())
+            {
+                out.push_str(&expand_tex_caption_inner(body, macros, depth + 1, visited));
+                visited.remove(cmd);
+                i = after;
+                continue;
+            }
+            if cmd.is_empty() {
+                i += ch.len_utf8();
+                continue;
+            }
+            i = after;
+            out.push(' ');
+            continue;
+        }
+        if matches!(ch, '{' | '}') {
+            i += ch.len_utf8();
+            continue;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn normalize_alnum_words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(|tok| tok.to_lowercase())
+        .collect()
+}
+
+fn score_caption_match(pdf_caption: &str, tex_caption_raw: &str, macros: &MacroTable) -> Option<usize> {
+    let pdf_words: Vec<String> = normalize_alnum_words(pdf_caption)
+        .into_iter()
+        .filter(|w| w.len() >= 2)
+        .collect();
+    if pdf_words.is_empty() {
+        return None;
+    }
+    let tex_expanded = expand_tex_caption(tex_caption_raw, macros);
+    let tex_words: Vec<String> = normalize_alnum_words(&tex_expanded)
+        .into_iter()
+        .filter(|w| w.len() >= 2)
+        .collect();
+    if tex_words.is_empty() {
+        return None;
+    }
+
+    let pdf_flat: String = pdf_words.concat();
+    let tex_flat: String = tex_words.concat();
+    if pdf_flat == tex_flat {
+        return Some(10_000 + tex_flat.len());
+    }
+    if pdf_flat.len() >= 8 && tex_flat.len() >= 8 {
+        if tex_flat.contains(&pdf_flat) || pdf_flat.contains(&tex_flat) {
+            return Some(5_000 + pdf_flat.len().min(tex_flat.len()));
+        }
+    }
+
+    let pdf_set: HashSet<&str> = pdf_words.iter().map(String::as_str).collect();
+    let tex_set: HashSet<&str> = tex_words.iter().map(String::as_str).collect();
+    let overlap = pdf_set.intersection(&tex_set).count();
+    let min_count = pdf_set.len().min(tex_set.len());
+    let required = min_count.div_ceil(2).max(1);
+    (overlap >= required).then_some(overlap * 100)
+}
+
+/// Builds candidate word windows after stripping a leading `Figure 3:` / `Table 1:` prefix
+/// so clicking near the start of a PDF caption still matches LaTeX `\caption{...}`.
+fn build_float_candidates(words: &[String], target_offset: usize) -> Vec<(Vec<String>, usize)> {
+    let mut start_strip = 0usize;
+    if let Some(first) = words.first() {
+        let kw = first.trim_end_matches('.').to_ascii_lowercase();
+        if matches!(kw.as_str(), "figure" | "fig" | "table" | "tab") {
+            start_strip = 1;
+            if let Some(second) = words.get(1) {
+                let id_clean = second.trim_end_matches([':', '.', '—', '–', '-']);
+                let is_id = !id_clean.is_empty()
+                    && (id_clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+                        && id_clean.chars().any(|c| c.is_ascii_digit())
+                        || id_clean
+                            .chars()
+                            .all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C')));
+                if is_id {
+                    start_strip = 2;
+                    if words.get(2).is_some_and(|t| matches!(t.as_str(), ":" | "." | "-" | "—" | "–")) {
+                        start_strip = 3;
+                    }
+                }
+            }
+        }
+    }
+
+    let stripped = if start_strip > 0 && start_strip < words.len() {
+        &words[start_strip..]
+    } else {
+        words
+    };
+    let eff_target = if start_strip > 0 && start_strip < words.len() {
+        target_offset.saturating_sub(start_strip)
+    } else {
+        target_offset
+    };
+
+    let mut out: Vec<(Vec<String>, usize)> = Vec::new();
+    for len in (1..=stripped.len()).rev() {
+        for start in 0..=stripped.len() - len {
+            let end = start + len;
+            if eff_target < start || eff_target >= end {
+                continue;
+            }
+            let slice = &stripped[start..end];
+            if len == 1 && slice[0].chars().count() < 3 && stripped.len() > 1 {
+                continue;
+            }
+            out.push((slice.to_vec(), eff_target - start));
+        }
+    }
+    out
+}
+
+fn search_slice_for_candidates(
+    slice: &str,
+    candidates: &[(Vec<String>, usize)],
+    macros: &MacroTable,
+) -> Option<(u32, u32)> {
+    for (words, target_in_window) in candidates {
+        if let Some((rel_line, col)) =
+            find_words_in_tex_with_macros(slice, words, *target_in_window, macros)
+        {
+            return Some((rel_line, col));
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_float_hint(
+    hint: &FloatHint,
+    words: &[String],
+    target_offset: usize,
+    working_dir: &Path,
+    ordered_files: &[PathBuf],
+    read_source: &dyn Fn(&Path) -> Option<String>,
+    macros: &MacroTable,
+) -> Option<InverseJumpResult> {
+    let mut float_files = ordered_files.to_vec();
+    float_files.sort_by_key(|p| float_file_tier(working_dir, p, hint.kind));
+    let candidates = build_float_candidates(words, target_offset);
+
+    // Pass F1: Score all float blocks of `hint.kind` whose `\caption` matches `hint.caption`.
+    if !hint.caption.trim().is_empty() {
+        let mut matched: Vec<(usize, u8, PathBuf, usize, usize, Option<usize>, Vec<String>)> =
+            Vec::new();
+        for path in &float_files {
+            let tier = float_file_tier(working_dir, path, hint.kind);
+            let Some(content) = read_source(path) else {
+                continue;
+            };
+            for block in extract_float_blocks(&content, hint.kind) {
+                let best_cap = block
+                    .captions
+                    .iter()
+                    .filter_map(|(cap_byte, cap_raw)| {
+                        score_caption_match(&hint.caption, cap_raw, macros)
+                            .map(|score| (score, *cap_byte))
+                    })
+                    .max_by_key(|(score, _)| *score);
+                if let Some((score, cap_byte)) = best_cap {
+                    matched.push((
+                        score,
+                        tier,
+                        path.clone(),
+                        block.start_byte,
+                        block.end_byte,
+                        Some(cap_byte),
+                        block.inputs,
+                    ));
+                }
+            }
+        }
+        // Prefer non-global tiers (`< 5`), then highest caption score, then float-preferred tier.
+        matched.sort_by(|a, b| {
+            let a_global = a.1 >= 5;
+            let b_global = b.1 >= 5;
+            a_global
+                .cmp(&b_global)
+                .then_with(|| b.0.cmp(&a.0))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+
+        for (_, _, path, start_byte, end_byte, _cap_byte, inputs) in &matched {
+            let Some(content) = read_source(path) else {
+                continue;
+            };
+            let slice = &content[*start_byte..*end_byte];
+            if let Some((rel_line, col)) = search_slice_for_candidates(slice, &candidates, macros) {
+                let base_line = content[..*start_byte].bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+                return Some(InverseJumpResult {
+                    file: path.clone(),
+                    line: base_line + rel_line - 1,
+                    column: col,
+                    used_fallback: true,
+                });
+            }
+            // Follow `\input{...}` / `\include{...}` inside the matching float block (e.g. `tab/results.tex`).
+            for inp in inputs {
+                if let Some(inp_path) = resolve_asset_path(working_dir, path, inp, &["tex"])
+                    && let Some(inp_text) = read_source(&inp_path)
+                    && let Some((line, col)) =
+                        search_slice_for_candidates(&inp_text, &candidates, macros)
+                {
+                    return Some(InverseJumpResult {
+                        file: inp_path,
+                        line,
+                        column: col,
+                        used_fallback: true,
+                    });
+                }
+            }
+        }
+
+        // If the clicked words came from an embedded image/graphic or `Figure N:` label itself,
+        // still land directly on the matching float's `\caption` (or `\begin{figure|table}`) line.
+        if let Some((_, _, path, start_byte, _, cap_byte, _)) = matched.first()
+            && let Some(content) = read_source(path)
+        {
+            let target_byte = cap_byte.unwrap_or(*start_byte);
+            let (line, col) = line_col_at_byte(&content, target_byte);
+            return Some(InverseJumpResult {
+                file: path.clone(),
+                line,
+                column: col,
+                used_fallback: true,
+            });
+        }
+    }
+
+    // Pass F2: No caption matched — still prioritize dedicated `fig/` / `tab/` files and
+    // float blocks of `hint.kind` before falling back to prose sections.
+    for path in &float_files {
+        if float_file_tier(working_dir, path, hint.kind) != 0 {
+            continue;
+        }
+        let Some(content) = read_source(path) else {
+            continue;
+        };
+        if let Some((line, col)) = search_slice_for_candidates(&content, &candidates, macros) {
+            return Some(InverseJumpResult {
+                file: path.clone(),
+                line,
+                column: col,
+                used_fallback: true,
+            });
+        }
+    }
+    for path in &float_files {
+        let Some(content) = read_source(path) else {
+            continue;
+        };
+        for block in extract_float_blocks(&content, hint.kind) {
+            let slice = &content[block.start_byte..block.end_byte];
+            if let Some((rel_line, col)) = search_slice_for_candidates(slice, &candidates, macros) {
+                let base_line =
+                    content[..block.start_byte].bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+                return Some(InverseJumpResult {
+                    file: path.clone(),
+                    line: base_line + rel_line - 1,
+                    column: col,
+                    used_fallback: true,
+                });
+            }
+        }
+    }
+
+    None
 }
 
 fn search_section_first(
@@ -677,6 +1151,7 @@ mod tests {
             words: vec!["LocalLeaf".to_string()],
             target_offset: 0,
             section_hint: None,
+            float_hint: None,
         };
         let single_hit = plain_pdf_fallback_jump(&single_ctx, None, "", tmp.path())
             .expect("single macro word should jump to usage, not definition");
@@ -695,6 +1170,7 @@ The latency is fast.
             words: vec!["latency".into(), "is".into(), "fast".into()],
             target_offset: 0,
             section_hint: Some("Evaluation".into()),
+            float_hint: None,
         };
         let jump_sec =
             plain_pdf_fallback_jump(&sec_ctx, Some(&eval_path), sec_tex, tmp.path()).unwrap();
@@ -735,6 +1211,7 @@ The latency is fast.
             words: vec!["Prior".into(), "systems".into(), "cache".into()],
             target_offset: 0,
             section_hint: Some("Related Work".into()),
+            float_hint: None,
         };
 
         // 1. Hierarchical order: `src/` beats `main.tex` (root) and `archive/` (global).
@@ -748,5 +1225,114 @@ The latency is fast.
         let hit_root = plain_pdf_fallback_jump(&ctx, None, "", tmp.path()).unwrap();
         assert_eq!(hit_root.file, root_tex);
         assert_eq!(hit_root.line, 2);
+    }
+
+    #[test]
+    fn clicking_table_or_figure_jumps_to_float_instead_of_active_prose() {
+        let tmp = tempfile::tempdir().expect("create temp workspace");
+        let src_dir = tmp.path().join("src");
+        let tab_dir = tmp.path().join("tab");
+        let fig_dir = tmp.path().join("fig");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&tab_dir).unwrap();
+        fs::create_dir_all(&fig_dir).unwrap();
+
+        let eval_tex = src_dir.join("eval.tex");
+        let eval_src = "\
+\\section{Evaluation}
+LocalLeaf achieves low tail latency in our experiments.
+
+\\begin{table}[t]
+  \\caption{Throughput comparison across workloads.}
+  \\begin{tabular}{lc}
+    LocalLeaf & 1200 \\\\
+  \\end{tabular}
+\\end{table}
+
+\\begin{table}[t]
+  \\caption{Latency comparison across workloads.}
+  \\begin{tabular}{lc}
+    LocalLeaf & 12.4 \\\\
+  \\end{tabular}
+\\end{table}
+
+\\begin{table}[t]
+  \\caption{Memory footprint breakdown.}
+  \\input{tab/mem}
+\\end{table}
+";
+        let mem_tex = tab_dir.join("mem.tex");
+        fs::write(&mem_tex, "LocalLeaf & 64 MB \\\\\n").unwrap();
+        let arch_tex = fig_dir.join("arch.tex");
+        fs::write(
+            &arch_tex,
+            "\\begin{figure}[t]\n  \\node {LocalLeaf Cache};\n  \\caption{System architecture overview.}\n\\end{figure}\n",
+        )
+        .unwrap();
+        fs::write(&eval_tex, eval_src).unwrap();
+
+        // 1. Clicking "LocalLeaf" in Table 2 must jump to line 14 (Latency table), not line 2 prose or Table 1.
+        let tab_ctx = WordContext {
+            words: vec!["LocalLeaf".into(), "12.4".into()],
+            target_offset: 0,
+            section_hint: Some("Evaluation".into()),
+            float_hint: Some(FloatHint {
+                kind: FloatKind::Table,
+                caption: "Latency comparison across workloads.".into(),
+                number: Some("2".into()),
+            }),
+        };
+        let hit_tab =
+            plain_pdf_fallback_jump(&tab_ctx, Some(&eval_tex), eval_src, tmp.path()).unwrap();
+        assert_eq!(hit_tab.file, eval_tex);
+        assert_eq!(hit_tab.line, 14);
+
+        // 2. Clicking "LocalLeaf" inside an `\input{tab/mem}` table must follow the include into `tab/mem.tex`.
+        let mem_ctx = WordContext {
+            words: vec!["LocalLeaf".into(), "64".into(), "MB".into()],
+            target_offset: 0,
+            section_hint: Some("Evaluation".into()),
+            float_hint: Some(FloatHint {
+                kind: FloatKind::Table,
+                caption: "Memory footprint breakdown.".into(),
+                number: Some("3".into()),
+            }),
+        };
+        let hit_mem =
+            plain_pdf_fallback_jump(&mem_ctx, Some(&eval_tex), eval_src, tmp.path()).unwrap();
+        assert_eq!(hit_mem.file, mem_tex);
+        assert_eq!(hit_mem.line, 1);
+
+        // 3. Clicking "LocalLeaf" in a figure must jump to `fig/arch.tex`, not active `src/eval.tex`.
+        let fig_ctx = WordContext {
+            words: vec!["LocalLeaf".into(), "Cache".into()],
+            target_offset: 0,
+            section_hint: Some("Evaluation".into()),
+            float_hint: Some(FloatHint {
+                kind: FloatKind::Figure,
+                caption: "System architecture overview.".into(),
+                number: Some("1".into()),
+            }),
+        };
+        let hit_fig =
+            plain_pdf_fallback_jump(&fig_ctx, Some(&eval_tex), eval_src, tmp.path()).unwrap();
+        assert_eq!(hit_fig.file, arch_tex);
+        assert_eq!(hit_fig.line, 2);
+
+        // 4. Clicking on a caption prefix ("Figure 1: System architecture") strips the prefix and lands on `\caption`.
+        let cap_ctx = WordContext {
+            words: vec!["Figure".into(), "1:".into(), "System".into(), "architecture".into()],
+            target_offset: 0,
+            section_hint: Some("Evaluation".into()),
+            float_hint: Some(FloatHint {
+                kind: FloatKind::Figure,
+                caption: "System architecture overview.".into(),
+                number: Some("1".into()),
+            }),
+        };
+        let hit_cap =
+            plain_pdf_fallback_jump(&cap_ctx, Some(&eval_tex), eval_src, tmp.path()).unwrap();
+        assert_eq!(hit_cap.file, arch_tex);
+        assert_eq!(hit_cap.line, 3);
     }
 }
