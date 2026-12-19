@@ -5,15 +5,19 @@
 ## Architecture & Modules
 
 - **`src/editor/mod.rs`:**
-  - Owns `rope: ropey::Rope`, selection `(anchor_char, head_char)`, `lines: Vec<CachedLine>`, coalesced undo/redo history (`500 ms` window for single non-whitespace character inserts), and an on-demand `cached_flat_text: Option<String>`.
+  - Owns `rope: ropey::Rope`, selection `(anchor_char, head_char)`, `lines: Vec<CachedLine>`, coalesced undo/redo history (`500 ms` window for single non-whitespace character inserts), monotonic `text_generation: u64`, `inline_spacers: Vec<(usize, f32)>`, and an on-demand `cached_flat_text: Option<String>`.
   - `CachedLine` stores `(start_state: LexerState, end_state: LexerState, galley: Option<Arc<egui::Galley>>)`.
   - `propagate_states_from(start_line)` propagates multi-line lexer states (`InlineMath`, `DisplayMath`, `VerbatimBlock`, `LabelBody`) forward and clears `galley = None` on dirty lines without shaping off-screen lines.
-  - Bounded language helpers (`find_matching_brackets`, `get_sync_env_edits`, `current_line_prefix`) read directly from `rope` without full-buffer string copies.
+  - Bounded language helpers (`find_matching_brackets`, `get_sync_env_edits`, `current_line_prefix`, `token_end_from`) read directly from `rope` without full-buffer string copies.
+  - `center_on_cursor()` queues `Align::Center` scrolling (triggered on panel toggles, layout shifts in `sync_style`, and `jump_request` transitions).
   - Implements `MonitoredResource` (`RightTab::Monitor`) to track rope bytes, line metadata, and cached line galleys.
 - **`src/editor/render.rs`:**
-  - Uses `egui::ScrollArea::vertical().show_viewport(...)` with per-line soft-wrapping at `(available_width - gutter_width - 12.0)` and `line_y_offsets` prefix sums (`partition_point` lookup in `O(log N)`).
+  - Uses `egui::ScrollArea::vertical().show_viewport(...)` with per-line soft-wrapping at `(available_width - gutter_width - 12.0)` and `line_y_offsets` prefix sums (`partition_point` lookup in `O(log N)`), including any vertical spacers registered via `set_inline_spacers`.
   - Strips trailing `\r\n` / `\n` (`line_str_trimmed`) before calling `highlight_latex_line` (`src/editor/syntax.rs`) and `ui.fonts().layout_job(...)` so `epaint` wraps only by width without adding phantom blank rows.
-  - Renders visible lines, per-row wrapped selection rects, blinking caret, IME anchor (`IMEOutput`), drag-edge auto-scroll, and lockstep gutter line numbers in a single pass, then evicts `galley = None` beyond `±150` lines from the viewport.
+  - `show_with_inline_widgets` renders inline conflict diff boxes directly inside reserved spacers within the scrolled viewport (with `is_in_inline_spacer` keeping editor clicks/focus/hover out of those boxes).
+  - Pre-shapes `target_line ± 20` on `Align::Center` jumps and recenters after layout if soft-wrapping shifts the caret.
+  - Renders visible lines, per-row wrapped selection rects, a solid always-visible vertical `|` caret while focused, IME anchor (`IMEOutput`), drag-edge auto-scroll, and lockstep gutter line numbers in a single pass, then evicts `galley = None` beyond `±150` lines from the viewport.
+  - `strict_char_at_pos` maps pointer coordinates strictly to rendered glyph indices (returning `None` in margins, blank lines, inline spacers, or past line end) for live hover cards.
 - **`src/editor/input.rs`:**
   - Installs `egui::EventFilter` (`tab`, `horizontal_arrows`, `vertical_arrows`) when focused.
   - Handles `Event::Copy`, `Event::Cut`, `Event::Paste`, `Event::Text`, `Ctrl+A/Z/Y`, visual-row `ArrowUp`/`ArrowDown` across soft-wrapped lines, word/line navigation, and pointer click/drag/double-click/triple-click selection.
