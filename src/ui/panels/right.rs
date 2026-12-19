@@ -124,11 +124,12 @@ impl CCslipsApp {
                     let mut pdfium_res = EmbeddedPdfiumResource;
                     let mut perf_res = crate::perf::PerfResource;
 
-                    let mut resources: [&mut dyn MonitoredResource; 11] = [
+                    let mut resources: [&mut dyn MonitoredResource; 12] = [
                         &mut self.editor,
                         &mut log_res,
                         &mut self.workspace_intel,
                         &mut self.tag_stack,
+                        &mut self.file_sync,
                         &mut self.pdf_state.texture_cache,
                         &mut self.pdf_state.metadata_cache,
                         &mut self.pdf_state.synctex,

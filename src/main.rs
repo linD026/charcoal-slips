@@ -8,6 +8,7 @@ mod pdf;
 mod perf;
 mod search;
 mod shortcuts;
+mod text_diff;
 mod ui;
 
 use ai::*;
@@ -105,6 +106,7 @@ pub struct CCslipsApp {
     // FIle Operation States
     pub active_file_op: FileOperation,
     pub file_op_input: String,
+    pub file_sync: fileops::OpenFileSyncState,
 }
 
 impl CCslipsApp {
@@ -174,6 +176,7 @@ impl CCslipsApp {
             frame_was_edit: false,
             active_file_op: FileOperation::None,
             file_op_input: String::new(),
+            file_sync: fileops::OpenFileSyncState::new(),
         };
         app.append_log("[SYSTEM] Charcoal Slips Editor Initialized.");
         if let Some(err) = startup_err {
@@ -186,6 +189,7 @@ impl CCslipsApp {
                 if let Ok(content) = fs::read_to_string(&path) {
                     app.editor.set_text(&content);
                     app.current_file = Some(path.clone());
+                    app.record_open_file_snapshot(&path, &content);
                     app.append_log(&format!("[SYSTEM] 📂 Restored session: {}", path.display()));
                 }
             }
@@ -210,10 +214,16 @@ impl eframe::App for CCslipsApp {
         self.frame_was_edit = false;
         let _g_frame = crate::perf_scope!("frame.update");
 
-        if self.last_config_check.elapsed().as_millis() >= 500 {
+        let is_focused = ctx.input(|i| i.focused);
+        let gained_focus = is_focused && !self.file_sync.was_window_focused;
+        self.file_sync.was_window_focused = is_focused;
+
+        if self.last_config_check.elapsed().as_millis() >= 500 || gained_focus {
             self.last_config_check = Instant::now();
             self.sync_config_from_disk_if_modified(Some(ctx));
+            self.sync_open_file_from_disk(Some(ctx));
         }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
         if self.pending_pdf_reload {
             self.pending_pdf_reload = false;
             self.reload_built_pdf(ctx);

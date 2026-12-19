@@ -136,9 +136,38 @@ impl CCslipsApp {
         }
     }
 
+    fn render_deleted_file_notice(&mut self, ui: &mut egui::Ui) {
+        if self.file_sync.external_state != crate::fileops::ExternalFileState::Deleted {
+            return;
+        }
+        let c_err = parse_hex(&self.config.ui.active_theme().terminal.error);
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().faint_bg_color)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(
+                            "⚠ Active file was deleted externally (auto-save paused).",
+                        )
+                        .strong()
+                        .color(c_err),
+                    );
+                    if ui.button("Save to Recreate").clicked() {
+                        self.force_save_current_file();
+                    }
+                    if ui.button("Dismiss").clicked() {
+                        self.file_sync.clear_conflicts();
+                    }
+                });
+            });
+        ui.add_space(4.0);
+    }
+
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             let editor_id = egui::Id::new("latex_editor");
+
+            self.render_deleted_file_notice(ui);
 
             self.handle_vertical_edit_input(ctx, editor_id);
 
@@ -156,12 +185,37 @@ impl CCslipsApp {
             let gutter_color = parse_hex(&active_theme.ui.gutter_text);
             let editor_selection_bg = parse_hex(&active_theme.ui.editor_selection_bg);
             let cursor_color = parse_hex(&active_theme.ui.cursor);
+            let c_err = parse_hex(&active_theme.terminal.error);
+            let c_succ = parse_hex(&active_theme.terminal.success);
+            let c_info = parse_hex(&active_theme.terminal.info);
             let font_size = self.config.editor.font_size;
             let dark_mode = self.config.ui.dark_mode;
             let label_cmds = self.config.editor.label_cmds.clone();
             let hide_caret = self.vertical_cursor.is_some();
 
-            let output = self.editor.show(
+            // Reserve inline spacer height directly below each conflicted block.
+            let total_lines = self.editor.line_count();
+            let spacers: Vec<(usize, f32)> = if self.file_sync.external_state
+                == crate::fileops::ExternalFileState::Conflict
+            {
+                self.file_sync
+                    .conflict_blocks
+                    .iter()
+                    .map(|b| (b.anchor_line(total_lines), b.cached_box_height))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            self.editor.set_inline_spacers(spacers);
+
+            let mut apply_id: Option<usize> = None;
+            let mut discard_id: Option<usize> = None;
+            let mut height_changed = false;
+            let conflict_blocks = &mut self.file_sync.conflict_blocks;
+            let is_conflict =
+                self.file_sync.external_state == crate::fileops::ExternalFileState::Conflict;
+
+            let output = self.editor.show_with_inline_widgets(
                 ui,
                 editor_id,
                 font_size,
@@ -172,7 +226,149 @@ impl CCslipsApp {
                 editor_selection_bg,
                 cursor_color,
                 hide_caret,
+                |ui, text_origin, wrap_width, visible_lines, line_metrics| {
+                    if !is_conflict {
+                        return;
+                    }
+                    let vis_start = *visible_lines.start();
+                    let vis_end = *visible_lines.end();
+                    let box_w = wrap_width.max(220.0);
+                    let default_color = ui.visuals().text_color();
+
+                    for block in conflict_blocks.iter_mut() {
+                        let anchor = block.anchor_line(total_lines);
+                        let span_start = block.start_line.min(total_lines.saturating_sub(1));
+                        if anchor < vis_start.saturating_sub(1)
+                            && block.end_line < vis_start
+                            || span_start > vis_end.saturating_add(1)
+                        {
+                            continue;
+                        }
+
+                        // Highlight/wrap the affected local lines directly inside the editor.
+                        if block.end_line > block.start_line {
+                            let (top_y, _) = line_metrics(span_start);
+                            let (last_y, last_h) = line_metrics(anchor);
+                            let wrap_rect = egui::Rect::from_min_max(
+                                egui::pos2(text_origin.x - 6.0, text_origin.y + top_y),
+                                egui::pos2(text_origin.x + box_w, text_origin.y + last_y + last_h),
+                            );
+                            let tint = egui::Color32::from_rgba_unmultiplied(
+                                c_info.r(),
+                                c_info.g(),
+                                c_info.b(),
+                                18,
+                            );
+                            ui.painter().rect_filled(wrap_rect, 2.0, tint);
+                            ui.painter().line_segment(
+                                [wrap_rect.left_top(), wrap_rect.left_bottom()],
+                                egui::Stroke::new(3.0, c_info),
+                            );
+                        }
+
+                        // Render the editable shadowed `>` diff box inline right below `anchor`.
+                        let (anchor_y, anchor_h) = line_metrics(anchor);
+                        let box_min =
+                            egui::pos2(text_origin.x, text_origin.y + anchor_y + anchor_h + 2.0);
+                        let box_rect = egui::Rect::from_min_size(
+                            box_min,
+                            egui::vec2(box_w, block.cached_box_height),
+                        );
+
+                        ui.allocate_ui_at_rect(box_rect, |ui| {
+                            ui.push_id(block.id, |ui| {
+                                let frame_resp = egui::Frame::group(ui.style())
+                                    .fill(ui.visuals().extreme_bg_color)
+                                    .stroke(egui::Stroke::new(1.0, c_info))
+                                    .inner_margin(6.0)
+                                    .show(ui, |ui| {
+                                        ui.set_width((box_w - 14.0).max(160.0));
+                                        let label = if block.start_line == block.end_line {
+                                            format!(
+                                                "⚠ External insert at L{}",
+                                                block.start_line + 1
+                                            )
+                                        } else {
+                                            format!(
+                                                "⚠ External change L{}–L{}",
+                                                block.start_line + 1,
+                                                block.end_line
+                                            )
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(label).small().strong().color(c_info),
+                                        );
+
+                                        // Shadowed markdown `>` blockquote diff preview.
+                                        let job = crate::text_diff::build_diff_layout_job(
+                                            &block.local_text,
+                                            &block.edited_text,
+                                            egui::FontId::monospace((font_size - 1.0).max(10.0)),
+                                            default_color,
+                                            c_err,
+                                            c_succ,
+                                        );
+                                        let quote_resp = egui::Frame::none()
+                                            .fill(ui.visuals().faint_bg_color)
+                                            .inner_margin(egui::Margin {
+                                                left: 12.0,
+                                                right: 6.0,
+                                                top: 3.0,
+                                                bottom: 3.0,
+                                            })
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.add(egui::Label::new(job).wrap(true));
+                                            });
+                                        let qr = quote_resp.response.rect;
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(qr.left() + 4.0, qr.top() + 2.0),
+                                                egui::pos2(qr.left() + 4.0, qr.bottom() - 2.0),
+                                            ],
+                                            egui::Stroke::new(2.5, c_info),
+                                        );
+
+                                        ui.add_space(3.0);
+                                        ui.add(
+                                            egui::TextEdit::multiline(&mut block.edited_text)
+                                                .desired_rows(2)
+                                                .desired_width(f32::INFINITY)
+                                                .font(egui::FontId::monospace(
+                                                    (font_size - 1.0).max(10.0),
+                                                )),
+                                        );
+
+                                        ui.add_space(3.0);
+                                        ui.horizontal(|ui| {
+                                            if ui.button("Apply").clicked() {
+                                                apply_id = Some(block.id);
+                                            }
+                                            if ui.button("Discard").clicked() {
+                                                discard_id = Some(block.id);
+                                            }
+                                        });
+                                    });
+
+                                let measured_h = frame_resp.response.rect.height() + 8.0;
+                                if (measured_h - block.cached_box_height).abs() > 1.0 {
+                                    block.cached_box_height = measured_h;
+                                    height_changed = true;
+                                }
+                            });
+                        });
+                    }
+                },
             );
+
+            if height_changed {
+                ctx.request_repaint();
+            }
+            if let Some(id) = apply_id {
+                self.apply_conflict_block(id, ctx);
+            } else if let Some(id) = discard_id {
+                self.discard_conflict_block(id);
+            }
 
             self.render_vertical_cursors(ui, &output);
 

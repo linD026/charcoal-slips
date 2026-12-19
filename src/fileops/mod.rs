@@ -1,9 +1,11 @@
 //! Shared workspace file operations, traversal utilities, and lifecycle hook API.
 
 pub mod hooks;
+pub mod sync;
 pub mod workspace;
 
 pub use hooks::{FileEvent, FileEventKind, FileOpHook, dispatch_file_hooks};
+pub use sync::{ExternalFileState, OpenFileSyncState};
 pub use workspace::{
     collect_workspace_files, list_sorted_dir_entries, relative_workspace_path,
     sort_paths_by_workspace_priority, workspace_tier,
@@ -130,11 +132,45 @@ impl CCslipsApp {
         self.file_op_input.clear();
     }
 
-    /// Writes the active editor buffer to `self.current_file` and emits [`FileEventKind::Saved`].
+    /// Writes the active editor buffer to `self.current_file` if it is dirty and not conflicted
+    /// or deleted externally, then emits [`FileEventKind::Saved`].
     pub fn save_current_file(&mut self) {
+        if self.current_file.is_none() {
+            return;
+        }
+        // Check disk right before writing so we never clobber an external modification.
+        self.sync_open_file_from_disk(None);
+        match self.file_sync.external_state {
+            ExternalFileState::Conflict => {
+                self.append_log(
+                    "[FILE] ⚠ Skipped save because external conflict blocks are pending.",
+                );
+                return;
+            }
+            ExternalFileState::Deleted => {
+                self.append_log(
+                    "[FILE] ⚠ Skipped save because the active file was deleted externally.",
+                );
+                return;
+            }
+            ExternalFileState::Clean => {}
+        }
+        if !self
+            .file_sync
+            .is_buffer_dirty(self.editor.text_generation())
+        {
+            return;
+        }
+        self.write_current_file_unchecked();
+    }
+
+    /// Writes the active editor buffer to disk unconditionally and refreshes the sync snapshot.
+    pub(crate) fn write_current_file_unchecked(&mut self) {
         if let Some(path) = self.current_file.clone() {
-            match fs::write(&path, self.editor.flat_text()) {
+            let content = self.editor.flat_text().to_string();
+            match fs::write(&path, &content) {
                 Ok(_) => {
+                    self.record_open_file_snapshot(&path, &content);
                     self.append_log(&format!("[FILE] 💾 Saved: {}", path.display()));
                     if path == self.config_path || path.file_name() == self.config_path.file_name()
                     {
@@ -157,6 +193,7 @@ impl CCslipsApp {
             if let Ok(content) = fs::read_to_string(&path) {
                 self.editor.set_text(&content);
                 self.current_file = Some(path.clone());
+                self.record_open_file_snapshot(&path, &content);
                 self.config.editor.last_opened_file = Some(path.to_string_lossy().to_string());
                 self.save_config();
             }
@@ -169,6 +206,7 @@ impl CCslipsApp {
             self.save_current_file();
             self.editor.clear();
             self.current_file = None;
+            self.file_sync.reset();
             self.config.editor.last_opened_file = None;
             self.save_config();
             self.append_log("[SYSTEM] 📁 Closed current file.");

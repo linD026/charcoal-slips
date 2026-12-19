@@ -23,6 +23,47 @@ impl VirtualCodeEditor {
         cursor_color: egui::Color32,
         hide_caret_and_selection: bool,
     ) -> VirtualEditorOutput {
+        self.show_with_inline_widgets(
+            ui,
+            editor_id,
+            font_size,
+            dark_mode,
+            syntax_theme,
+            label_cmds,
+            gutter_color,
+            selection_bg,
+            cursor_color,
+            hide_caret_and_selection,
+            |_, _, _, _, _| {},
+        )
+    }
+
+    /// Renders the editor and invokes `inline_widgets` inside the same scrolled viewport so
+    /// inline conflict/diff boxes clip, scroll, and interact seamlessly inside reserved spacers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_with_inline_widgets<F>(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor_id: egui::Id,
+        font_size: f32,
+        dark_mode: bool,
+        syntax_theme: &SyntaxTheme,
+        label_cmds: &[String],
+        gutter_color: egui::Color32,
+        selection_bg: egui::Color32,
+        cursor_color: egui::Color32,
+        hide_caret_and_selection: bool,
+        mut inline_widgets: F,
+    ) -> VirtualEditorOutput
+    where
+        F: FnMut(
+            &mut egui::Ui,
+            egui::Pos2,
+            f32,
+            &std::ops::RangeInclusive<usize>,
+            &dyn Fn(usize) -> (f32, f32),
+        ),
+    {
         let pixels_per_point = ui.ctx().pixels_per_point();
         let font = egui::FontId::monospace(font_size);
         let row_height = ui.fonts(|f| f.row_height(&font)).max(font_size * 1.2);
@@ -94,18 +135,25 @@ impl VirtualCodeEditor {
             }
             self.ensure_offsets();
 
-            if response.hovered() {
+            let pointer_in_spacer = response
+                .interact_pointer_pos()
+                .or_else(|| response.hover_pos())
+                .is_some_and(|pos| self.is_in_inline_spacer(text_origin, pos));
+
+            if response.hovered() && !pointer_in_spacer {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             }
 
-            if response.clicked() || response.drag_started() {
+            if (response.clicked() || response.drag_started()) && !pointer_in_spacer {
                 response.request_focus();
             }
 
             let has_focus = response.has_focus();
             let mut drag_scroll_to_pointer = false;
 
-            if let Some(pointer_pos) = response.interact_pointer_pos() {
+            if !pointer_in_spacer
+                && let Some(pointer_pos) = response.interact_pointer_pos()
+            {
                 let hit_char = self.char_at_pos(ui, text_origin, row_height, pointer_pos);
                 if response.triple_clicked() {
                     let line_idx = self.char_to_line(hit_char);
@@ -229,6 +277,23 @@ impl VirtualCodeEditor {
                 }
             }
 
+            // Render inline widgets (e.g., external conflict diff boxes) inside the same ScrollArea.
+            if !self.inline_spacers.is_empty() {
+                let offsets = &self.line_y_offsets;
+                let lines_ref = &self.lines;
+                let default_h = self.row_height;
+                let metrics = |idx: usize| -> (f32, f32) {
+                    let y = offsets.get(idx).copied().unwrap_or(0.0);
+                    let h = lines_ref
+                        .get(idx)
+                        .map(|l| if l.height > 0.0 { l.height } else { default_h })
+                        .unwrap_or(default_h);
+                    (y, h)
+                };
+                let vis = first_vis..=last_vis;
+                inline_widgets(ui, text_origin, wrap_width, &vis, &metrics);
+            }
+
             // Compute & paint caret + IME anchor + scroll-to-cursor.
             let head_line = self.char_to_line(self.head_char);
             let head_col = self.head_char.saturating_sub(self.line_to_char(head_line));
@@ -328,6 +393,27 @@ impl VirtualCodeEditor {
             .index
             .min(self.line_len_chars_trimmed(line_idx));
         self.line_to_char(line_idx) + col
+    }
+
+    fn is_in_inline_spacer(&self, text_origin: egui::Pos2, pos: egui::Pos2) -> bool {
+        if self.inline_spacers.is_empty() || pos.y < text_origin.y {
+            return false;
+        }
+        let rel_y = pos.y - text_origin.y;
+        let line_idx = self
+            .line_y_offsets
+            .partition_point(|&y| y <= rel_y)
+            .saturating_sub(1);
+        let Some(line) = self.lines.get(line_idx) else {
+            return false;
+        };
+        let line_h = if line.height > 0.0 {
+            line.height
+        } else {
+            self.row_height
+        };
+        let local_y = rel_y - self.line_y_offsets[line_idx];
+        local_y > line_h
     }
 
     /// Maps a screen position strictly onto an actual rendered character glyph, returning `None`

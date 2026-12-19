@@ -1,82 +1,9 @@
-//! Right-panel `🧠 AI Index` tab rendering grammar-check cards with LCS word diffs.
+//! Right-panel `🧠 AI Index` tab rendering grammar-check cards with shared LCS word diffs.
 
 use crate::CCslipsApp;
 use crate::config::parse_hex;
+use crate::text_diff::build_diff_layout_job;
 use eframe::egui;
-
-#[derive(Clone, PartialEq)]
-enum DiffKind {
-    Keep,
-    Insert,
-    Delete,
-}
-
-fn compute_diff(old: &str, new: &str) -> Vec<(DiffKind, String)> {
-    fn tokenize(s: &str) -> Vec<String> {
-        let mut tokens = Vec::new();
-        let mut buf = String::new();
-        for c in s.chars() {
-            if c.is_alphanumeric() {
-                buf.push(c);
-            } else {
-                if !buf.is_empty() {
-                    tokens.push(buf.clone());
-                    buf.clear();
-                }
-                tokens.push(c.to_string());
-            }
-        }
-        if !buf.is_empty() {
-            tokens.push(buf);
-        }
-        tokens
-    }
-
-    let old_tokens = tokenize(old);
-    let new_tokens = tokenize(new);
-    let mut dp = vec![vec![0; new_tokens.len() + 1]; old_tokens.len() + 1];
-
-    for i in 1..=old_tokens.len() {
-        for j in 1..=new_tokens.len() {
-            if old_tokens[i - 1] == new_tokens[j - 1] {
-                dp[i][j] = dp[i - 1][j - 1] + 1;
-            } else {
-                dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
-            }
-        }
-    }
-
-    let mut i = old_tokens.len();
-    let mut j = new_tokens.len();
-    let mut result = Vec::new();
-
-    while i > 0 || j > 0 {
-        if i > 0 && j > 0 && old_tokens[i - 1] == new_tokens[j - 1] {
-            result.push((DiffKind::Keep, old_tokens[i - 1].clone()));
-            i -= 1;
-            j -= 1;
-        } else if j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j]) {
-            result.push((DiffKind::Insert, new_tokens[j - 1].clone()));
-            j -= 1;
-        } else if i > 0 && (j == 0 || dp[i][j - 1] < dp[i - 1][j]) {
-            result.push((DiffKind::Delete, old_tokens[i - 1].clone()));
-            i -= 1;
-        }
-    }
-    result.reverse();
-
-    let mut compacted: Vec<(DiffKind, String)> = Vec::new();
-    for (kind, text) in result {
-        if let Some((last_kind, last_text)) = compacted.last_mut()
-            && *last_kind == kind
-        {
-            last_text.push_str(&text);
-            continue;
-        }
-        compacted.push((kind, text));
-    }
-    compacted
-}
 
 impl CCslipsApp {
     /// Renders the `🧠 AI Index` tab inside the collapsible right panel.
@@ -188,46 +115,16 @@ impl CCslipsApp {
                                     .color(c_succ),
                             );
 
-                            let diffs = compute_diff(&entry.selected_text, improved_part);
-                            let mut job = egui::text::LayoutJob::default();
-
                             let font_id = egui::FontId::proportional(self.config.editor.font_size);
                             let default_color = ui.visuals().text_color();
-
-                            for (kind, text) in diffs {
-                                let (color, bg_color, is_strike) = match kind {
-                                    DiffKind::Keep => {
-                                        (default_color, egui::Color32::TRANSPARENT, false)
-                                    }
-                                    DiffKind::Insert => (
-                                        c_succ,
-                                        egui::Color32::from_rgba_unmultiplied(
-                                            c_succ.r(),
-                                            c_succ.g(),
-                                            c_succ.b(),
-                                            40,
-                                        ),
-                                        false,
-                                    ),
-                                    DiffKind::Delete => (
-                                        c_err,
-                                        egui::Color32::from_rgba_unmultiplied(
-                                            c_err.r(),
-                                            c_err.g(),
-                                            c_err.b(),
-                                            40,
-                                        ),
-                                        true,
-                                    ),
-                                };
-
-                                let mut format = egui::TextFormat::simple(font_id.clone(), color);
-                                format.background = bg_color;
-                                if is_strike {
-                                    format.strikethrough = egui::Stroke::new(1.0, color);
-                                }
-                                job.append(&text, 0.0, format);
-                            }
+                            let job = build_diff_layout_job(
+                                &entry.selected_text,
+                                improved_part,
+                                font_id,
+                                default_color,
+                                c_err,
+                                c_succ,
+                            );
 
                             egui::Frame::none()
                                 .fill(ui.visuals().faint_bg_color)

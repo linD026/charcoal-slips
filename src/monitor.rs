@@ -9,6 +9,7 @@
 //! - Terminal Output Log (`src/main.rs`, `src/ui/panels/right.rs`)
 //! - BibTeX, Label & Intelligence Index (`src/autocomplete/mod.rs`: `WorkspaceIntelState`)
 //! - Vim Tag Stack (`src/shortcuts/vim_tags.rs`: `TagStack`)
+//! - External File Sync Snapshot & Conflict Blocks (`src/fileops/sync.rs`: `OpenFileSyncState`)
 //! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/search_window.rs`)
 //! - PDF Sync Text Search (`src/search/pdf_sync.rs`)
 //! - AI Index Entries (`src/ai.rs`: `IndexEntry` list in `CCslipsApp`)

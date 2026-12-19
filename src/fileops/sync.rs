@@ -1,0 +1,409 @@
+//! External file modification detection, non-destructive reload, and block-level conflict review.
+//!
+//! Uses a 500 ms metadata poll + window-focus transition + pre-save check (matching
+//! `sync_config_from_disk_if_modified`). Clean buffers auto-reload via `replace_char_range`
+//! so `Ctrl+Z` can still undo external reloads. Dirty buffers never overwrite external edits;
+//! instead, diffs are wrapped into editable [`ConflictBlock`] cards backed by [`crate::text_diff`].
+
+use crate::CCslipsApp;
+use crate::config::file_mtime;
+use crate::fileops::FileEventKind;
+use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
+use crate::text_diff::{compute_diff_hunks, locate_text_block};
+use eframe::egui;
+use std::collections::hash_map::DefaultHasher;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::mem::size_of;
+use std::path::Path;
+use std::time::{Instant, SystemTime};
+
+/// Disk synchronization state for the currently opened editor file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ExternalFileState {
+    #[default]
+    Clean,
+    Conflict,
+    Deleted,
+}
+
+/// Editable modified block shown in the conflict review index when both local and disk changed.
+#[derive(Clone, Debug)]
+pub struct ConflictBlock {
+    pub id: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub start_char: usize,
+    pub local_text: String,
+    /// User-editable replacement text initialized from the external file's version.
+    pub edited_text: String,
+    /// Measured rendered height of the inline conflict box for spacer reservation.
+    pub cached_box_height: f32,
+}
+
+impl ConflictBlock {
+    /// Returns the 0-based line index after which this block's inline box should be rendered.
+    pub fn anchor_line(&self, total_lines: usize) -> usize {
+        if total_lines == 0 {
+            return 0;
+        }
+        let raw = if self.end_line > self.start_line {
+            self.end_line - 1
+        } else {
+            self.start_line
+        };
+        raw.min(total_lines - 1)
+    }
+}
+
+/// Tracks disk fingerprint and conflict review blocks for the active editor file.
+pub struct OpenFileSyncState {
+    pub last_disk_mtime: Option<SystemTime>,
+    pub last_disk_len: u64,
+    pub last_disk_hash: u64,
+    pub saved_text_generation: u64,
+    pub external_state: ExternalFileState,
+    pub conflict_blocks: Vec<ConflictBlock>,
+    pub pending_disk_text: Option<String>,
+    /// Last disk hash for which we built conflict blocks (prevents re-logging every poll).
+    last_conflict_hash: Option<u64>,
+    next_block_id: usize,
+    pub last_check: Instant,
+    pub was_window_focused: bool,
+}
+
+impl Default for OpenFileSyncState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OpenFileSyncState {
+    pub fn new() -> Self {
+        Self {
+            last_disk_mtime: None,
+            last_disk_len: 0,
+            last_disk_hash: 0,
+            saved_text_generation: 0,
+            external_state: ExternalFileState::Clean,
+            conflict_blocks: Vec::new(),
+            pending_disk_text: None,
+            last_conflict_hash: None,
+            next_block_id: 1,
+            last_check: Instant::now(),
+            was_window_focused: true,
+        }
+    }
+
+    pub fn clear_conflicts(&mut self) {
+        self.external_state = ExternalFileState::Clean;
+        self.conflict_blocks.clear();
+        self.pending_disk_text = None;
+        self.last_conflict_hash = None;
+    }
+
+    pub fn reset(&mut self) {
+        self.last_disk_mtime = None;
+        self.last_disk_len = 0;
+        self.last_disk_hash = 0;
+        self.saved_text_generation = 0;
+        self.clear_conflicts();
+    }
+
+    pub fn record_snapshot(&mut self, path: &Path, content: &str, text_generation: u64) {
+        let meta = fs::metadata(path).ok();
+        self.last_disk_mtime = meta.as_ref().and_then(|m| m.modified().ok());
+        self.last_disk_len = meta.as_ref().map(|m| m.len()).unwrap_or(content.len() as u64);
+        self.last_disk_hash = hash_text(content);
+        self.saved_text_generation = text_generation;
+        self.clear_conflicts();
+    }
+
+    pub fn is_buffer_dirty(&self, current_text_generation: u64) -> bool {
+        current_text_generation != self.saved_text_generation
+    }
+
+    fn populate_conflict_blocks(&mut self, local_text: &str, disk_text: &str, disk_hash: u64) {
+        let hunks = compute_diff_hunks(local_text, disk_text);
+        self.conflict_blocks = hunks
+            .into_iter()
+            .map(|h| {
+                let id = self.next_block_id;
+                self.next_block_id = self.next_block_id.wrapping_add(1);
+                ConflictBlock {
+                    id,
+                    start_line: h.start_line,
+                    end_line: h.end_line,
+                    start_char: h.start_char,
+                    local_text: h.local_text,
+                    edited_text: h.external_text,
+                    cached_box_height: 140.0,
+                }
+            })
+            .collect();
+        self.pending_disk_text = Some(disk_text.to_string());
+        self.last_conflict_hash = Some(disk_hash);
+        self.external_state = ExternalFileState::Conflict;
+    }
+}
+
+impl MonitoredResource for OpenFileSyncState {
+    fn resource_name(&self) -> &str {
+        "External Sync Snapshot"
+    }
+
+    fn resource_category(&self) -> ResourceCategory {
+        ResourceCategory::Buffers
+    }
+
+    fn metrics(&self) -> ResourceMetrics {
+        let block_bytes: usize = self
+            .conflict_blocks
+            .iter()
+            .map(|b| size_of::<ConflictBlock>() + b.local_text.len() + b.edited_text.len())
+            .sum();
+        let snap_bytes = self
+            .pending_disk_text
+            .as_ref()
+            .map_or(0, |s| size_of::<String>() + s.len());
+        let detail = match self.external_state {
+            ExternalFileState::Clean => None,
+            ExternalFileState::Conflict => Some("conflict".to_string()),
+            ExternalFileState::Deleted => Some("deleted".to_string()),
+        };
+        ResourceMetrics {
+            item_count: self.conflict_blocks.len(),
+            item_label: "blocks",
+            bytes: block_bytes + snap_bytes,
+            detail,
+        }
+    }
+
+    fn clear_resource(&mut self) {
+        self.clear_conflicts();
+    }
+}
+
+pub(crate) fn hash_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl CCslipsApp {
+    /// Records the disk fingerprint and editor `text_generation` for the newly loaded or saved file.
+    pub fn record_open_file_snapshot(&mut self, path: &Path, content: &str) {
+        self.file_sync
+            .record_snapshot(path, content, self.editor.text_generation());
+    }
+
+    /// Checks whether the currently open file was modified or deleted externally.
+    ///
+    /// - Clean buffer + external edit -> reloads in place via `replace_char_range` (undoable!).
+    /// - Dirty buffer + external edit -> wraps differences into editable conflict blocks (no overwrite).
+    pub fn sync_open_file_from_disk(&mut self, ctx: Option<&egui::Context>) {
+        let Some(path) = self.current_file.clone() else {
+            return;
+        };
+
+        let meta = match fs::metadata(&path) {
+            Ok(m) => m,
+            Err(_) => {
+                if !path.exists() && self.file_sync.external_state != ExternalFileState::Deleted {
+                    self.file_sync.external_state = ExternalFileState::Deleted;
+                    self.file_sync.conflict_blocks.clear();
+                    self.append_log(&format!(
+                        "[FILE] ⚠ Active file was deleted externally: {}",
+                        path.display()
+                    ));
+                    if let Some(c) = ctx {
+                        c.request_repaint();
+                    }
+                }
+                return;
+            }
+        };
+
+        // If previously marked deleted and the file reappeared, continue below to diff/reload.
+        let disk_mtime = meta.modified().ok();
+        let disk_len = meta.len();
+        if self.file_sync.external_state != ExternalFileState::Deleted
+            && disk_mtime == self.file_sync.last_disk_mtime
+            && disk_len == self.file_sync.last_disk_len
+        {
+            return;
+        }
+
+        // Guard against transient atomic-rename races where metadata exists momentarily before read.
+        let Ok(disk_text) = fs::read_to_string(&path) else {
+            return;
+        };
+        let disk_hash = hash_text(&disk_text);
+
+        if disk_hash == self.file_sync.last_disk_hash {
+            self.file_sync.last_disk_mtime = disk_mtime;
+            self.file_sync.last_disk_len = disk_len;
+            if self.file_sync.external_state == ExternalFileState::Deleted {
+                self.file_sync.clear_conflicts();
+            }
+            return;
+        }
+
+        // Skip redundant rebuild if we are already showing conflict blocks for this exact disk hash.
+        if self.file_sync.external_state == ExternalFileState::Conflict
+            && self.file_sync.last_conflict_hash == Some(disk_hash)
+        {
+            return;
+        }
+
+        let is_dirty = self
+            .file_sync
+            .is_buffer_dirty(self.editor.text_generation());
+
+        if !is_dirty {
+            let old_len = self.editor.len_chars();
+            let (old_anchor, old_head) = self.editor.cursor_range();
+            self.editor
+                .replace_char_range(0, old_len, &disk_text, false);
+            let new_len = self.editor.len_chars();
+            self.editor
+                .set_cursor(old_anchor.min(new_len), old_head.min(new_len), false);
+            self.editor.center_on_cursor();
+
+            self.file_sync.last_disk_mtime = file_mtime(&path).or(disk_mtime);
+            self.file_sync.last_disk_len = disk_len;
+            self.file_sync.last_disk_hash = disk_hash;
+            self.file_sync.saved_text_generation = self.editor.text_generation();
+            self.file_sync.clear_conflicts();
+
+            self.append_log(&format!(
+                "[FILE] 🔄 Reloaded external modification: {}",
+                path.display()
+            ));
+            self.notify_file_event(FileEventKind::ExternalModified, Some(&path));
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+            return;
+        }
+
+        // Dirty buffer + external change: compute modified blocks without overwriting either side.
+        let local_text = self.editor.flat_text().to_string();
+        if hash_text(&local_text) == disk_hash {
+            self.file_sync.last_disk_mtime = file_mtime(&path).or(disk_mtime);
+            self.file_sync.last_disk_len = disk_len;
+            self.file_sync.last_disk_hash = disk_hash;
+            self.file_sync.saved_text_generation = self.editor.text_generation();
+            self.file_sync.clear_conflicts();
+            return;
+        }
+
+        self.file_sync
+            .populate_conflict_blocks(&local_text, &disk_text, disk_hash);
+        self.append_log(&format!(
+            "[FILE] ⚠ External modification conflict ({} block(s)): {}",
+            self.file_sync.conflict_blocks.len(),
+            path.display()
+        ));
+        if let Some(c) = ctx {
+            c.request_repaint();
+        }
+    }
+
+    /// Applies one conflict block (using its user-edited text) into the editor via string matching.
+    pub fn apply_conflict_block(&mut self, block_id: usize, ctx: &egui::Context) -> bool {
+        let Some(pos) = self
+            .file_sync
+            .conflict_blocks
+            .iter()
+            .position(|b| b.id == block_id)
+        else {
+            return false;
+        };
+        let block = self.file_sync.conflict_blocks.remove(pos);
+        let local_text = self.editor.flat_text().to_string();
+        let Some((start_char, end_char)) =
+            locate_text_block(&local_text, &block.local_text, block.start_char)
+        else {
+            self.append_log(&format!(
+                "[FILE] ⚠ Could not locate conflict block #{} in editor; keeping it open.",
+                block.id
+            ));
+            self.file_sync.conflict_blocks.insert(pos, block);
+            return false;
+        };
+
+        let inserted_chars = block.edited_text.chars().count();
+        self.editor
+            .replace_char_range(start_char, end_char, &block.edited_text, true);
+        let target = start_char + inserted_chars;
+        self.jump_request = Some((start_char, target));
+        ctx.request_repaint();
+
+        self.finalize_conflict_if_empty();
+        true
+    }
+
+    /// Discards one external conflict block without altering the editor buffer.
+    pub fn discard_conflict_block(&mut self, block_id: usize) {
+        self.file_sync.conflict_blocks.retain(|b| b.id != block_id);
+        self.finalize_conflict_if_empty();
+    }
+
+    /// Advances the recorded disk snapshot once all conflict blocks have been handled.
+    fn finalize_conflict_if_empty(&mut self) {
+        if !self.file_sync.conflict_blocks.is_empty() {
+            return;
+        }
+        if let Some(path) = self.current_file.clone()
+            && let Ok(meta) = fs::metadata(&path)
+        {
+            self.file_sync.last_disk_mtime = meta.modified().ok();
+            self.file_sync.last_disk_len = meta.len();
+            if let Some(disk_text) = self.file_sync.pending_disk_text.as_deref() {
+                self.file_sync.last_disk_hash = hash_text(disk_text);
+                if hash_text(self.editor.flat_text()) == self.file_sync.last_disk_hash {
+                    self.file_sync.saved_text_generation = self.editor.text_generation();
+                }
+            }
+            self.notify_file_event(FileEventKind::ExternalModified, Some(&path));
+        }
+        self.file_sync.clear_conflicts();
+    }
+
+    /// Explicitly writes the current editor buffer to disk, bypassing the conflict guard.
+    pub fn force_save_current_file(&mut self) {
+        self.file_sync.clear_conflicts();
+        self.write_current_file_unchecked();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_state_tracks_dirty_and_populates_conflict_blocks() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("paper.tex");
+        let initial = "alpha\nbeta\ngamma\n";
+        fs::write(&path, initial).unwrap();
+
+        let mut state = OpenFileSyncState::new();
+        state.record_snapshot(&path, initial, 1);
+        assert!(!state.is_buffer_dirty(1));
+        assert!(state.is_buffer_dirty(2));
+
+        let local = "alpha\nbeta-local\ngamma\n";
+        let external = "alpha\nbeta-ext\ngamma\n";
+        let h = hash_text(external);
+        state.populate_conflict_blocks(local, external, h);
+        assert_eq!(state.external_state, ExternalFileState::Conflict);
+        assert_eq!(state.conflict_blocks.len(), 1);
+        assert_eq!(state.conflict_blocks[0].local_text, "beta-local\n");
+        assert_eq!(state.conflict_blocks[0].edited_text, "beta-ext\n");
+        assert_eq!(state.metrics().item_count, 1);
+        state.clear_resource();
+        assert_eq!(state.metrics().item_count, 0);
+    }
+}

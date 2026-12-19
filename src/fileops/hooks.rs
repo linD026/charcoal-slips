@@ -14,6 +14,7 @@ pub enum FileEventKind {
     Deleted,
     Built,
     WorkspaceChanged,
+    ExternalModified,
 }
 
 /// Payload delivered to every [`FileOpHook`] listener via [`dispatch_file_hooks`].
@@ -31,7 +32,10 @@ impl FileEvent<'_> {
     pub fn affects_extensions(&self, exts: &[&str]) -> bool {
         if matches!(
             self.kind,
-            FileEventKind::Deleted | FileEventKind::Built | FileEventKind::WorkspaceChanged
+            FileEventKind::Deleted
+                | FileEventKind::Built
+                | FileEventKind::WorkspaceChanged
+                | FileEventKind::ExternalModified
         ) {
             return true;
         }

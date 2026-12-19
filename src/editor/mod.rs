@@ -84,6 +84,7 @@ pub struct VirtualCodeEditor {
     pub(crate) row_height: f32,
     pub(crate) line_y_offsets: Vec<f32>,
     pub(crate) offsets_dirty: bool,
+    pub(crate) inline_spacers: Vec<(usize, f32)>,
 
     /// Navigation & viewport state.
     pub scroll_to_cursor: bool,
@@ -125,6 +126,7 @@ impl VirtualCodeEditor {
             row_height: 16.0,
             line_y_offsets: vec![0.0, 16.0],
             offsets_dirty: true,
+            inline_spacers: Vec::new(),
             scroll_to_cursor: false,
             pending_scroll_char: None,
             force_caret_visible: false,
@@ -565,6 +567,14 @@ impl VirtualCodeEditor {
         }
     }
 
+    /// Updates vertical spacers inserted immediately below specific lines (e.g. inline diff boxes).
+    pub fn set_inline_spacers(&mut self, spacers: Vec<(usize, f32)>) {
+        if self.inline_spacers != spacers {
+            self.inline_spacers = spacers;
+            self.offsets_dirty = true;
+        }
+    }
+
     pub(crate) fn ensure_offsets(&mut self) {
         if !self.offsets_dirty && self.line_y_offsets.len() == self.lines.len() + 1 {
             return;
@@ -573,13 +583,20 @@ impl VirtualCodeEditor {
         self.line_y_offsets.reserve(self.lines.len() + 1);
         let mut acc = 0.0f32;
         self.line_y_offsets.push(0.0);
-        for line in &self.lines {
+        for (idx, line) in self.lines.iter().enumerate() {
             let h = if line.height > 0.0 {
                 line.height
             } else {
                 self.row_height
             };
             acc += h;
+            if !self.inline_spacers.is_empty() {
+                for &(anchor_line, extra_h) in &self.inline_spacers {
+                    if anchor_line == idx {
+                        acc += extra_h;
+                    }
+                }
+            }
             self.line_y_offsets.push(acc);
         }
         self.offsets_dirty = false;
