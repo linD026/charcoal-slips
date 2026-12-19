@@ -14,6 +14,7 @@ use eframe::egui;
 pub enum AppAction {
     // Global Actions
     SaveFile,
+    ReloadPdf,
     CloseWindowOrFile,
     ZoomIn,
     ZoomOut,
@@ -95,7 +96,13 @@ impl ShortcutRegistry {
                     trigger: egui::KeyboardShortcut::new(cmd, egui::Key::S),
                     secondary_trigger: None,
                     action: AppAction::SaveFile,
-                    help: "Save and build the current project",
+                    help: "Save, build, and reload the PDF",
+                },
+                ShortcutDef {
+                    trigger: egui::KeyboardShortcut::new(cmd, egui::Key::R),
+                    secondary_trigger: None,
+                    action: AppAction::ReloadPdf,
+                    help: "Reload the built PDF",
                 },
                 ShortcutDef {
                     trigger: egui::KeyboardShortcut::new(cmd, egui::Key::W),

@@ -199,6 +199,14 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("Ctrl/Cmd + C").strong().code());
                             ui.label("to copy.");
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("4.").strong());
+                            ui.label("Build & Reload: Press");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + S").strong().code());
+                            ui.label("to save, build, and reload the PDF, or");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + R").strong().code());
+                            ui.label("to reload the built PDF directly.");
+                        });
                     });
 
                     ui.add_space(12.0);

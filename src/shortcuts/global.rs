@@ -1,6 +1,7 @@
-//! Global application shortcuts (save, close, UI zoom, and search dispatch).
+//! Global application shortcuts (save/build, PDF reload, close, UI zoom, and search dispatch).
 
 use crate::CCslipsApp;
+use crate::pdf::BuildStatus;
 use crate::shortcuts::AppAction;
 use eframe::egui;
 
@@ -13,7 +14,17 @@ impl CCslipsApp {
     ) {
         match action {
             AppAction::SaveFile => {
-                self.save_current_file();
+                // Save exactly once even if `execute_build` skips saving (busy/empty command/setting off).
+                if self.pdf_state.build_status == BuildStatus::Compiling
+                    || !self.config.build.auto_save_before_build
+                    || self.config.build.command.trim().is_empty()
+                {
+                    self.save_current_file();
+                }
+                self.execute_build(ctx);
+            }
+            AppAction::ReloadPdf => {
+                self.reload_built_pdf(ctx);
             }
             AppAction::CloseWindowOrFile => {
                 if self.current_file.is_some() {
