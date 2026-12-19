@@ -323,9 +323,11 @@ impl CCslipsApp {
             override_offset = Some(egui::vec2(prev_scroll_offset.x, y));
         }
 
+        // Keep both bottom (horizontal) and right (vertical) PDF scrollbars solid and permanently visible.
         let mut scroll_area = egui::ScrollArea::both()
             .id_source("pdf_scroll_area")
             .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             // Suppress ScrollArea wheel scrolling during Ctrl+Scroll zoom so the page doesn't jump.
             .enable_scrolling(ctrl_zoom_delta.is_none());
 
@@ -345,7 +347,10 @@ impl CCslipsApp {
         let mut click_link_action: Option<LinkTarget> = None;
         let mut inverse_sync_request: Option<(usize, f32, f32, PdfPoint)> = None;
 
-        let scroll_out = scroll_area.show_viewport(ui, |ui, viewport| {
+        let scroll_out = ui
+            .scope(|ui| {
+                ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
+                scroll_area.show_viewport(ui, |ui, viewport| {
             let (_id, canvas_rect) = ui.allocate_space(egui::vec2(max_content_width, total_height));
             let painter = ui.painter_at(canvas_rect);
 
@@ -578,7 +583,9 @@ impl CCslipsApp {
             // Release any leftover previous-generation textures once the visible viewport has swapped.
             self.pdf_state
                 .cleanup_prev_gen_if_visible_ready(first_vis..=last_vis);
-        });
+                })
+            })
+            .inner;
         self.pdf_state.last_scroll_offset = scroll_out.state.offset;
 
         // Copy selected PDF text on Ctrl+C when hovering PDF panel or when PDF selection is active without editor focus.
