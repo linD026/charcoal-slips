@@ -150,9 +150,7 @@ impl VirtualCodeEditor {
             let has_focus = response.has_focus();
             let mut drag_scroll_to_pointer = false;
 
-            if !pointer_in_spacer
-                && let Some(pointer_pos) = response.interact_pointer_pos()
-            {
+            if !pointer_in_spacer && let Some(pointer_pos) = response.interact_pointer_pos() {
                 let hit_char = self.char_at_pos(ui, text_origin, row_height, pointer_pos);
                 if response.triple_clicked() {
                     let line_idx = self.char_to_line(hit_char);

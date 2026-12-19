@@ -195,17 +195,16 @@ impl CCslipsApp {
 
             // Reserve inline spacer height directly below each conflicted block.
             let total_lines = self.editor.line_count();
-            let spacers: Vec<(usize, f32)> = if self.file_sync.external_state
-                == crate::fileops::ExternalFileState::Conflict
-            {
-                self.file_sync
-                    .conflict_blocks
-                    .iter()
-                    .map(|b| (b.anchor_line(total_lines), b.cached_box_height))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let spacers: Vec<(usize, f32)> =
+                if self.file_sync.external_state == crate::fileops::ExternalFileState::Conflict {
+                    self.file_sync
+                        .conflict_blocks
+                        .iter()
+                        .map(|b| (b.anchor_line(total_lines), b.cached_box_height))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
             self.editor.set_inline_spacers(spacers);
 
             let mut apply_id: Option<usize> = None;
@@ -238,8 +237,7 @@ impl CCslipsApp {
                     for block in conflict_blocks.iter_mut() {
                         let anchor = block.anchor_line(total_lines);
                         let span_start = block.start_line.min(total_lines.saturating_sub(1));
-                        if anchor < vis_start.saturating_sub(1)
-                            && block.end_line < vis_start
+                        if anchor < vis_start.saturating_sub(1) && block.end_line < vis_start
                             || span_start > vis_end.saturating_add(1)
                         {
                             continue;
@@ -296,7 +294,10 @@ impl CCslipsApp {
                                             )
                                         };
                                         ui.label(
-                                            egui::RichText::new(label).small().strong().color(c_info),
+                                            egui::RichText::new(label)
+                                                .small()
+                                                .strong()
+                                                .color(c_info),
                                         );
 
                                         // Shadowed markdown `>` blockquote diff preview.

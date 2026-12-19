@@ -375,7 +375,11 @@ fn normalize_alnum_words(s: &str) -> Vec<String> {
         .collect()
 }
 
-fn score_caption_match(pdf_caption: &str, tex_caption_raw: &str, macros: &MacroTable) -> Option<usize> {
+fn score_caption_match(
+    pdf_caption: &str,
+    tex_caption_raw: &str,
+    macros: &MacroTable,
+) -> Option<usize> {
     let pdf_words: Vec<String> = normalize_alnum_words(pdf_caption)
         .into_iter()
         .filter(|w| w.len() >= 2)
@@ -422,14 +426,19 @@ fn build_float_candidates(words: &[String], target_offset: usize) -> Vec<(Vec<St
             if let Some(second) = words.get(1) {
                 let id_clean = second.trim_end_matches([':', '.', '—', '–', '-']);
                 let is_id = !id_clean.is_empty()
-                    && (id_clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+                    && (id_clean
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.')
                         && id_clean.chars().any(|c| c.is_ascii_digit())
                         || id_clean
                             .chars()
                             .all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C')));
                 if is_id {
                     start_strip = 2;
-                    if words.get(2).is_some_and(|t| matches!(t.as_str(), ":" | "." | "-" | "—" | "–")) {
+                    if words
+                        .get(2)
+                        .is_some_and(|t| matches!(t.as_str(), ":" | "." | "-" | "—" | "–"))
+                    {
                         start_strip = 3;
                     }
                 }
@@ -541,7 +550,11 @@ fn search_float_hint(
             };
             let slice = &content[*start_byte..*end_byte];
             if let Some((rel_line, col)) = search_slice_for_candidates(slice, &candidates, macros) {
-                let base_line = content[..*start_byte].bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+                let base_line = content[..*start_byte]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count() as u32
+                    + 1;
                 return Some(InverseJumpResult {
                     file: path.clone(),
                     line: base_line + rel_line - 1,
@@ -607,8 +620,11 @@ fn search_float_hint(
         for block in extract_float_blocks(&content, hint.kind) {
             let slice = &content[block.start_byte..block.end_byte];
             if let Some((rel_line, col)) = search_slice_for_candidates(slice, &candidates, macros) {
-                let base_line =
-                    content[..block.start_byte].bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+                let base_line = content[..block.start_byte]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count() as u32
+                    + 1;
                 return Some(InverseJumpResult {
                     file: path.clone(),
                     line: base_line + rel_line - 1,
@@ -1321,7 +1337,12 @@ LocalLeaf achieves low tail latency in our experiments.
 
         // 4. Clicking on a caption prefix ("Figure 1: System architecture") strips the prefix and lands on `\caption`.
         let cap_ctx = WordContext {
-            words: vec!["Figure".into(), "1:".into(), "System".into(), "architecture".into()],
+            words: vec![
+                "Figure".into(),
+                "1:".into(),
+                "System".into(),
+                "architecture".into(),
+            ],
             target_offset: 0,
             section_hint: Some("Evaluation".into()),
             float_hint: Some(FloatHint {

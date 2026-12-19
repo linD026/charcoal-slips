@@ -113,7 +113,10 @@ impl OpenFileSyncState {
     pub fn record_snapshot(&mut self, path: &Path, content: &str, text_generation: u64) {
         let meta = fs::metadata(path).ok();
         self.last_disk_mtime = meta.as_ref().and_then(|m| m.modified().ok());
-        self.last_disk_len = meta.as_ref().map(|m| m.len()).unwrap_or(content.len() as u64);
+        self.last_disk_len = meta
+            .as_ref()
+            .map(|m| m.len())
+            .unwrap_or(content.len() as u64);
         self.last_disk_hash = hash_text(content);
         self.saved_text_generation = text_generation;
         self.clear_conflicts();

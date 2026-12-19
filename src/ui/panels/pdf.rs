@@ -351,238 +351,255 @@ impl CCslipsApp {
             .scope(|ui| {
                 ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
                 scroll_area.show_viewport(ui, |ui, viewport| {
-            let (_id, canvas_rect) = ui.allocate_space(egui::vec2(max_content_width, total_height));
-            let painter = ui.painter_at(canvas_rect);
+                    let (_id, canvas_rect) =
+                        ui.allocate_space(egui::vec2(max_content_width, total_height));
+                    let painter = ui.painter_at(canvas_rect);
 
-            let vis_top = viewport.min.y;
-            let vis_bottom = viewport.max.y;
+                    let vis_top = viewport.min.y;
+                    let vis_bottom = viewport.max.y;
 
-            let first_vis = layouts
-                .iter()
-                .position(|l| l.y_start + l.h_px >= vis_top)
-                .unwrap_or(0);
-            let last_vis = layouts
-                .iter()
-                .rposition(|l| l.y_start <= vis_bottom)
-                .unwrap_or(layouts.len().saturating_sub(1))
-                .max(first_vis);
+                    let first_vis = layouts
+                        .iter()
+                        .position(|l| l.y_start + l.h_px >= vis_top)
+                        .unwrap_or(0);
+                    let last_vis = layouts
+                        .iter()
+                        .rposition(|l| l.y_start <= vis_bottom)
+                        .unwrap_or(layouts.len().saturating_sub(1))
+                        .max(first_vis);
 
-            // Update current page & normalized scroll anchor for reload preservation.
-            let viewport_center_y = 0.5 * (vis_top + vis_bottom);
-            if let Some(center_page) = layouts
-                .iter()
-                .find(|l| viewport_center_y >= l.y_start && viewport_center_y <= l.y_start + l.h_px)
-                .or_else(|| layouts.get(first_vis))
-                && self.pdf_state.current_page != center_page.index
-            {
-                self.pdf_state.current_page = center_page.index;
-                self.pdf_state.page_input_buf = (center_page.index + 1).to_string();
-            }
-            if let Some(top_page) = layouts.get(first_vis) {
-                let norm = ((vis_top - top_page.y_start) / top_page.h_px.max(1.0)).clamp(0.0, 1.0);
-                self.pdf_state.scroll_anchor = Some((top_page.index, norm));
-            }
-
-            let prefetch_start = first_vis.saturating_sub(PREFETCH_PAGES);
-            let prefetch_end = (last_vis + PREFETCH_PAGES).min(layouts.len().saturating_sub(1));
-
-            for lay in layouts.iter().take(prefetch_end + 1).skip(prefetch_start) {
-                let idx = lay.index;
-                let is_visible = idx >= first_vis && idx <= last_vis;
-
-                if !is_debouncing {
-                    // During active zoom, stretch stale textures at 60 FPS and defer HiDPI renders until settled.
-                    let target_px_w =
-                        (lay.width_pt * scale * pixels_per_point).round().max(16.0) as u32;
-                    self.pdf_state.queue_render_if_needed(
-                        idx,
-                        target_px_w,
-                        target_scale_key,
-                        is_visible,
-                    );
-                }
-
-                if !is_visible {
-                    continue;
-                }
-
-                self.pdf_state.queue_metadata_if_needed(idx);
-
-                let page_rect = egui::Rect::from_min_size(
-                    egui::pos2(
-                        canvas_rect.left() + lay.x_left,
-                        canvas_rect.top() + lay.y_start,
-                    ),
-                    egui::vec2(lay.w_px, lay.h_px),
-                );
-
-                // Drop shadow + page sheet background.
-                painter.rect_filled(
-                    page_rect.translate(egui::vec2(2.0, 3.0)),
-                    2.0,
-                    egui::Color32::from_rgba_unmultiplied(0, 0, 0, 55),
-                );
-                painter.rect_filled(page_rect, 0.0, egui::Color32::WHITE);
-
-                let (tex_opt, _exact) = self.pdf_state.texture_for_page(idx, target_scale_key);
-                if let Some(tex) = tex_opt {
-                    painter.image(
-                        tex.id(),
-                        page_rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-                } else {
-                    painter.text(
-                        page_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        format!("Rendering page {}...", idx + 1),
-                        egui::FontId::proportional(13.0),
-                        egui::Color32::GRAY,
-                    );
-                }
-
-                let crop_origin = self
-                    .pdf_state
-                    .page_crop_origins
-                    .get(idx)
-                    .copied()
-                    .map(|(x, y)| PdfPoint { x, y })
-                    .unwrap_or(PdfPoint { x: 0.0, y: 0.0 });
-                let tx = PageTransform::with_crop_origin(page_rect, lay.width_pt, crop_origin);
-
-                // Paint Search Match Highlights.
-                for (m_idx, m) in self
-                    .pdf_state
-                    .metadata_cache
-                    .search_matches
-                    .iter()
-                    .enumerate()
-                {
-                    if m.page_index != idx {
-                        continue;
+                    // Update current page & normalized scroll anchor for reload preservation.
+                    let viewport_center_y = 0.5 * (vis_top + vis_bottom);
+                    if let Some(center_page) = layouts
+                        .iter()
+                        .find(|l| {
+                            viewport_center_y >= l.y_start
+                                && viewport_center_y <= l.y_start + l.h_px
+                        })
+                        .or_else(|| layouts.get(first_vis))
+                        && self.pdf_state.current_page != center_page.index
+                    {
+                        self.pdf_state.current_page = center_page.index;
+                        self.pdf_state.page_input_buf = (center_page.index + 1).to_string();
                     }
-                    let color = if m_idx == self.pdf_state.metadata_cache.active_match_idx {
-                        egui::Color32::from_rgba_unmultiplied(255, 130, 0, 145)
-                    } else {
-                        egui::Color32::from_rgba_unmultiplied(255, 200, 40, 95)
-                    };
-                    for r in &m.rects {
-                        painter.rect_filled(tx.rect_pdf_to_screen(r), 2.0, color);
+                    if let Some(top_page) = layouts.get(first_vis) {
+                        let norm =
+                            ((vis_top - top_page.y_start) / top_page.h_px.max(1.0)).clamp(0.0, 1.0);
+                        self.pdf_state.scroll_anchor = Some((top_page.index, norm));
                     }
-                }
 
-                // Paint Text Selection Quads.
-                if let Some(((s_page, s_char), (e_page, e_char))) =
-                    self.pdf_state.normalized_selection()
-                    && idx >= s_page
-                    && idx <= e_page
-                    && let Some(meta) = self.pdf_state.metadata_cache.page_metadata.get(&idx)
-                    && !meta.chars.is_empty()
-                {
-                    let c0 = if idx == s_page { s_char } else { 0 };
-                    let c1 = if idx == e_page {
-                        e_char.min(meta.chars.len() - 1)
-                    } else {
-                        meta.chars.len() - 1
-                    };
-                    if c0 <= c1 && c0 < meta.chars.len() {
-                        let sel_color = egui::Color32::from_rgba_unmultiplied(60, 140, 255, 75);
-                        for ch in &meta.chars[c0..=c1] {
-                            if ch.rect.right > ch.rect.left && ch.rect.top > ch.rect.bottom {
-                                painter.rect_filled(
-                                    tx.rect_pdf_to_screen(&ch.rect),
-                                    1.0,
-                                    sel_color,
-                                );
+                    let prefetch_start = first_vis.saturating_sub(PREFETCH_PAGES);
+                    let prefetch_end =
+                        (last_vis + PREFETCH_PAGES).min(layouts.len().saturating_sub(1));
+
+                    for lay in layouts.iter().take(prefetch_end + 1).skip(prefetch_start) {
+                        let idx = lay.index;
+                        let is_visible = idx >= first_vis && idx <= last_vis;
+
+                        if !is_debouncing {
+                            // During active zoom, stretch stale textures at 60 FPS and defer HiDPI renders until settled.
+                            let target_px_w =
+                                (lay.width_pt * scale * pixels_per_point).round().max(16.0) as u32;
+                            self.pdf_state.queue_render_if_needed(
+                                idx,
+                                target_px_w,
+                                target_scale_key,
+                                is_visible,
+                            );
+                        }
+
+                        if !is_visible {
+                            continue;
+                        }
+
+                        self.pdf_state.queue_metadata_if_needed(idx);
+
+                        let page_rect = egui::Rect::from_min_size(
+                            egui::pos2(
+                                canvas_rect.left() + lay.x_left,
+                                canvas_rect.top() + lay.y_start,
+                            ),
+                            egui::vec2(lay.w_px, lay.h_px),
+                        );
+
+                        // Drop shadow + page sheet background.
+                        painter.rect_filled(
+                            page_rect.translate(egui::vec2(2.0, 3.0)),
+                            2.0,
+                            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 55),
+                        );
+                        painter.rect_filled(page_rect, 0.0, egui::Color32::WHITE);
+
+                        let (tex_opt, _exact) =
+                            self.pdf_state.texture_for_page(idx, target_scale_key);
+                        if let Some(tex) = tex_opt {
+                            painter.image(
+                                tex.id(),
+                                page_rect,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                        } else {
+                            painter.text(
+                                page_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                format!("Rendering page {}...", idx + 1),
+                                egui::FontId::proportional(13.0),
+                                egui::Color32::GRAY,
+                            );
+                        }
+
+                        let crop_origin = self
+                            .pdf_state
+                            .page_crop_origins
+                            .get(idx)
+                            .copied()
+                            .map(|(x, y)| PdfPoint { x, y })
+                            .unwrap_or(PdfPoint { x: 0.0, y: 0.0 });
+                        let tx =
+                            PageTransform::with_crop_origin(page_rect, lay.width_pt, crop_origin);
+
+                        // Paint Search Match Highlights.
+                        for (m_idx, m) in self
+                            .pdf_state
+                            .metadata_cache
+                            .search_matches
+                            .iter()
+                            .enumerate()
+                        {
+                            if m.page_index != idx {
+                                continue;
+                            }
+                            let color = if m_idx == self.pdf_state.metadata_cache.active_match_idx {
+                                egui::Color32::from_rgba_unmultiplied(255, 130, 0, 145)
+                            } else {
+                                egui::Color32::from_rgba_unmultiplied(255, 200, 40, 95)
+                            };
+                            for r in &m.rects {
+                                painter.rect_filled(tx.rect_pdf_to_screen(r), 2.0, color);
                             }
                         }
-                    }
-                }
 
-                // Interactive Page Hit-Testing with strict gesture priority:
-                // 1) Double-Click -> SyncTeX / plain-PDF source jump (to word start, no editor selection)
-                // 2) Single Click (without drag) on a link -> follow internal/URI link
-                // 3) Click / Drag -> select text across character boxes for Ctrl+C
-                let page_resp = ui.interact(
-                    page_rect,
-                    egui::Id::new(("pdf_page_interact", idx)),
-                    egui::Sense::click_and_drag(),
-                );
+                        // Paint Text Selection Quads.
+                        if let Some(((s_page, s_char), (e_page, e_char))) =
+                            self.pdf_state.normalized_selection()
+                            && idx >= s_page
+                            && idx <= e_page
+                            && let Some(meta) =
+                                self.pdf_state.metadata_cache.page_metadata.get(&idx)
+                            && !meta.chars.is_empty()
+                        {
+                            let c0 = if idx == s_page { s_char } else { 0 };
+                            let c1 = if idx == e_page {
+                                e_char.min(meta.chars.len() - 1)
+                            } else {
+                                meta.chars.len() - 1
+                            };
+                            if c0 <= c1 && c0 < meta.chars.len() {
+                                let sel_color =
+                                    egui::Color32::from_rgba_unmultiplied(60, 140, 255, 75);
+                                for ch in &meta.chars[c0..=c1] {
+                                    if ch.rect.right > ch.rect.left && ch.rect.top > ch.rect.bottom
+                                    {
+                                        painter.rect_filled(
+                                            tx.rect_pdf_to_screen(&ch.rect),
+                                            1.0,
+                                            sel_color,
+                                        );
+                                    }
+                                }
+                            }
+                        }
 
-                let hovered_link = page_resp.hover_pos().and_then(|pos| {
-                    let pdf_pt = tx.screen_to_pdf(pos);
-                    self.pdf_state
-                        .metadata_cache
-                        .page_metadata
-                        .get(&idx)
-                        .and_then(|m| {
-                            m.links
-                                .iter()
-                                .find(|l| l.rect.contains_point(pdf_pt))
-                                .cloned()
-                        })
-                });
+                        // Interactive Page Hit-Testing with strict gesture priority:
+                        // 1) Double-Click -> SyncTeX / plain-PDF source jump (to word start, no editor selection)
+                        // 2) Single Click (without drag) on a link -> follow internal/URI link
+                        // 3) Click / Drag -> select text across character boxes for Ctrl+C
+                        let page_resp = ui.interact(
+                            page_rect,
+                            egui::Id::new(("pdf_page_interact", idx)),
+                            egui::Sense::click_and_drag(),
+                        );
 
-                if let Some(ref link) = hovered_link {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    let r = tx.rect_pdf_to_screen(&link.rect);
-                    painter.line_segment(
-                        [
-                            egui::pos2(r.left(), r.bottom()),
-                            egui::pos2(r.right(), r.bottom()),
-                        ],
-                        egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 140, 240)),
-                    );
-                } else if page_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-                }
+                        let hovered_link = page_resp.hover_pos().and_then(|pos| {
+                            let pdf_pt = tx.screen_to_pdf(pos);
+                            self.pdf_state
+                                .metadata_cache
+                                .page_metadata
+                                .get(&idx)
+                                .and_then(|m| {
+                                    m.links
+                                        .iter()
+                                        .find(|l| l.rect.contains_point(pdf_pt))
+                                        .cloned()
+                                })
+                        });
 
-                if page_resp.double_clicked() {
-                    if let Some(pos) = page_resp.interact_pointer_pos() {
-                        let (sx, sy) = tx.screen_to_synctex(pos);
-                        inverse_sync_request = Some((idx, sx, sy, tx.screen_to_pdf(pos)));
-                    }
-                } else if page_resp.clicked() && !page_resp.drag_stopped() {
-                    if let Some(link) = hovered_link {
-                        click_link_action = Some(link.target);
-                    } else if let Some(pos) = page_resp.interact_pointer_pos() {
-                        if let Some(c_idx) =
-                            self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos))
+                        if let Some(ref link) = hovered_link {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            let r = tx.rect_pdf_to_screen(&link.rect);
+                            painter.line_segment(
+                                [
+                                    egui::pos2(r.left(), r.bottom()),
+                                    egui::pos2(r.right(), r.bottom()),
+                                ],
+                                egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 140, 240)),
+                            );
+                        } else if page_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                        }
+
+                        if page_resp.double_clicked() {
+                            if let Some(pos) = page_resp.interact_pointer_pos() {
+                                let (sx, sy) = tx.screen_to_synctex(pos);
+                                inverse_sync_request = Some((idx, sx, sy, tx.screen_to_pdf(pos)));
+                            }
+                        } else if page_resp.clicked() && !page_resp.drag_stopped() {
+                            if let Some(link) = hovered_link {
+                                click_link_action = Some(link.target);
+                            } else if let Some(pos) = page_resp.interact_pointer_pos() {
+                                if let Some(c_idx) =
+                                    self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos))
+                                {
+                                    self.pdf_state.metadata_cache.selection =
+                                        Some(((idx, c_idx), (idx, c_idx)));
+                                } else {
+                                    self.pdf_state.metadata_cache.selection = None;
+                                }
+                            }
+                        }
+
+                        if page_resp.drag_started()
+                            && let Some(pos) = page_resp.interact_pointer_pos()
+                            && let Some(c_idx) =
+                                self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos))
                         {
                             self.pdf_state.metadata_cache.selection =
                                 Some(((idx, c_idx), (idx, c_idx)));
-                        } else {
-                            self.pdf_state.metadata_cache.selection = None;
+                            self.pdf_state.metadata_cache.is_selecting = true;
+                        }
+                        if self.pdf_state.metadata_cache.is_selecting
+                            && ui.input(|i| i.pointer.primary_down())
+                            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+                            && page_rect.contains(pos)
+                            && let Some(c_idx) =
+                                self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos))
+                            && let Some((anchor, _)) = self.pdf_state.metadata_cache.selection
+                        {
+                            self.pdf_state.metadata_cache.selection = Some((anchor, (idx, c_idx)));
                         }
                     }
-                }
 
-                if page_resp.drag_started()
-                    && let Some(pos) = page_resp.interact_pointer_pos()
-                    && let Some(c_idx) = self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos))
-                {
-                    self.pdf_state.metadata_cache.selection = Some(((idx, c_idx), (idx, c_idx)));
-                    self.pdf_state.metadata_cache.is_selecting = true;
-                }
-                if self.pdf_state.metadata_cache.is_selecting
-                    && ui.input(|i| i.pointer.primary_down())
-                    && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-                    && page_rect.contains(pos)
-                    && let Some(c_idx) = self.pdf_state.hit_test_char(idx, tx.screen_to_pdf(pos))
-                    && let Some((anchor, _)) = self.pdf_state.metadata_cache.selection
-                {
-                    self.pdf_state.metadata_cache.selection = Some((anchor, (idx, c_idx)));
-                }
-            }
+                    if !ui.input(|i| i.pointer.primary_down()) {
+                        self.pdf_state.metadata_cache.is_selecting = false;
+                    }
 
-            if !ui.input(|i| i.pointer.primary_down()) {
-                self.pdf_state.metadata_cache.is_selecting = false;
-            }
-
-            // Release any leftover previous-generation textures once the visible viewport has swapped.
-            self.pdf_state
-                .cleanup_prev_gen_if_visible_ready(first_vis..=last_vis);
+                    // Release any leftover previous-generation textures once the visible viewport has swapped.
+                    self.pdf_state
+                        .cleanup_prev_gen_if_visible_ready(first_vis..=last_vis);
                 })
             })
             .inner;

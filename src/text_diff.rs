@@ -329,7 +329,10 @@ pub fn locate_text_block(haystack: &str, needle: &str, hint_char: usize) -> Opti
         if best.is_none_or(|(bd, _, _)| dist < bd) {
             best = Some((dist, start_char, end_char));
         }
-        let step = haystack[start_byte..].chars().next().map_or(1, char::len_utf8);
+        let step = haystack[start_byte..]
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
         search_byte = start_byte + step;
     }
     if let Some((_, s, e)) = best {

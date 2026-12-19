@@ -352,20 +352,17 @@ pub fn parse_float_caption_prefix(line: &str) -> Option<(FloatKind, Option<Strin
     let num_tok = rest_parts.next()?;
     let tail = rest_parts.next().unwrap_or("").trim();
 
-    let (num_raw, delim_in_tok) = if let Some(stripped) =
-        num_tok.strip_suffix([':', '.', '—', '–', '-'])
-    {
-        (stripped, true)
-    } else {
-        (num_tok, false)
-    };
+    let (num_raw, delim_in_tok) =
+        if let Some(stripped) = num_tok.strip_suffix([':', '.', '—', '–', '-']) {
+            (stripped, true)
+        } else {
+            (num_tok, false)
+        };
 
     let is_valid_id = !num_raw.is_empty()
         && (num_raw.split('.').all(|seg| {
             !seg.is_empty()
-                && seg
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric())
+                && seg.chars().all(|c| c.is_ascii_alphanumeric())
                 && seg.chars().any(|c| c.is_ascii_digit())
         }) || (num_raw.len() <= 5
             && num_raw
@@ -715,7 +712,11 @@ SyncTeX result end
 
         // Table caption above tabular row.
         let mut tchars = Vec::new();
-        push_line(&mut tchars, "Table 1: Latency comparison across workloads.", 700.0);
+        push_line(
+            &mut tchars,
+            "Table 1: Latency comparison across workloads.",
+            700.0,
+        );
         let cell_start = push_line(&mut tchars, "LocalLeaf     12.4     28.1", 684.0);
         let cell_ctx = word_context_at(&tchars, cell_start + 2, 4);
         assert_eq!(
@@ -730,8 +731,14 @@ SyncTeX result end
 
     #[test]
     fn parse_float_caption_prefix_rejects_prose_mentions() {
-        assert_eq!(parse_float_caption_prefix("Figure 3 shows lower latency."), None);
-        assert_eq!(parse_float_caption_prefix("Table 2 compares systems."), None);
+        assert_eq!(
+            parse_float_caption_prefix("Figure 3 shows lower latency."),
+            None
+        );
+        assert_eq!(
+            parse_float_caption_prefix("Table 2 compares systems."),
+            None
+        );
         assert_eq!(
             parse_float_caption_prefix("Fig. 3. System architecture."),
             Some((
