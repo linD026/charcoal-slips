@@ -12,16 +12,26 @@ pub struct AgentContext {
 }
 
 impl AgentContext {
-    pub fn new(system_prompt: String, user_prompt: String, max_chars: usize) -> Self {
-        Self {
-            messages: vec![
-                OllamaMessage::with_role_and_content("system", system_prompt),
-                OllamaMessage::with_role_and_content("user", user_prompt),
-            ],
+    /// Creates an agent context with optional PMM history inserted between the system
+    /// prompt and the current user message (stateless actions pass `&[]`).
+    pub fn with_history(
+        system_prompt: String,
+        history: &[OllamaMessage],
+        user_prompt: String,
+        max_chars: usize,
+    ) -> Self {
+        let mut messages = Vec::with_capacity(history.len() + 2);
+        messages.push(OllamaMessage::with_role_and_content("system", system_prompt));
+        messages.extend(history.iter().cloned());
+        messages.push(OllamaMessage::with_role_and_content("user", user_prompt));
+        let mut ctx = Self {
+            messages,
             max_chars: max_chars.max(1024),
             fetched_prev: false,
             fetched_next: false,
-        }
+        };
+        ctx.trim_to_budget();
+        ctx
     }
 
     pub fn already_fetched(&self, dir: ParaDirection) -> bool {
@@ -85,7 +95,7 @@ mod tests {
 
     #[test]
     fn context_deduplicates_fetch_directions_and_preserves_anchors() {
-        let mut ctx = AgentContext::new("sys".into(), "selected".into(), 40);
+        let mut ctx = AgentContext::with_history("sys".into(), &[], "selected".into(), 40);
         assert!(!ctx.already_fetched(ParaDirection::Prev));
         ctx.mark_fetched(ParaDirection::Prev);
         assert!(ctx.already_fetched(ParaDirection::Prev));

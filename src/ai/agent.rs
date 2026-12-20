@@ -1,31 +1,50 @@
-//! Turn and step controller for the lightweight restricted AI index agent.
+//! Shared streaming turn and step controller for Chat and builtin AI actions.
 //!
-//! Only the read-only `grep_para` tool is allowed. On the final turn (`max_turns - 1`),
-//! tools are disabled so the model must emit its final answer.
+//! Only the read-only `grep_para` tool is allowed (when a file snapshot and selection
+//! span are attached). On the final turn (`max_turns - 1`), tools are disabled so the
+//! model must emit its final answer.
 
 use crate::ai::pmm::context::AgentContext;
-use crate::ai::pmm::prompts::{build_system_prompt, build_user_prompt, final_turn_nudge};
-use crate::ai::providers::ollama::OllamaClient;
+use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
+use crate::ai::providers::ollama::{OllamaClient, OllamaMessage};
 use crate::ai::tools::grep_para::{ParaDirection, grep_para, grep_para_tool_schema};
-use crate::ai::{AgentStep, AgentStepKind, AiEvent, IndexStatus, TokenUsage};
+use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, TokenUsage};
 use crate::config::AiConfig;
 use eframe::egui;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-/// Executes a bounded multi-turn grammar/reasoning indexing run on the current thread.
-#[allow(clippy::too_many_arguments)]
-pub fn run_index_agent(
-    job_id: u64,
-    config: AiConfig,
-    file_snapshot: String,
-    selected_text: String,
-    start_char: usize,
-    end_char: usize,
-    tx: Sender<AiEvent>,
-    egui_ctx: egui::Context,
-) {
-    let max_turns = config.max_turns.max(1);
+/// Parameters for one background streaming AI run (Chat or builtin action).
+pub struct AgentRequest {
+    pub job_id: u64,
+    pub config: AiConfig,
+    /// PMM history for stateful Chat requests; empty for stateless builtin actions.
+    pub history: Vec<OllamaMessage>,
+    /// Fully assembled prompt for the current user turn.
+    pub user_prompt: String,
+    /// Optional editor file snapshot and char range enabling the `grep_para` tool.
+    pub selection_context: Option<(String, usize, usize)>,
+    pub tx: Sender<AiEvent>,
+    pub egui_ctx: egui::Context,
+}
+
+/// Executes a bounded multi-turn streaming agent request on the current thread.
+pub fn run_agent_request(req: AgentRequest) {
+    let AgentRequest {
+        job_id,
+        config,
+        history,
+        user_prompt,
+        selection_context,
+        tx,
+        egui_ctx,
+    } = req;
+
+    let max_turns = if selection_context.is_some() {
+        config.max_turns.max(1)
+    } else {
+        1
+    };
     let mut usage = TokenUsage {
         model: config.model.clone(),
         endpoint: config.url.trim().to_string(),
@@ -59,8 +78,8 @@ pub fn run_index_agent(
             );
             let _ = tx.send(AiEvent::Finished {
                 job_id,
-                status: IndexStatus::Failed,
-                ai_summary: msg,
+                status: AiStatus::Failed,
+                response_text: msg,
                 usage,
             });
             egui_ctx.request_repaint();
@@ -70,15 +89,18 @@ pub fn run_index_agent(
 
     // Rough char budget tied to configured `num_ctx` (~3 chars/token conservatively).
     let max_chars = config.num_ctx.saturating_mul(3).max(4096);
-    let mut agent_ctx = AgentContext::new(
-        build_system_prompt(&config.system_prompt),
-        build_user_prompt(&selected_text),
+    let mut agent_ctx = AgentContext::with_history(
+        build_chat_system_prompt(&config.system_prompt),
+        &history,
+        user_prompt,
         max_chars,
     );
 
-    let tool_list = vec![grep_para_tool_schema()];
+    let tool_list = selection_context
+        .as_ref()
+        .map(|_| vec![grep_para_tool_schema()]);
     let mut final_text = String::new();
-    let mut status = IndexStatus::Done;
+    let mut status = AiStatus::Done;
 
     for turn_idx in 0..max_turns {
         let turn_num = turn_idx + 1;
@@ -89,11 +111,24 @@ pub fn run_index_agent(
             }
             None
         } else {
-            Some(tool_list.clone())
+            tool_list.clone()
         };
 
         let turn_start = Instant::now();
-        let resp = match client.chat(agent_ctx.messages.clone(), tools) {
+        let tx_delta = tx.clone();
+        let ctx_delta = egui_ctx.clone();
+        let resp = match client.chat_stream(
+            agent_ctx.messages.clone(),
+            tools,
+            |thinking_delta, content_delta| {
+                let _ = tx_delta.send(AiEvent::Delta {
+                    job_id,
+                    thinking_delta: thinking_delta.to_string(),
+                    content_delta: content_delta.to_string(),
+                });
+                ctx_delta.request_repaint();
+            },
+        ) {
             Ok(r) => r,
             Err(err) => {
                 let elapsed_ms = turn_start.elapsed().as_millis() as u64;
@@ -111,7 +146,7 @@ pub fn run_index_agent(
                     &usage,
                 );
                 final_text = msg;
-                status = IndexStatus::Failed;
+                status = AiStatus::Failed;
                 break;
             }
         };
@@ -153,7 +188,7 @@ pub fn run_index_agent(
         }
 
         let tool_calls = resp.message.tool_calls.clone().unwrap_or_default();
-        if tool_calls.is_empty() || is_last_turn {
+        if tool_calls.is_empty() || is_last_turn || selection_context.is_none() {
             let content = resp.message.content.clone().unwrap_or_default();
             emit_step(
                 AgentStep {
@@ -174,6 +209,7 @@ pub fn run_index_agent(
             break;
         }
 
+        let (file_snapshot, start_char, end_char) = selection_context.as_ref().unwrap();
         agent_ctx.push_assistant(resp.message);
 
         for call in tool_calls {
@@ -196,9 +232,9 @@ pub fn run_index_agent(
             let result_text = execute_restricted_tool(
                 name,
                 &call.function.arguments,
-                &file_snapshot,
-                start_char,
-                end_char,
+                file_snapshot,
+                *start_char,
+                *end_char,
                 &mut agent_ctx,
             );
             let tool_ms = tool_start.elapsed().as_millis() as u64;
@@ -224,7 +260,7 @@ pub fn run_index_agent(
     let _ = tx.send(AiEvent::Finished {
         job_id,
         status,
-        ai_summary: final_text,
+        response_text: final_text,
         usage,
     });
     egui_ctx.request_repaint();
@@ -287,7 +323,7 @@ mod tests {
 
     #[test]
     fn restricted_tool_allows_grep_para_once_and_rejects_unknown() {
-        let mut ctx = AgentContext::new("sys".into(), "user".into(), 4096);
+        let mut ctx = AgentContext::with_history("sys".into(), &[], "user".into(), 4096);
         let doc = "Prev para.\n\nSelected para.\n\nNext para.\n";
         let start = doc.find("Selected").unwrap();
         let end = start + "Selected para.".len();

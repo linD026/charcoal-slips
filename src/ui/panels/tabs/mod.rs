@@ -1,2 +1,2 @@
-pub mod ai_index;
+pub mod ai_chat;
 pub mod perf;

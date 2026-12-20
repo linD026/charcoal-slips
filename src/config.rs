@@ -108,13 +108,28 @@ fn default_ai_timeout_secs() -> u64 {
     300
 }
 
+fn default_ai_think_effort() -> String {
+    "off".to_string()
+}
+
+fn default_pmm_max_messages() -> usize {
+    24
+}
+
+fn default_pmm_max_chars() -> usize {
+    32_768
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AiConfig {
     pub url: String,
     pub model: String,
     pub system_prompt: String,
     pub think: bool,
-    /// Maximum agent turns (tool calls + final answer) per AI index run.
+    /// Thinking/reasoning effort level (`"off" | "auto" | "low" | "medium" | "high"`).
+    #[serde(default = "default_ai_think_effort")]
+    pub think_effort: String,
+    /// Maximum agent turns (tool calls + final answer) per selection-scoped AI run.
     #[serde(default = "default_ai_max_turns")]
     pub max_turns: usize,
     /// Ollama `options.num_ctx` context window size.
@@ -129,6 +144,12 @@ pub struct AiConfig {
     /// HTTP request timeout in seconds.
     #[serde(default = "default_ai_timeout_secs")]
     pub timeout_secs: u64,
+    /// Maximum number of messages retained in session PMM conversation memory.
+    #[serde(default = "default_pmm_max_messages")]
+    pub pmm_max_messages: usize,
+    /// Maximum total character count retained in session PMM conversation memory.
+    #[serde(default = "default_pmm_max_chars")]
+    pub pmm_max_chars: usize,
 }
 
 /// Default built PDF filename used when `build.pdf_path` is omitted from config JSON.
@@ -569,13 +590,16 @@ impl Default for CCslipsConfig {
             ai: AiConfig {
                 url: "http://localhost:11434/api/chat".into(),
                 model: "gemma4:e2b".into(),
-                system_prompt: "You are an expert linguistic editor. Your task is to fix errors, resolve logical gaps, and ensure seamless flow between sentences and paragraphs in the provided text.\n\nPlease complete these two steps in order:\n1. Error and Transition List: Briefly list the grammar, spelling, or punctuation mistakes, as well as any abrupt shifts or logical gaps between paragraphs.\n2. Improved Text: Rewrite the text to fix all errors, smooth awkward sentences, and establish clear logical connections between consecutive paragraphs. Make it sound clear, natural, and professional while retaining the original meaning.\n\nExample Output Format:\nErrors and logical gaps found:\n- spelling: \"teh\" instead of \"the\"\n- grammar: \"he go\" instead of \"he goes\"\n- transition: abrupt leap between Paragraph 1 and Paragraph 2; needs a connective bridge linking [Topic A] to [Topic B]\n\nImproved Text:\n[Insert the perfectly corrected, logically cohesive, and smoothly written text here]".into(),
+                system_prompt: "You are an expert academic LaTeX writing and research assistant. Help the user reason about their paper, answer questions clearly, and execute requested editing actions accurately while preserving LaTeX commands and meaning.".into(),
                 think: false,
+                think_effort: default_ai_think_effort(),
                 max_turns: default_ai_max_turns(),
                 num_ctx: default_ai_num_ctx(),
                 max_tokens: default_ai_max_tokens(),
                 temperature: default_ai_temperature(),
                 timeout_secs: default_ai_timeout_secs(),
+                pmm_max_messages: default_pmm_max_messages(),
+                pmm_max_chars: default_pmm_max_chars(),
             },
             build: BuildConfig {
                 command: "make".into(),

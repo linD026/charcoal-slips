@@ -12,15 +12,14 @@
 //! - External File Sync Snapshot & Conflict Blocks (`src/fileops/sync.rs`: `OpenFileSyncState`)
 //! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/search_window.rs`)
 //! - PDF Sync Text Search (`src/search/pdf_sync.rs`)
-//! - AI Index Entries (`src/ai/mod.rs`: `IndexEntry` list in `CCslipsApp`)
+//! - AI Chat Entries & PMM Memory (`src/ai/chat.rs`: `ChatState` in `CCslipsApp`)
 //! - PDF GPU Textures, Page Text/Link Metadata & Search (`src/pdf/state.rs`, `src/ui/pdf_panel.rs`)
 //! - SyncTeX Sidecar Cache (`src/pdf/state.rs`, `src/pdf/synctex.rs`)
 //! - Embedded PDFium Shared Library (`src/pdf/worker.rs`, `build.rs`)
 
-use crate::ai::IndexEntry;
+use crate::ai::chat::ChatState;
 use crate::pdf::worker::embedded_pdfium_size_bytes;
 use eframe::egui;
-use std::mem::size_of;
 
 /// Logical subsystem grouping shown as cards in the Monitor tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,13 +110,13 @@ impl MonitoredResource for TerminalLogResource<'_> {
     }
 }
 
-/// Monitors `CCslipsApp::index_entries` (`src/ai.rs`, `src/ui/right_panel.rs`).
-/// Cleanup discards stored AI grammar index cards and their response strings.
-pub struct AiIndexResource<'a>(pub &'a mut Vec<IndexEntry>);
+/// Monitors `CCslipsApp::chat` (`src/ai/chat.rs`, `src/ui/panels/tabs/ai_chat.rs`).
+/// Cleanup discards stored AI chat cards and PMM conversation history.
+pub struct AiChatResource<'a>(pub &'a mut ChatState);
 
-impl MonitoredResource for AiIndexResource<'_> {
+impl MonitoredResource for AiChatResource<'_> {
     fn resource_name(&self) -> &str {
-        "AI Index Entries"
+        "AI Chat & PMM Memory"
     }
 
     fn resource_category(&self) -> ResourceCategory {
@@ -125,35 +124,21 @@ impl MonitoredResource for AiIndexResource<'_> {
     }
 
     fn metrics(&self) -> ResourceMetrics {
-        let bytes: usize = self
-            .0
-            .iter()
-            .map(|e| {
-                let steps_bytes: usize = e
-                    .steps
-                    .iter()
-                    .map(|s| size_of::<crate::ai::AgentStep>() + s.summary.len() + s.detail.len())
-                    .sum();
-                size_of::<IndexEntry>()
-                    + e.file_path.as_os_str().len()
-                    + e.selected_text.len()
-                    + e.ai_summary.len()
-                    + e.usage.model.len()
-                    + e.usage.endpoint.len()
-                    + steps_bytes
-            })
-            .sum();
+        let mem_msgs = self.0.memory.len();
         ResourceMetrics {
-            item_count: self.0.len(),
+            item_count: self.0.entries.len(),
             item_label: "entries",
-            bytes,
-            detail: None,
+            bytes: self.0.approx_bytes(),
+            detail: Some(format!(
+                "{} PMM msg(s) · {} models",
+                mem_msgs,
+                self.0.available_models.len()
+            )),
         }
     }
 
     fn clear_resource(&mut self) {
-        self.0.clear();
-        self.0.shrink_to_fit();
+        self.0.clear_all();
     }
 }
 

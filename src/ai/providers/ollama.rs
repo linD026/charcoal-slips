@@ -10,7 +10,69 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
+use std::io::{BufRead, BufReader};
 use std::time::Duration;
+
+/// Thinking/reasoning control serialized to Ollama's `think` field (`bool` or effort string).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThinkMode {
+    #[default]
+    Off,
+    Auto,
+    Low,
+    Medium,
+    High,
+}
+
+impl ThinkMode {
+    pub const ALL: [Self; 5] = [Self::Off, Self::Auto, Self::Low, Self::Medium, Self::High];
+
+    pub fn from_config(think: bool, effort: &str) -> Self {
+        if !think {
+            return Self::Off;
+        }
+        match effort.trim().to_ascii_lowercase().as_str() {
+            "low" => Self::Low,
+            "medium" => Self::Medium,
+            "high" => Self::High,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_config_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Auto => "Auto",
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+        }
+    }
+
+    pub fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub fn to_json_value(self) -> Value {
+        match self {
+            Self::Off => Value::Bool(false),
+            Self::Auto => Value::Bool(true),
+            Self::Low => Value::String("low".to_string()),
+            Self::Medium => Value::String("medium".to_string()),
+            Self::High => Value::String("high".to_string()),
+        }
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct OllamaRequest {
@@ -25,7 +87,7 @@ pub struct OllamaRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<OllamaOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub think: Option<bool>,
+    pub think: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -125,6 +187,64 @@ impl fmt::Display for OllamaError {
     }
 }
 
+/// Response envelope from Ollama `GET /api/tags`.
+#[derive(Debug, Deserialize)]
+struct OllamaTagsResponse {
+    #[serde(default)]
+    models: Vec<OllamaTagModel>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaTagModel {
+    name: String,
+}
+
+/// NDJSON chunk emitted by Ollama `/api/chat` when `stream: true`.
+#[derive(Debug, Deserialize, Default)]
+struct OllamaStreamChunk {
+    #[serde(default)]
+    message: OllamaMessage,
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    total_duration: u64,
+    #[serde(default)]
+    load_duration: u64,
+    #[serde(default)]
+    prompt_eval_count: u32,
+    #[serde(default)]
+    prompt_eval_duration: u64,
+    #[serde(default)]
+    eval_count: u32,
+    #[serde(default)]
+    eval_duration: u64,
+}
+
+/// Extracts `scheme://host[:port]` from an endpoint URL for sibling endpoints like `/api/tags`.
+pub fn origin_from_endpoint(endpoint: &str) -> Option<String> {
+    let trimmed = endpoint.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    if scheme.is_empty() || rest.is_empty() {
+        return None;
+    }
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{}://{}", scheme, authority))
+}
+
+fn classify_http_error(status: StatusCode, error_text: String) -> OllamaError {
+    match status.as_u16() {
+        400 => OllamaError::BadRequest(error_text),
+        404 => OllamaError::NotFound(error_text),
+        429 => OllamaError::RateLimitExceeded(error_text),
+        500 => OllamaError::ServerError(error_text),
+        502 => OllamaError::BadGateway(error_text),
+        _ => OllamaError::ApiError(status, error_text),
+    }
+}
+
 /// Lightweight blocking client for the configured Ollama generative endpoint.
 pub struct OllamaClient {
     pub endpoint: String,
@@ -132,7 +252,7 @@ pub struct OllamaClient {
     pub num_ctx: usize,
     pub max_tokens: u32,
     pub temperature: Option<f32>,
-    pub think: bool,
+    pub think_mode: ThinkMode,
     pub timeout_secs: u64,
     client: Client,
 }
@@ -151,22 +271,22 @@ impl OllamaClient {
             num_ctx: config.num_ctx,
             max_tokens: config.max_tokens,
             temperature: config.temperature,
-            think: config.think,
+            think_mode: ThinkMode::from_config(config.think, &config.think_effort),
             timeout_secs,
             client,
         })
     }
 
-    /// Sends one non-streaming chat turn directly to `self.endpoint`.
-    pub fn chat(
+    fn build_request(
         &self,
         messages: Vec<OllamaMessage>,
         tools: Option<Vec<Value>>,
-    ) -> Result<OllamaResponse, OllamaError> {
-        let req = OllamaRequest {
+        stream: bool,
+    ) -> OllamaRequest {
+        OllamaRequest {
             model: self.model.clone(),
             messages,
-            stream: false,
+            stream,
             format: None,
             tools,
             options: Some(OllamaOptions {
@@ -174,51 +294,144 @@ impl OllamaClient {
                 num_ctx: Some(self.num_ctx),
                 num_predict: Some(self.max_tokens as i32),
             }),
-            think: Some(self.think),
-        };
-        self.post_request(&req)
+            think: Some(self.think_mode.to_json_value()),
+        }
     }
 
-    fn post_request(&self, body: &OllamaRequest) -> Result<OllamaResponse, OllamaError> {
+    fn map_send_error(&self, err: reqwest::Error) -> OllamaError {
+        if err.is_timeout() {
+            OllamaError::Transport(format!(
+                "Timeout after {}s waiting for model '{}': {}",
+                self.timeout_secs, self.model, err
+            ))
+        } else if err.is_connect() {
+            OllamaError::Transport(format!(
+                "Connection refused at {} (is Ollama running?): {}",
+                self.endpoint, err
+            ))
+        } else {
+            OllamaError::Transport(err.to_string())
+        }
+    }
+
+    /// Queries `GET {origin}/api/tags` to list locally installed Ollama model names.
+    pub fn list_models(&self) -> Result<Vec<String>, OllamaError> {
+        let origin = origin_from_endpoint(&self.endpoint).ok_or_else(|| {
+            OllamaError::BadRequest(format!("Invalid Ollama endpoint URL: '{}'", self.endpoint))
+        })?;
+        let tags_url = format!("{}/api/tags", origin);
+        let res = self
+            .client
+            .get(&tags_url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .map_err(|e| self.map_send_error(e))?;
+
+        if !res.status().is_success() {
+            let status = res.status();
+            let body = res.text().unwrap_or_default();
+            return Err(classify_http_error(status, body));
+        }
+
+        let body = res
+            .text()
+            .map_err(|e| OllamaError::Transport(format!("Failed to read /api/tags body: {}", e)))?;
+        let parsed: OllamaTagsResponse = serde_json::from_str(&body)
+            .map_err(|e| OllamaError::ServerError(format!("Decode /api/tags error: {}", e)))?;
+        Ok(parsed.models.into_iter().map(|m| m.name).collect())
+    }
+
+    /// Sends one streaming NDJSON chat turn directly to `self.endpoint`.
+    ///
+    /// Calls `on_delta(thinking_delta, content_delta)` as each chunk arrives and returns the
+    /// assembled [`OllamaResponse`] containing full content, thinking, tool calls, and metrics.
+    pub fn chat_stream<F>(
+        &self,
+        messages: Vec<OllamaMessage>,
+        tools: Option<Vec<Value>>,
+        mut on_delta: F,
+    ) -> Result<OllamaResponse, OllamaError>
+    where
+        F: FnMut(&str, &str),
+    {
+        let req = self.build_request(messages, tools, true);
         let res = self
             .client
             .post(&self.endpoint)
-            .json(body)
+            .json(&req)
             .send()
-            .map_err(|e| {
-                if e.is_timeout() {
-                    OllamaError::Transport(format!(
-                        "Timeout after {}s waiting for model '{}': {}",
-                        self.timeout_secs, self.model, e
-                    ))
-                } else if e.is_connect() {
-                    OllamaError::Transport(format!(
-                        "Connection refused at {} (is Ollama running?): {}",
-                        self.endpoint, e
-                    ))
-                } else {
-                    OllamaError::Transport(e.to_string())
-                }
-            })?;
+            .map_err(|e| self.map_send_error(e))?;
 
-        if res.status().is_success() {
-            let text = res.text().map_err(|e| {
-                OllamaError::Transport(format!("Failed to read response body: {}", e))
-            })?;
-            return serde_json::from_str::<OllamaResponse>(&text)
-                .map_err(|e| OllamaError::ServerError(format!("Decode error: {}", e)));
+        if !res.status().is_success() {
+            let status = res.status();
+            let error_text = res.text().unwrap_or_default();
+            return Err(classify_http_error(status, error_text));
         }
 
-        let status = res.status();
-        let error_text = res.text().unwrap_or_default();
-        match status.as_u16() {
-            400 => Err(OllamaError::BadRequest(error_text)),
-            404 => Err(OllamaError::NotFound(error_text)),
-            429 => Err(OllamaError::RateLimitExceeded(error_text)),
-            500 => Err(OllamaError::ServerError(error_text)),
-            502 => Err(OllamaError::BadGateway(error_text)),
-            _ => Err(OllamaError::ApiError(status, error_text)),
+        let mut reader = BufReader::new(res);
+        let mut line = String::new();
+        let mut assembled = OllamaResponse::default();
+        let mut full_content = String::new();
+        let mut full_thinking = String::new();
+        let mut tool_calls: Vec<OllamaToolCall> = Vec::new();
+
+        loop {
+            line.clear();
+            let bytes_read = reader
+                .read_line(&mut line)
+                .map_err(|e| OllamaError::Transport(format!("Stream read error: {}", e)))?;
+            if bytes_read == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let chunk: OllamaStreamChunk = serde_json::from_str(trimmed)
+                .map_err(|e| OllamaError::ServerError(format!("Stream decode error: {}", e)))?;
+
+            let think_delta = chunk.message.thinking.as_deref().unwrap_or("");
+            let content_delta = chunk.message.content.as_deref().unwrap_or("");
+            if !think_delta.is_empty() {
+                full_thinking.push_str(think_delta);
+            }
+            if !content_delta.is_empty() {
+                full_content.push_str(content_delta);
+            }
+            if !think_delta.is_empty() || !content_delta.is_empty() {
+                on_delta(think_delta, content_delta);
+            }
+            if let Some(calls) = chunk.message.tool_calls
+                && !calls.is_empty()
+            {
+                tool_calls.extend(calls);
+            }
+            if !chunk.message.role.is_empty() {
+                assembled.message.role = chunk.message.role;
+            }
+            if chunk.done {
+                assembled.total_duration = chunk.total_duration;
+                assembled.load_duration = chunk.load_duration;
+                assembled.prompt_eval_count = chunk.prompt_eval_count;
+                assembled.prompt_eval_duration = chunk.prompt_eval_duration;
+                assembled.eval_count = chunk.eval_count;
+                assembled.eval_duration = chunk.eval_duration;
+                break;
+            }
         }
+
+        assembled.message.content = Some(full_content);
+        assembled.message.thinking = if full_thinking.is_empty() {
+            None
+        } else {
+            Some(full_thinking)
+        };
+        assembled.message.tool_calls = if tool_calls.is_empty() {
+            None
+        } else {
+            Some(tool_calls)
+        };
+        Ok(assembled)
     }
 }
 
@@ -239,13 +452,27 @@ mod tests {
                 num_ctx: Some(16_384),
                 num_predict: Some(2048),
             }),
-            think: Some(false),
+            think: Some(ThinkMode::Low.to_json_value()),
         };
         let val = serde_json::to_value(&req).unwrap();
         assert_eq!(val["model"], "gemma4:e2b");
         assert_eq!(val["options"]["num_ctx"], 16_384);
+        assert_eq!(val["think"], "low");
         assert!(val.get("tools").is_none());
         assert!(val.get("format").is_none());
+    }
+
+    #[test]
+    fn origin_from_endpoint_extracts_scheme_host_port() {
+        assert_eq!(
+            origin_from_endpoint("http://localhost:11434/api/chat"),
+            Some("http://localhost:11434".into())
+        );
+        assert_eq!(
+            origin_from_endpoint("https://ollama.example.com/api/chat/"),
+            Some("https://ollama.example.com".into())
+        );
+        assert_eq!(origin_from_endpoint("invalid-url"), None);
     }
 
     #[test]

@@ -4,7 +4,8 @@
 //! AI indexing, PDF navigation/zoom/search/SyncTeX, and Help into a single
 //! full-width `TopBottomPanel` with `❓ Help` always anchored last on the right.
 
-use crate::ai::trigger_ai_indexing;
+use crate::ai::actions::grammar::GRAMMAR_ACTION;
+use crate::ai::chat::run_builtin_action;
 use crate::config::parse_hex;
 use crate::fileops::FileOperation;
 use crate::pdf::BuildStatus;
@@ -164,36 +165,38 @@ impl CCslipsApp {
 
         let active_ui = &self.config.ui.active_theme().ui;
         let ai_btn = egui::Button::new(
-            egui::RichText::new("🧠 Send to AI (Ctrl+I)")
+            egui::RichText::new("💬 Grammar Check (Ctrl+I)")
                 .color(parse_hex(&active_ui.ai_button_text)),
         )
         .fill(parse_hex(&active_ui.ai_button_bg));
 
         if ui.add(ai_btn).clicked() || ai_triggered {
-            let selected_str = self.editor.slice_chars_string(start, end);
+            let Some(sel_ctx) = self.selection_context_for_span(path, start, end) else {
+                return;
+            };
+            let selected_str = sel_ctx.text.clone();
             let file_snapshot = self.editor.flat_text().to_string();
-            trigger_ai_indexing(
+            run_builtin_action(
+                &mut self.chat,
+                &GRAMMAR_ACTION,
                 self.config.ai.clone(),
-                path.clone(),
-                file_snapshot,
-                selected_str.clone(),
-                start,
-                end,
+                String::new(),
+                Some((sel_ctx, file_snapshot)),
                 self.tx_ai.clone(),
                 ui.ctx().clone(),
             );
             self.config.ui.show_right_panel = true;
-            self.active_right_tab = RightTab::Index;
-            self.is_generating = true;
+            self.active_right_tab = RightTab::Chat;
 
             let clean_str = selected_str.replace('\n', " ");
-            let preview = if clean_str.len() > 50 {
-                format!("{}...", &clean_str[..50])
+            let preview = if clean_str.chars().count() > 50 {
+                let head: String = clean_str.chars().take(50).collect();
+                format!("{}...", head)
             } else {
                 clean_str
             };
             self.append_log(&format!(
-                "[AI] 📡 Sending request to backend: \"{}\"",
+                "[AI] 📡 Running Grammar action (stateless): \"{}\"",
                 preview
             ));
         }

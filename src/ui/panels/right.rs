@@ -1,6 +1,6 @@
 use crate::config::{TerminalTheme, parse_hex};
 use crate::monitor::{
-    AiIndexResource, EmbeddedPdfiumResource, MonitoredResource, TerminalLogResource,
+    AiChatResource, EmbeddedPdfiumResource, MonitoredResource, TerminalLogResource,
     render_monitor_view,
 };
 use crate::ui::panels::{FoldStripButton, PanelSide, render_collapsible_side_panel};
@@ -45,9 +45,9 @@ impl CCslipsApp {
 
         let strip = [
             FoldStripButton {
-                icon: "🧠",
-                tooltip: "AI Index",
-                active: active_tab.get() == RightTab::Index,
+                icon: "💬",
+                tooltip: "Chat",
+                active: active_tab.get() == RightTab::Chat,
             },
             FoldStripButton {
                 icon: "💻",
@@ -77,7 +77,7 @@ impl CCslipsApp {
             &strip,
             |ui| {
                 let tabs = [
-                    (RightTab::Index, "🧠 AI Index"),
+                    (RightTab::Chat, "💬 Chat"),
                     (RightTab::Terminal, "💻 Terminal"),
                     (RightTab::Monitor, "📊 Monitor"),
                     (RightTab::Perf, "⚡ Perf"),
@@ -94,8 +94,8 @@ impl CCslipsApp {
                 }
             },
             |ui| match active_tab.get() {
-                RightTab::Index => {
-                    self.render_ai_index_tab(ui);
+                RightTab::Chat => {
+                    self.render_ai_chat_tab(ui);
                 }
                 RightTab::Terminal => {
                     let terminal_theme = self.config.ui.active_theme().terminal.clone();
@@ -120,7 +120,7 @@ impl CCslipsApp {
                 RightTab::Monitor => {
                     let ctx = ui.ctx().clone();
                     let mut log_res = TerminalLogResource(&mut self.terminal_log);
-                    let mut ai_res = AiIndexResource(&mut self.index_entries);
+                    let mut ai_res = AiChatResource(&mut self.chat);
                     let mut pdfium_res = EmbeddedPdfiumResource;
                     let mut perf_res = crate::perf::PerfResource;
 
@@ -151,7 +151,7 @@ impl CCslipsApp {
         self.config.ui.right_panel_width = width;
         if let Some(idx) = res.strip_clicked {
             self.active_right_tab = match idx {
-                0 => RightTab::Index,
+                0 => RightTab::Chat,
                 1 => RightTab::Terminal,
                 2 => RightTab::Monitor,
                 _ => RightTab::Perf,
