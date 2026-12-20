@@ -116,8 +116,12 @@ fn is_structural_line(trimmed: &str) -> bool {
     })
 }
 
-/// Returns `true` when a line is a blank or structural boundary separating paragraphs.
-fn is_boundary_line(cleaned: &str) -> bool {
+/// Returns `true` when a line is a true blank line or structural boundary separating paragraphs.
+/// Full-line comments (`% ...`) are NOT boundaries: they are stripped and skipped transparently.
+fn is_boundary_line(cleaned: &str, is_comment_only: bool) -> bool {
+    if is_comment_only {
+        return false;
+    }
     let trimmed = cleaned.trim();
     trimmed.is_empty() || is_structural_line(trimmed)
 }
@@ -182,6 +186,14 @@ pub fn grep_para(
         .iter()
         .map(|l| strip_line_comment(l.trim_end_matches(['\r', '\n'])))
         .collect();
+    // Distinguish full-line `%` comments (ignored/joined across) from true blank lines (paragraph breaks).
+    let comment_only: Vec<bool> = raw_lines
+        .iter()
+        .zip(cleaned.iter())
+        .map(|(raw, clean)| {
+            !raw.trim_end_matches(['\r', '\n']).trim().is_empty() && clean.trim().is_empty()
+        })
+        .collect();
 
     let sel_start_line = char_to_line_index(&raw_lines, start_char);
     let sel_end_char = end_char.saturating_sub(1).max(start_char);
@@ -190,7 +202,12 @@ pub fn grep_para(
     let prev = if matches!(direction, ParaDirection::Prev | ParaDirection::Both) {
         // Expand to the start of the selected paragraph first, stopping at blank/structural lines.
         let mut cur_para_start = sel_start_line;
-        while cur_para_start > 0 && !is_boundary_line(cleaned[cur_para_start - 1]) {
+        while cur_para_start > 0
+            && !is_boundary_line(
+                cleaned[cur_para_start - 1],
+                comment_only[cur_para_start - 1],
+            )
+        {
             cur_para_start -= 1;
         }
         // Walk past blank lines and comments; stop immediately if a structural line blocks us.
@@ -212,7 +229,9 @@ pub fn grep_para(
         } else {
             let prev_end = idx - 1;
             let mut prev_start = prev_end;
-            while prev_start > 0 && !is_boundary_line(cleaned[prev_start - 1]) {
+            while prev_start > 0
+                && !is_boundary_line(cleaned[prev_start - 1], comment_only[prev_start - 1])
+            {
                 prev_start -= 1;
             }
             extract_paragraph_range(&cleaned, prev_start, prev_end)
@@ -224,7 +243,9 @@ pub fn grep_para(
     let next = if matches!(direction, ParaDirection::Next | ParaDirection::Both) {
         // Expand to the end of the selected paragraph first, stopping at blank/structural lines.
         let mut cur_para_end = sel_end_line;
-        while cur_para_end + 1 < cleaned.len() && !is_boundary_line(cleaned[cur_para_end + 1]) {
+        while cur_para_end + 1 < cleaned.len()
+            && !is_boundary_line(cleaned[cur_para_end + 1], comment_only[cur_para_end + 1])
+        {
             cur_para_end += 1;
         }
         // Walk past blank lines and comments; stop immediately if a structural line blocks us.
@@ -246,7 +267,9 @@ pub fn grep_para(
         } else {
             let next_start = idx;
             let mut next_end = next_start;
-            while next_end + 1 < cleaned.len() && !is_boundary_line(cleaned[next_end + 1]) {
+            while next_end + 1 < cleaned.len()
+                && !is_boundary_line(cleaned[next_end + 1], comment_only[next_end + 1])
+            {
                 next_end += 1;
             }
             extract_paragraph_range(&cleaned, next_start, next_end)
@@ -310,5 +333,14 @@ inside table
         let res = grep_para(doc, start, end, ParaDirection::Both);
         assert_eq!(res.prev, None);
         assert_eq!(res.next, None);
+    }
+
+    #[test]
+    fn grep_para_joins_across_full_line_comments() {
+        let doc = "Line A\n% Comment B\nLine C\n\nSelected line.\n";
+        let start = doc.find("Selected").unwrap();
+        let end = start + "Selected line.".len();
+        let res = grep_para(doc, start, end, ParaDirection::Prev);
+        assert_eq!(res.prev.as_deref(), Some("Line A\nLine C"));
     }
 }
