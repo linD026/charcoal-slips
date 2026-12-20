@@ -170,6 +170,17 @@ pub fn run_agent_request(req: AgentRequest) {
             .eval_duration_ms
             .saturating_add(resp.eval_duration / 1_000_000);
 
+        let tool_calls = resp.message.tool_calls.clone().unwrap_or_default();
+        let is_final_step = tool_calls.is_empty() || is_last_turn || selection_context.is_none();
+        let has_intermediate_output = !is_final_step
+            && resp
+                .message
+                .content
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty());
+        // Report per-turn duration/tokens once per turn (avoid double-counting across Reasoning + Response).
+        let response_carries_metrics = is_final_step || has_intermediate_output;
+
         if let Some(thinking) = resp.message.thinking.as_deref()
             && !thinking.trim().is_empty()
         {
@@ -177,18 +188,29 @@ pub fn run_agent_request(req: AgentRequest) {
                 AgentStep {
                     turn: turn_num,
                     kind: AgentStepKind::Reasoning,
-                    summary: format!("Reasoning (turn {})", turn_num),
+                    summary: String::new(),
                     detail: thinking.trim().to_string(),
-                    duration_ms: elapsed_ms,
-                    prompt_tokens: resp.prompt_eval_count,
-                    completion_tokens: resp.eval_count,
+                    duration_ms: if response_carries_metrics {
+                        0
+                    } else {
+                        elapsed_ms
+                    },
+                    prompt_tokens: if response_carries_metrics {
+                        0
+                    } else {
+                        resp.prompt_eval_count
+                    },
+                    completion_tokens: if response_carries_metrics {
+                        0
+                    } else {
+                        resp.eval_count
+                    },
                 },
                 &usage,
             );
         }
 
-        let tool_calls = resp.message.tool_calls.clone().unwrap_or_default();
-        if tool_calls.is_empty() || is_last_turn || selection_context.is_none() {
+        if is_final_step {
             let content = resp.message.content.clone().unwrap_or_default();
             if !content.trim().is_empty() {
                 final_text = content.trim().to_string();
@@ -197,7 +219,7 @@ pub fn run_agent_request(req: AgentRequest) {
                 AgentStep {
                     turn: turn_num,
                     kind: AgentStepKind::Response,
-                    summary: format!("Final response (turn {})", turn_num),
+                    summary: "Final".to_string(),
                     detail: format!(
                         "in={} out={} tokens ({} ms)",
                         resp.prompt_eval_count, resp.eval_count, elapsed_ms
@@ -221,7 +243,7 @@ pub fn run_agent_request(req: AgentRequest) {
                 AgentStep {
                     turn: turn_num,
                     kind: AgentStepKind::Response,
-                    summary: format!("Output (turn {})", turn_num),
+                    summary: "Output".to_string(),
                     detail: trimmed,
                     duration_ms: elapsed_ms,
                     prompt_tokens: resp.prompt_eval_count,
@@ -241,7 +263,7 @@ pub fn run_agent_request(req: AgentRequest) {
                 AgentStep {
                     turn: turn_num,
                     kind: AgentStepKind::ToolCall,
-                    summary: format!("Tool call: {}", name),
+                    summary: name.to_string(),
                     detail: args_str,
                     duration_ms: 0,
                     prompt_tokens: 0,
@@ -267,7 +289,7 @@ pub fn run_agent_request(req: AgentRequest) {
                 AgentStep {
                     turn: turn_num,
                     kind: AgentStepKind::ToolResult,
-                    summary: format!("Tool output: {}", name),
+                    summary: name.to_string(),
                     detail: result_text.clone(),
                     duration_ms: tool_ms,
                     prompt_tokens: 0,

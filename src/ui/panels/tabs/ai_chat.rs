@@ -844,13 +844,15 @@ impl CCslipsApp {
                                                 false,
                                                 step.kind.description(),
                                             );
+                                            let header_text = if step.summary.is_empty() {
+                                                format!("T{}", step.turn)
+                                            } else {
+                                                format!("T{} {}", step.turn, step.summary)
+                                            };
                                             ui.label(
-                                                egui::RichText::new(format!(
-                                                    "T{} {}",
-                                                    step.turn, step.summary
-                                                ))
-                                                .strong()
-                                                .color(palette.body),
+                                                egui::RichText::new(header_text)
+                                                    .strong()
+                                                    .color(palette.body),
                                             );
                                             if step.duration_ms > 0 {
                                                 ui.label(
@@ -980,9 +982,9 @@ impl CCslipsApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     let sep = |ui: &mut egui::Ui| {
-                        ui.label(egui::RichText::new("|").monospace().color(palette.muted));
+                        ui.label(egui::RichText::new(" | ").monospace().color(palette.muted));
                     };
                     ui.label(
                         egui::RichText::new(format!(
