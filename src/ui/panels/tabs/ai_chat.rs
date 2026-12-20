@@ -8,6 +8,7 @@ use crate::ai::providers::ollama::ThinkMode;
 use crate::ai::{AgentStepKind, AiStatus, SelectionContext};
 use crate::config::parse_hex;
 use crate::text_diff::build_diff_layout_job;
+use crate::ui::markdown::{MarkdownStyle, render_markdown};
 use eframe::egui;
 
 /// Theme-aware color palette shared across the Chat panel controls, bubbles, and pills.
@@ -66,6 +67,20 @@ impl ChatPalette {
                 info,
                 warn,
             }
+        }
+    }
+
+    fn markdown_style(&self, font_size: f32) -> MarkdownStyle {
+        MarkdownStyle {
+            font_size,
+            body: self.body,
+            muted: self.muted,
+            heading: self.info,
+            accent: self.succ,
+            code_fg: self.warn,
+            code_bg: self.subtle_bg,
+            block_bg: self.subtle_bg,
+            border: self.assistant_border,
         }
     }
 }
@@ -1023,6 +1038,8 @@ impl CCslipsApp {
             None
         };
 
+        let md_style = palette.markdown_style(msg_font_size);
+
         if let (Some(marker), Some(sel)) = (split_marker, entry.selection.as_ref()) {
             let parts: Vec<&str> = summary.split(marker).collect();
             let errors_part = parts[0].trim();
@@ -1042,52 +1059,11 @@ impl CCslipsApp {
                         .strong()
                         .color(palette.err),
                 );
-                let mut err_idx = 1;
-                for line in clean_errors.lines() {
-                    let line = line.trim();
-                    if line.is_empty() {
-                        continue;
-                    }
-                    let cleaned = line.trim_start_matches('-').trim_start_matches('*').trim();
-                    if let Some((title, context)) = cleaned.split_once(':') {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.label(
-                                egui::RichText::new(format!("{}.", err_idx))
-                                    .size(msg_font_size)
-                                    .strong()
-                                    .color(palette.err),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!("{}:", title.replace("**", "").trim()))
-                                    .size(msg_font_size)
-                                    .strong()
-                                    .color(palette.body),
-                            );
-                            ui.label(
-                                egui::RichText::new(context.replace("**", "").trim())
-                                    .size(msg_font_size)
-                                    .color(palette.body),
-                            );
-                        });
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.label(
-                                egui::RichText::new(format!("{}.", err_idx))
-                                    .size(msg_font_size)
-                                    .strong()
-                                    .color(palette.err),
-                            );
-                            ui.label(
-                                egui::RichText::new(cleaned.replace("**", ""))
-                                    .size(msg_font_size)
-                                    .color(palette.body),
-                            );
-                        });
-                    }
-                    err_idx += 1;
-                }
+                let err_style = MarkdownStyle {
+                    accent: palette.err,
+                    ..md_style
+                };
+                render_markdown(ui, clean_errors, &err_style);
                 ui.add_space(8.0);
             }
 
@@ -1119,14 +1095,7 @@ impl CCslipsApp {
             }
         }
 
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(summary)
-                    .size(msg_font_size)
-                    .color(palette.body),
-            )
-            .wrap(true),
-        );
+        render_markdown(ui, summary, &md_style);
         Some(summary.to_string())
     }
 }
