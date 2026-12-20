@@ -16,7 +16,7 @@
 | **PDF Viewer & SyncTeX** | `src/pdf/` (`state.rs`, `worker.rs`, `transform.rs`, `synctex.rs`) | Embedded PDFium worker thread, LRU GPU texture cache, direct `last_scroll_offset` zoom anchoring, coordinate transforms, visual-line `FloatHint` & `section_hint` extraction, text selection, and SyncTeX forward/inverse lookup. |
 | **Performance Profiler** | `src/perf/mod.rs`, `src/ui/panels/tabs/perf.rs` | Two-level disjoint frame/burst profiler and `RightTab::Perf` live UI (`doc/perf.md`). |
 | **Memory Monitor** | `src/monitor.rs` | Unified `MonitoredResource` trait and cleanup UI in `RightTab::Monitor` (covering editor, logs, `WorkspaceIntelState`, `TagStack`, `OpenFileSyncState`, PDF/SyncTeX caches, search, AI index, PDFium, and profiler). |
-| **Configuration & AI** | `src/config.rs`, `src/ai.rs` | JSON config schema/themes (`doc/config.md`) and async LLM grammar-check client. |
+| **Configuration & AI** | `src/config.rs`, `src/ai/` (`mod.rs`, `agent.rs`, `providers/ollama.rs`, `tools/grep_para.rs`, `pmm/{prompts,context}.rs`) | JSON config schema/themes (`doc/config.md`) and restricted multi-turn Ollama `/api/chat` grammar/reasoning agent (`doc/ai.md`). |
 
 ## Frame & Threading Boundaries
 

@@ -238,6 +238,16 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("Discard").strong().code());
                             ui.label(".");
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("4.").strong());
+                            ui.label("AI Index Agent: Select text and press");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + I").strong().code());
+                            ui.label("to run grammar/transition checks with automatic comment-stripped");
+                            ui.label(egui::RichText::new("grep_para").strong().code());
+                            ui.label("context. Expand");
+                            ui.label(egui::RichText::new("Steps & Debug Details").strong().code());
+                            ui.label("to inspect reasoning, tool calls, and token usage.");
+                        });
                     });
                 });
             });

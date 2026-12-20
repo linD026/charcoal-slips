@@ -74,6 +74,7 @@ pub struct TerminalTheme {
     pub success: String,
     pub error: String,
     pub info: String,
+    pub warning: String,
     pub ai: String,
     pub text: String,
 }
@@ -87,12 +88,47 @@ pub struct ThemeConfig {
 }
 
 // --- Existing Configs ---
+fn default_ai_max_turns() -> usize {
+    3
+}
+
+fn default_ai_num_ctx() -> usize {
+    16_384
+}
+
+fn default_ai_max_tokens() -> u32 {
+    2048
+}
+
+fn default_ai_temperature() -> Option<f32> {
+    Some(0.2)
+}
+
+fn default_ai_timeout_secs() -> u64 {
+    300
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AiConfig {
     pub url: String,
     pub model: String,
     pub system_prompt: String,
     pub think: bool,
+    /// Maximum agent turns (tool calls + final answer) per AI index run.
+    #[serde(default = "default_ai_max_turns")]
+    pub max_turns: usize,
+    /// Ollama `options.num_ctx` context window size.
+    #[serde(default = "default_ai_num_ctx")]
+    pub num_ctx: usize,
+    /// Ollama `options.num_predict` maximum generated tokens per turn.
+    #[serde(default = "default_ai_max_tokens")]
+    pub max_tokens: u32,
+    /// Ollama `options.temperature` sampling temperature.
+    #[serde(default = "default_ai_temperature")]
+    pub temperature: Option<f32>,
+    /// HTTP request timeout in seconds.
+    #[serde(default = "default_ai_timeout_secs")]
+    pub timeout_secs: u64,
 }
 
 /// Default built PDF filename used when `build.pdf_path` is omitted from config JSON.
@@ -486,6 +522,7 @@ impl Default for CCslipsConfig {
                 success: "#116329".into(),
                 error: "#CB2431".into(),
                 info: "#0366D6".into(),
+                warning: "#9A6700".into(),
                 ai: "#8B008B".into(),
                 text: "#586069".into(),
             },
@@ -522,6 +559,7 @@ impl Default for CCslipsConfig {
                 success: "#98C379".into(),
                 error: "#E06C75".into(),
                 info: "#61AFEF".into(),
+                warning: "#E5C07B".into(),
                 ai: "#C678DD".into(),
                 text: "#D3D3D3".into(),
             },
@@ -529,10 +567,15 @@ impl Default for CCslipsConfig {
 
         Self {
             ai: AiConfig {
-                url: "http://localhost:11434/api/generate".into(),
+                url: "http://localhost:11434/api/chat".into(),
                 model: "gemma4:e2b".into(),
                 system_prompt: "You are an expert linguistic editor. Your task is to fix errors, resolve logical gaps, and ensure seamless flow between sentences and paragraphs in the provided text.\n\nPlease complete these two steps in order:\n1. Error and Transition List: Briefly list the grammar, spelling, or punctuation mistakes, as well as any abrupt shifts or logical gaps between paragraphs.\n2. Improved Text: Rewrite the text to fix all errors, smooth awkward sentences, and establish clear logical connections between consecutive paragraphs. Make it sound clear, natural, and professional while retaining the original meaning.\n\nExample Output Format:\nErrors and logical gaps found:\n- spelling: \"teh\" instead of \"the\"\n- grammar: \"he go\" instead of \"he goes\"\n- transition: abrupt leap between Paragraph 1 and Paragraph 2; needs a connective bridge linking [Topic A] to [Topic B]\n\nImproved Text:\n[Insert the perfectly corrected, logically cohesive, and smoothly written text here]".into(),
                 think: false,
+                max_turns: default_ai_max_turns(),
+                num_ctx: default_ai_num_ctx(),
+                max_tokens: default_ai_max_tokens(),
+                temperature: default_ai_temperature(),
+                timeout_secs: default_ai_timeout_secs(),
             },
             build: BuildConfig {
                 command: "make".into(),

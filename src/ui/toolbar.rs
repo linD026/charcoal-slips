@@ -175,13 +175,16 @@ impl CCslipsApp {
 
         if ui.add(ai_btn).clicked() || ai_triggered {
             let selected_str = self.editor.slice_chars_string(start, end);
+            let file_snapshot = self.editor.flat_text().to_string();
             trigger_ai_indexing(
                 self.config.ai.clone(),
                 path.clone(),
+                file_snapshot,
                 selected_str.clone(),
                 start,
                 end,
                 self.tx_ai.clone(),
+                ui.ctx().clone(),
             );
             self.config.ui.show_right_panel = true;
             self.active_right_tab = RightTab::Index;

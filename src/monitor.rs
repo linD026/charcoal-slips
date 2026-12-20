@@ -12,7 +12,7 @@
 //! - External File Sync Snapshot & Conflict Blocks (`src/fileops/sync.rs`: `OpenFileSyncState`)
 //! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/search_window.rs`)
 //! - PDF Sync Text Search (`src/search/pdf_sync.rs`)
-//! - AI Index Entries (`src/ai.rs`: `IndexEntry` list in `CCslipsApp`)
+//! - AI Index Entries (`src/ai/mod.rs`: `IndexEntry` list in `CCslipsApp`)
 //! - PDF GPU Textures, Page Text/Link Metadata & Search (`src/pdf/state.rs`, `src/ui/pdf_panel.rs`)
 //! - SyncTeX Sidecar Cache (`src/pdf/state.rs`, `src/pdf/synctex.rs`)
 //! - Embedded PDFium Shared Library (`src/pdf/worker.rs`, `build.rs`)
@@ -129,10 +129,18 @@ impl MonitoredResource for AiIndexResource<'_> {
             .0
             .iter()
             .map(|e| {
+                let steps_bytes: usize = e
+                    .steps
+                    .iter()
+                    .map(|s| size_of::<crate::ai::AgentStep>() + s.summary.len() + s.detail.len())
+                    .sum();
                 size_of::<IndexEntry>()
                     + e.file_path.as_os_str().len()
                     + e.selected_text.len()
                     + e.ai_summary.len()
+                    + e.usage.model.len()
+                    + e.usage.endpoint.len()
+                    + steps_bytes
             })
             .sum();
         ResourceMetrics {

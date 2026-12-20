@@ -71,8 +71,8 @@ pub struct CCslipsApp {
     pub terminal_log: String,
     pub active_right_tab: RightTab,
     pub index_entries: Vec<IndexEntry>,
-    pub tx_ai: Sender<IndexEntry>,
-    pub rx_ai: Receiver<IndexEntry>,
+    pub tx_ai: Sender<AiEvent>,
+    pub rx_ai: Receiver<AiEvent>,
     pub tx_build: Sender<BuildEvent>,
     pub rx_build: Receiver<BuildEvent>,
     pub is_generating: bool,
@@ -271,16 +271,50 @@ impl eframe::App for CCslipsApp {
             self.process_shortcuts(ctx, editor_id);
         }
 
-        if let Ok(entry) = self.rx_ai.try_recv() {
-            if entry.ai_summary.starts_with("Error:") {
-                self.append_log(&format!("[AI] ❌ Failed: {}", entry.ai_summary));
-                self.config.ui.show_right_panel = true;
-                self.active_right_tab = RightTab::Terminal;
-            } else {
-                self.append_log(&format!("[AI] ✅ Generated index '{}'", entry.ai_summary));
-                self.index_entries.push(entry);
+        while let Ok(ai_evt) = self.rx_ai.try_recv() {
+            match ai_evt {
+                AiEvent::Started(entry) => {
+                    self.index_entries.push(entry);
+                }
+                AiEvent::Step {
+                    job_id,
+                    step,
+                    usage,
+                } => {
+                    if let Some(entry) = self.index_entries.iter_mut().find(|e| e.job_id == job_id)
+                    {
+                        entry.steps.push(step);
+                        entry.usage = usage;
+                    }
+                }
+                AiEvent::Finished {
+                    job_id,
+                    status,
+                    ai_summary,
+                    usage,
+                } => {
+                    if let Some(entry) = self.index_entries.iter_mut().find(|e| e.job_id == job_id)
+                    {
+                        entry.status = status;
+                        entry.ai_summary = ai_summary.clone();
+                        entry.usage = usage;
+                    }
+                    if status == IndexStatus::Failed {
+                        self.append_log(&format!("[AI] ❌ Failed: {}", ai_summary));
+                        self.config.ui.show_right_panel = true;
+                        self.active_right_tab = RightTab::Index;
+                    } else {
+                        self.append_log(&format!(
+                            "[AI] ✅ Generated index ({} chars)",
+                            ai_summary.len()
+                        ));
+                    }
+                    self.is_generating = self
+                        .index_entries
+                        .iter()
+                        .any(|e| e.status == IndexStatus::Running);
+                }
             }
-            self.is_generating = false;
         }
 
         while let Ok(build_evt) = self.rx_build.try_recv() {
