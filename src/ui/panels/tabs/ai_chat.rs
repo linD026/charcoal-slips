@@ -135,11 +135,7 @@ impl CCslipsApp {
         let palette = ChatPalette::from_app(self);
         let msg_font_size = (self.config.editor.font_size + 1.5).max(15.5);
 
-        // --- 1. Top Runtime Controls Card (Provider / Model / Thinking / PMM) ---
-        self.render_chat_controls(ui, &palette);
-        ui.add_space(6.0);
-
-        // --- 2. Bottom Composer (Selection Pill / Action Chips / Input) ---
+        // --- 1. Bottom Composer & Runtime Controls (Selection / Actions / Input / Model / Think) ---
         let active_sel = self.current_editor_selection_context();
         if let Some(ref sel) = active_sel
             && let Some((ds, de)) = self.chat.dismissed_selection
@@ -156,10 +152,27 @@ impl CCslipsApp {
         egui::TopBottomPanel::bottom("ai_chat_composer")
             .resizable(false)
             .show_inside(ui, |ui| {
-                self.render_chat_composer(ui, attached_sel.as_ref(), palette.info, palette.muted);
+                let enter_send = self.render_chat_composer(ui, attached_sel.as_ref(), palette.info);
+                ui.add_space(6.0);
+                let can_send = !self.chat.input.trim().is_empty() && !self.chat.is_generating;
+                let btn_send = self.render_chat_controls(ui, &palette, can_send);
+                if (enter_send || btn_send) && !self.chat.input.trim().is_empty() {
+                    let user_msg = std::mem::take(&mut self.chat.input).trim().to_string();
+                    let sel_pair = attached_sel
+                        .clone()
+                        .map(|s| (s, self.editor.flat_text().to_string()));
+                    send_chat_message(
+                        &mut self.chat,
+                        self.config.ai.clone(),
+                        user_msg,
+                        sel_pair,
+                        self.tx_ai.clone(),
+                        ui.ctx().clone(),
+                    );
+                }
             });
 
-        // --- 3. Scrollable Chat Timeline ---
+        // --- 2. Scrollable Chat Timeline ---
         egui::ScrollArea::vertical()
             .id_source("ai_chat_timeline")
             .stick_to_bottom(true)
@@ -211,8 +224,14 @@ impl CCslipsApp {
         }
     }
 
-    fn render_chat_controls(&mut self, ui: &mut egui::Ui, palette: &ChatPalette) {
+    fn render_chat_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &ChatPalette,
+        can_send: bool,
+    ) -> bool {
         let mut config_changed = false;
+        let mut send_clicked = false;
 
         egui::Frame::none()
             .fill(palette.panel_bg)
@@ -220,104 +239,123 @@ impl CCslipsApp {
             .rounding(8.0)
             .inner_margin(egui::Margin::symmetric(8.0, 6.0))
             .show(ui, |ui| {
-                // Row 1: Provider pill + Model dropdown + Refresh.
-                ui.horizontal_wrapped(|ui| {
-                    pill_badge(ui, "Ollama", palette.info, false);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(can_send, egui::Button::new("Send").min_size(egui::vec2(56.0, 44.0)))
+                        .clicked()
+                    {
+                        send_clicked = true;
+                    }
 
-                    let current_model = self.config.ai.model.clone();
-                    egui::ComboBox::from_id_source("ai_chat_model_select")
-                        .selected_text(if current_model.is_empty() {
-                            "Select model..."
-                        } else {
-                            &current_model
-                        })
-                        .width(155.0)
-                        .show_ui(ui, |ui| {
-                            if self.chat.available_models.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("Click Refresh to load models")
-                                        .color(palette.muted),
-                                );
-                            } else {
-                                for model in &self.chat.available_models {
-                                    if ui
-                                        .selectable_value(
-                                            &mut self.config.ai.model,
-                                            model.clone(),
-                                            model,
-                                        )
-                                        .changed()
-                                    {
-                                        config_changed = true;
+                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                        // Row 1: Provider pill + Model dropdown + Refresh + Think selector.
+                        ui.horizontal_wrapped(|ui| {
+                            pill_badge(ui, "Ollama", palette.info, false);
+
+                            let current_model = self.config.ai.model.clone();
+                            egui::ComboBox::from_id_source("ai_chat_model_select")
+                                .selected_text(if current_model.is_empty() {
+                                    "Select model..."
+                                } else {
+                                    &current_model
+                                })
+                                .width(130.0)
+                                .show_ui(ui, |ui| {
+                                    if self.chat.available_models.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("Click Refresh to load models")
+                                                .color(palette.muted),
+                                        );
+                                    } else {
+                                        for model in &self.chat.available_models {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.config.ai.model,
+                                                    model.clone(),
+                                                    model,
+                                                )
+                                                .changed()
+                                            {
+                                                config_changed = true;
+                                            }
+                                        }
                                     }
-                                }
+                                });
+
+                            if ui
+                                .add_enabled(!self.chat.models_loading, egui::Button::new("🔄"))
+                                .on_hover_text("Refresh available models from Ollama (/api/tags)")
+                                .clicked()
+                            {
+                                refresh_models(
+                                    &mut self.chat,
+                                    self.config.ai.clone(),
+                                    self.tx_ai.clone(),
+                                    ui.ctx().clone(),
+                                );
                             }
+                            if self.chat.models_loading {
+                                ui.spinner();
+                            }
+
+                            let mut mode = ThinkMode::from_config(
+                                self.config.ai.think,
+                                &self.config.ai.think_effort,
+                            );
+                            ui.label(egui::RichText::new("Think:").color(palette.muted));
+                            egui::ComboBox::from_id_source("ai_chat_think_mode")
+                                .selected_text(mode.label())
+                                .width(68.0)
+                                .show_ui(ui, |ui| {
+                                    for opt in ThinkMode::ALL {
+                                        if ui
+                                            .selectable_value(&mut mode, opt, opt.label())
+                                            .changed()
+                                        {
+                                            self.config.ai.think = opt.is_enabled();
+                                            self.config.ai.think_effort =
+                                                opt.as_config_str().to_string();
+                                            config_changed = true;
+                                        }
+                                    }
+                                });
                         });
 
-                    if ui
-                        .add_enabled(!self.chat.models_loading, egui::Button::new("🔄"))
-                        .on_hover_text("Refresh available models from Ollama (/api/tags)")
-                        .clicked()
-                    {
-                        refresh_models(
-                            &mut self.chat,
-                            self.config.ai.clone(),
-                            self.tx_ai.clone(),
-                            ui.ctx().clone(),
-                        );
-                    }
-                    if self.chat.models_loading {
-                        ui.spinner();
-                    }
-                });
+                        ui.add_space(4.0);
 
-                ui.add_space(4.0);
-
-                // Row 2: Think selector + PMM pill + Clear PMM / Clear.
-                ui.horizontal_wrapped(|ui| {
-                    let mut mode =
-                        ThinkMode::from_config(self.config.ai.think, &self.config.ai.think_effort);
-                    ui.label(egui::RichText::new("Think:").color(palette.muted));
-                    egui::ComboBox::from_id_source("ai_chat_think_mode")
-                        .selected_text(mode.label())
-                        .width(80.0)
-                        .show_ui(ui, |ui| {
-                            for opt in ThinkMode::ALL {
-                                if ui.selectable_value(&mut mode, opt, opt.label()).changed() {
-                                    self.config.ai.think = opt.is_enabled();
-                                    self.config.ai.think_effort = opt.as_config_str().to_string();
-                                    config_changed = true;
-                                }
+                        // Row 2: PMM pill + Clear PMM / Clear.
+                        ui.horizontal_wrapped(|ui| {
+                            let pmm_fg = if self.chat.memory.is_empty() {
+                                palette.muted
+                            } else {
+                                palette.info
+                            };
+                            pill_badge(
+                                ui,
+                                &format!("PMM: {} msg", self.chat.memory.len()),
+                                pmm_fg,
+                                true,
+                            );
+                            if ui
+                                .button("Clear PMM")
+                                .on_hover_text(
+                                    "Reset conversation memory without clearing visible cards",
+                                )
+                                .clicked()
+                            {
+                                self.chat.clear_memory();
+                                self.append_log("[AI] 🧹 Cleared PMM conversation memory");
+                            }
+                            if ui
+                                .button("Clear")
+                                .on_hover_text("Clear chat timeline and PMM memory")
+                                .clicked()
+                            {
+                                self.chat.clear_all();
+                                self.append_log("[AI] 🧹 Cleared chat timeline and PMM memory");
                             }
                         });
-
-                    let pmm_fg = if self.chat.memory.is_empty() {
-                        palette.muted
-                    } else {
-                        palette.info
-                    };
-                    pill_badge(
-                        ui,
-                        &format!("PMM: {} msg", self.chat.memory.len()),
-                        pmm_fg,
-                        true,
-                    );
-                    if ui
-                        .button("Clear PMM")
-                        .on_hover_text("Reset conversation memory without clearing visible cards")
-                        .clicked()
-                    {
-                        self.chat.clear_memory();
-                        self.append_log("[AI] 🧹 Cleared PMM conversation memory");
-                    }
-                    if ui
-                        .button("Clear")
-                        .on_hover_text("Clear chat timeline and PMM memory")
-                        .clicked()
-                    {
-                        self.chat.clear_all();
-                        self.append_log("[AI] 🧹 Cleared chat timeline and PMM memory");
-                    }
+                    });
                 });
 
                 if let Some(ref err) = self.chat.models_error {
@@ -329,6 +367,7 @@ impl CCslipsApp {
         if config_changed {
             self.save_config();
         }
+        send_clicked
     }
 
     fn render_chat_composer(
@@ -336,8 +375,7 @@ impl CCslipsApp {
         ui: &mut egui::Ui,
         attached_sel: Option<&SelectionContext>,
         c_info: egui::Color32,
-        muted_color: egui::Color32,
-    ) {
+    ) -> bool {
         ui.add_space(4.0);
 
         // Auto-attached dismissible selection pill + builtin action chips.
@@ -412,33 +450,7 @@ impl CCslipsApp {
         {
             send_now = true;
         }
-
-        ui.horizontal(|ui| {
-            let can_send = !self.chat.input.trim().is_empty() && !self.chat.is_generating;
-            if ui.add_enabled(can_send, egui::Button::new("Send")).clicked() {
-                send_now = true;
-            }
-            if attached_sel.is_some() {
-                ui.label(egui::RichText::new("Contextual + PMM").color(muted_color));
-            } else {
-                ui.label(egui::RichText::new("General + PMM").color(muted_color));
-            }
-        });
-
-        if send_now && !self.chat.input.trim().is_empty() {
-            let user_msg = std::mem::take(&mut self.chat.input).trim().to_string();
-            let sel_pair = attached_sel
-                .cloned()
-                .map(|s| (s, self.editor.flat_text().to_string()));
-            send_chat_message(
-                &mut self.chat,
-                self.config.ai.clone(),
-                user_msg,
-                sel_pair,
-                self.tx_ai.clone(),
-                ui.ctx().clone(),
-            );
-        }
+        send_now
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -785,7 +797,7 @@ impl CCslipsApp {
             });
     }
 
-    /// Renders a compact 2-row, 2-column metadata grid inside the assistant card.
+    /// Renders a single-line summary bar inside the assistant card.
     /// Detailed load/eval timings stay inside the collapsible Steps & Debug Details section.
     fn render_metadata_grid(
         &self,
@@ -794,66 +806,60 @@ impl CCslipsApp {
         palette: &ChatPalette,
     ) {
         let ctx_tag = match (entry.usage.fetched_prev, entry.usage.fetched_next) {
-            (true, true) => "prev + next",
+            (true, true) => "prev+next",
             (true, false) => "prev",
             (false, true) => "next",
             (false, false) => "none",
         };
-        let duration_secs = format!("{:.2} s", entry.usage.total_duration_ms as f64 / 1000.0);
+        let duration_secs = format!("{:.1} s", entry.usage.total_duration_ms as f64 / 1000.0);
 
         egui::Frame::none()
             .fill(palette.subtle_bg)
             .stroke(egui::Stroke::new(1.0, palette.assistant_border))
             .rounding(6.0)
-            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new(("ai_chat_meta", entry.job_id))
-                    .num_columns(2)
-                    .spacing([18.0, 3.0])
-                    .show(ui, |ui| {
-                        let cell = |ui: &mut egui::Ui, key: &str, val: String, val_color| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                ui.label(
-                                    egui::RichText::new(format!("{}:", key))
-                                        .strong()
-                                        .color(palette.muted),
-                                );
-                                ui.label(egui::RichText::new(val).monospace().color(val_color));
-                            });
-                        };
-
-                        cell(
-                            ui,
-                            "Turns",
-                            entry.usage.turns_used.to_string(),
-                            palette.body,
-                        );
-                        cell(
-                            ui,
-                            "Tokens",
-                            format!(
-                                "{}/{}",
-                                entry.usage.prompt_tokens, entry.usage.completion_tokens
-                            ),
-                            palette.body,
-                        );
-                        ui.end_row();
-
-                        cell(ui, "Duration", duration_secs, palette.body);
-                        cell(
-                            ui,
-                            "Context",
-                            ctx_tag.to_string(),
-                            if ctx_tag == "none" {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let sep = |ui: &mut egui::Ui| {
+                        ui.label(egui::RichText::new("|").monospace().color(palette.muted));
+                    };
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Turns:{} Steps:{}",
+                            entry.usage.turns_used,
+                            entry.steps.len()
+                        ))
+                        .monospace()
+                        .color(palette.body),
+                    );
+                    sep(ui);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Tokens In:{} Out:{}",
+                            entry.usage.prompt_tokens, entry.usage.completion_tokens
+                        ))
+                        .monospace()
+                        .color(palette.body),
+                    );
+                    sep(ui);
+                    ui.label(
+                        egui::RichText::new(format!("ctx:{}", ctx_tag))
+                            .monospace()
+                            .color(if ctx_tag == "none" {
                                 palette.muted
                             } else {
                                 palette.succ
-                            },
-                        );
-                        ui.end_row();
-                    });
+                            }),
+                    );
+                    sep(ui);
+                    ui.label(
+                        egui::RichText::new(duration_secs)
+                            .monospace()
+                            .color(palette.body),
+                    );
+                });
             });
     }
 
