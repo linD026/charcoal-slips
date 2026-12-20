@@ -1,64 +1,74 @@
-# AI Index Agent Subsystem (`src/ai/`)
+# AI Chat, Unified Tools & Agent Subsystem (`src/ai/`)
 
-`src/ai/` implements a lightweight, restricted multi-turn agent for grammar, transition, and reasoning checks in `RightTab::Index`. It runs on a background thread using `reqwest::blocking` and streams live `AiEvent` updates back to the UI thread without blocking `egui`.
+`src/ai/` implements a streaming multi-turn AI Chat tab (`RightTab::Chat`), session-scoped conversation memory (PMM), unified executable and prompt-only tools (`ToolSpec`), and an Ollama `/api/chat` + `/api/tags` client. Background requests run via `reqwest::blocking` and stream live `AiEvent` updates back to `egui` without blocking the UI thread.
 
 ## End-to-End Execution Flow
 
 ```mermaid
 flowchart LR
-    UI["Toolbar / Ctrl+I\n(src/ui/toolbar.rs)"] -->|"snapshot + selection"| Spawn["trigger_ai_indexing\n(src/ai/mod.rs)"]
-    Spawn -->|"AiEvent::Started"| App["CCslipsApp::update\n(src/main.rs)"]
-    Spawn -->|"std::thread::spawn"| Agent["run_index_agent\n(src/ai/agent.rs)"]
+    UI["Chat Composer / Toolbar / Ctrl+I\n(src/ui/panels/tabs/ai_chat.rs, toolbar.rs)"] --> Dispatch["send_chat_message / run_tool / rerun_entry\n(src/ai/chat.rs)"]
+    Dispatch -->|"ChatState + PMM boundary"| Agent["run_agent_request\n(src/ai/agent.rs)"]
     Agent --> PMM["prompts.rs & context.rs\n(src/ai/pmm/)"]
-    Agent <-->|"OllamaRequest / Response"| Ollama["OllamaClient::chat\n(src/ai/providers/ollama.rs)"]
-    Agent <-->|"grep_para(prev|next|both)"| Tool["grep_para\n(src/ai/tools/grep_para.rs)"]
-    Agent -->|"AiEvent::Step / Finished\n+ request_repaint()"| App
-    App --> IndexUI["RightTab::Index\n(src/ui/panels/tabs/ai_index.rs)"]
+    Agent <-->|"NDJSON stream: true"| Ollama["OllamaClient::chat_stream\n(src/ai/providers/ollama.rs)"]
+    Agent <-->|"ToolSpec registry"| Tools["grep_para / grammar\n(src/ai/tools/)"]
+    Agent -->|"AiEvent::Delta / Step / Finished\n+ request_repaint()"| App["CCslipsApp::update\n(src/main.rs)"]
+    App --> ChatUI["RightTab::Chat + Tools Window\n(ai_chat.rs, windows/tools.rs)"]
+    ChatUI -->|"Markdown + Diff"| MD["src/ui/markdown.rs & src/text_diff.rs"]
 ```
 
 ## Module Layout
 
 | File | Responsibility |
 | --- | --- |
-| `src/ai/mod.rs` | Public `IndexEntry`, `IndexStatus` (`Running`/`Done`/`Failed`), `AgentStep`, `AgentStepKind`, `TokenUsage`, `AiEvent`, atomic `NEXT_JOB_ID`, and `trigger_ai_indexing(...)`. |
-| `src/ai/agent.rs` | Bounded `max_turns` loop calling `OllamaClient::chat`, restricting tool dispatch strictly to `grep_para`, disabling `tools` on the final turn, appending `final_turn_nudge()` when `turn_idx > 0`, and emitting live `AiEvent` updates with `egui_ctx.request_repaint()`. |
-| `src/ai/providers/ollama.rs` | Direct blocking Ollama `/api/chat` client modeled on Sashiko's `./ollama.rs` (`OllamaRequest`, `OllamaMessage`, `OllamaToolCall`, `OllamaOptions`, `OllamaResponse`, `OllamaError`). Sends directly to `config.ai.url` verbatim with no legacy URL rewriting and no abstract `AiProvider` trait layer. |
-| `src/ai/tools/grep_para.rs` | Read-only adjacent paragraph extractor (`prev` / `next` / `both`) operating strictly on the in-memory editor snapshot, plus `grep_para_tool_schema()`. |
-| `src/ai/pmm/prompts.rs` | System prompt builder combining `config.ai.system_prompt` with `grep_para` rules and structured output instructions (`Errors found:` + `Improved Text:`), user prompt wrapper, and final-turn nudge. |
-| `src/ai/pmm/context.rs` | `AgentContext` owning `Vec<OllamaMessage>`, char budget trimming (`max_ctx * 3`, min `1024`/`4096` preserving anchors at indices `0` and `1`), and `fetched_prev` / `fetched_next` deduplication. |
+| `src/ai/mod.rs` | Shared types: `AiStatus` (`Running`/`Done`/`Failed`), `AgentStep`, `AgentStepKind` (`Reasoning`, `Tool Call`, `Tool Output`, `Response`, `Error` + hover `description()`), `TurnOutput`, `TokenUsage`, `SelectionContext`, and `AiEvent`. |
+| `src/ai/chat.rs` | `ChatEntry` (holding `turns: Vec<TurnOutput>`, `tool_name`, `in_memory`, `steps`, `usage`), `ChatState`, `handle_event()`, `rebuild_memory()`, `send_chat_message()`, `run_tool()`, `rerun_entry()` (in-place replace in Chat & PMM), `refresh_models()`, and `approx_bytes()`. |
+| `src/ai/agent.rs` | Shared streaming `run_agent_request()` loop with bounded `max_turns`, unified `ToolSpec` dispatch (skipping execution when `!has_executor`), single-turn duration/token reporting (no duplicate metrics across `Reasoning` and `Response`), and live `AiEvent` streaming. |
+| `src/ai/providers/ollama.rs` | Direct blocking Ollama client modeled on Sashiko's `./ollama.rs`. Adds `ThinkMode` (`Off`, `Auto`, `Low`, `Medium`, `High` serialized as `bool` or effort string), NDJSON `chat_stream()`, `origin_from_endpoint()`, and `list_models()` (`GET {origin}/api/tags`). Never rewrites `AiConfig::url`. |
+| `src/ai/tools/mod.rs` | Unified `ToolSpec` registry combining executable context tools and prompt-only skills. Provides `all_tools()`, `chip_tools()`, `find_tool()`, `tool_schemas()`, and `tool_guidelines_block()`. |
+| `src/ai/tools/grep_para.rs` | Executable tool (`GREP_PARA_TOOL`, `has_executor: true`). Reads adjacent non-comment paragraphs (`prev`/`next`/`both`) from the in-memory snapshot, stopping at blank lines and structural LaTeX commands. |
+| `src/ai/tools/grammar.rs` | Prompt-only skill tool (`GRAMMAR_TOOL`, `has_executor: false`, `stateless_by_default: true`). Skips code execution and attaches its `followup_prompt` for the next inference turn (works for both `Ctrl+I`/chip and LLM tool-calling). |
+| `src/ai/pmm/memory.rs` | Session-scoped `ConversationMemory` (PMM) bounded by `max_messages` and `max_chars`, with `clear()`, `push_turn()`, and `approx_bytes()`. |
+| `src/ai/pmm/prompts.rs` | `build_chat_system_prompt()` combining the base prompt, explicit `Workflow Rules` (`Plan -> Action 1 -> Action 2 -> ... -> Final Response`, no repeating earlier steps), and `tool_guidelines_block()`. |
+| `src/ai/pmm/context.rs` | `AgentContext` framing prior PMM history with `[Conversation History]` and `[Current Request]`, protecting `system` (index `0`) and `current_user_idx` in `trim_to_budget()`, deduplicating `grep_para` directions, and combining tool output + `[Next Step Guideline]` into one `assistant` message. |
 
-## Provider Contract (`src/ai/providers/ollama.rs`)
+## Prompt Routing & PMM Memory Boundary
 
-- **Request:** `OllamaRequest { model, messages, stream: false, format, tools, options: OllamaOptions { temperature, num_ctx, num_predict }, think }`.
-- **Response:** Decodes `message: OllamaMessage { role, content, thinking, tool_calls }` plus `prompt_eval_count`, `eval_count`, `total_duration`, `load_duration`, and `eval_duration` (nanoseconds converted to `ms` in `agent.rs`).
-- **Errors:** Explicit variants for `400`, `404`, `429`, `500`, `502`, transport timeout/connection errors, and generic API status errors.
-- **Tool Replies:** `AgentContext::push_tool_result` sends tool outputs back with role `"assistant"` to match Ollama compatibility (following `./ollama.rs`).
+| Entry Point | System Prompt | PMM History | Default Behavior |
+| --- | --- | --- | --- |
+| **General Chat** (no selection) | Agentic + Workflow Rules + Tool Guidelines | Included | Stateful; appended to PMM on `Done`. |
+| **Contextual Chat** (selection + message) | Agentic + Workflow Rules + Tool Guidelines | Included | Stateful; `grep_para` enabled; appended to PMM on `Done`. |
+| **Prompt-only Tool** (`Ctrl+I` or `Grammar` chip) | Agentic + Workflow Rules + Tool Guidelines | Bypassed (`&[]`) | Stateless by default (`Stateless` pill + manual `+ Add to Memory` button). |
+| **In-Place Rerun** (`↻ Rerun`) | Current `AiConfig` | Prior turns before target index | Replaces old card in-place and calls `rebuild_memory()`. |
 
-## `grep_para` Boundary & Comment Rules (`src/ai/tools/grep_para.rs`)
+## UI Components & Rendering
 
-- **Comment Stripping:** Removes full-line `% ...` comments and unescaped inline trailing `% ...` comments by reusing `autocomplete::latex_index::is_escaped_byte`.
-- **Paragraph Boundaries:** Expands the selected span to its enclosing paragraph and walks outward for `prev`/`next`, stopping at blank lines (after stripping comments) and structural LaTeX commands (`\part`, `\chapter`, `\section`, `\subsection`, `\subsubsection`, `\paragraph`, `\subparagraph`, `\begin{...}`, `\end{...}`, including starred variants).
-- **Bounds:** Each returned paragraph is capped at `2400` characters (`MAX_PARAGRAPH_CHARS`).
-- **Safety:** Pure in-memory function—no disk, subprocess, or network access. Any unknown tool call from the model is rejected with an error string returned to the agent.
+- **Chat Panel (`src/ui/panels/tabs/ai_chat.rs`):**
+  - **Bottom Composer & Two-Line Controls Bar:** Auto-attached dismissible selection pill (`📎 L#–L#`), quick `chip_tools()` buttons, multi-line input (`Enter` sends, `Shift+Enter` newline). Directly below sits the two-line controls bar (`Ollama` | model dropdown | refresh | `Think:`, and `PMM: X msg` | `Clear PMM` | `Clear` | `Tools`) with a right-aligned `Send` button.
+  - **Chat Bubbles:** Right-aligned `You` bubble (with nested selection preview) and left-aligned `Assistant (<model>)` card grouping all non-empty `TurnOutput` steps (separated by thin dividers and `Step N` pills when multi-turn).
+  - **Single-Line Summary Bar:** `Turns:X Steps:Y | Tokens In:A Out:B | ctx:<tag> | Z.Z s`.
+  - **Collapsible `Steps & Debug Details`:** Displays `endpoint`, `load`, and `eval` timings, live streaming reasoning, and per-step cards with plain-English badges + hover tooltips. Each step's `Context / Details` text is **folded by default** (auto-open only on `Error`).
+  - **Footer Actions:** `↻ Rerun`, `+ Add to Memory` (for stateless `Done` cards), `⮐ Jump to Selection`, and `📋 Copy` / `📋 Copy Improved`.
+  - **Smart Grammar Diff Target:** Collects `Selection` plus any `[Previous Paragraph]` / `[Next Paragraph]` blocks from `grep_para` steps, selects the closest match via word-set Jaccard overlap (`>= 0.15`), labels the heading `Improved Text (Diff vs <source>):`, and falls back to plain Markdown if no candidate matches.
+- **Shared Markdown Renderer (`src/ui/markdown.rs`):** Renders headings (`#`–`####`), fenced code blocks, blockquotes, unordered/ordered lists, horizontal rules, and inline `**bold**`, `*italic*`, `` `code` ``, and `~~strikethrough~~` spans across all assistant outputs and `Errors Found:` blocks.
+- **Tools Inspector Window (`src/ui/windows/tools.rs`):** Movable floating window (reusing `floating_window`) opened from the `Tools` button, listing every registered `ToolSpec`, type (`Executable` / `Prompt-only`), compact guideline, follow-up system prompt, JSON schema, and compiled guidelines block.
 
 ## Configuration (`AiConfig` in `src/config.rs`)
-
-All new agent fields use `#[serde(default)]` for backward-compatible deserialization:
 
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `url` | `"http://localhost:11434/api/chat"` | Exact generative chat endpoint URL (never rewritten). |
 | `model` | `"gemma4:e2b"` | Ollama model identifier. |
-| `system_prompt` | Editorial grammar/transition prompt | Base system prompt combined with `grep_para` instructions. |
-| `think` | `false` | Passed through as `OllamaRequest::think`. |
-| `max_turns` | `3` | Maximum model turns per indexing run (tools disabled on final turn). |
+| `system_prompt` | Agentic LaTeX assistant prompt | Base system prompt combined with Workflow Rules and tool guidelines. |
+| `think` | `false` | Enables reasoning mode in `OllamaRequest::think`. |
+| `think_effort` | `"off"` | `"off" | "auto" | "low" | "medium" | "high"`. |
+| `max_turns` | `3` | Maximum model turns per selection-scoped run (tools disabled on final turn). |
 | `num_ctx` | `16384` | Passed to `options.num_ctx` and used to size `AgentContext`. |
 | `max_tokens` | `2048` | Passed to `options.num_predict`. |
 | `temperature` | `Some(0.2)` | Passed to `options.temperature`. |
 | `timeout_secs` | `300` | HTTP request timeout for `reqwest::blocking::Client`. |
+| `pmm_max_messages` | `24` | Maximum retained messages in session `ConversationMemory`. |
+| `pmm_max_chars` | `32768` | Maximum retained characters in session `ConversationMemory`. |
 
-## Live Events, UI & Memory Monitor
+## Memory Monitor (`src/monitor.rs`)
 
-- **Event Stream:** `AiEvent::Started(IndexEntry)` pushes the card immediately with `IndexStatus::Running`; `AiEvent::Step { job_id, step, usage }` appends `Reasoning` (`THINK`), `ToolCall` (`TOOL`), `ToolResult` (`RESULT`), `Response` (`FINAL`), or `Error` (`ERR`) steps live; `AiEvent::Finished` sets `Done` or `Failed` and stores `ai_summary` and final `TokenUsage`.
-- **UI (`src/ui/panels/tabs/ai_index.rs`):** Renders cards newest-first with status spinner, compact telemetry (`turns`, `in`/`out` tokens, `ms`, `ctx`), collapsible `Steps & Debug Details` (auto-open while running or failed, displaying `model`, `endpoint`, `load`/`eval` ms, and each step's payload), and inline word diffs via `src/text_diff.rs::build_diff_layout_job`.
-- **Monitor (`src/monitor.rs`):** `AiIndexResource` accounts for `IndexEntry`, `file_path`, `selected_text`, `ai_summary`, `usage.model`, `usage.endpoint`, and every `AgentStep`'s `summary`/`detail` bytes.
+`AiChatResource` reports `ChatState::entries.len()`, PMM message count, loaded model count, and heap footprint via `ChatState::approx_bytes()` (covering entries, `TurnOutput` buffers, `AgentStep` traces, `ConversationMemory`, composer input, and cached model names). Cleanup calls `ChatState::clear_all()`.
