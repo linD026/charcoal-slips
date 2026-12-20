@@ -53,11 +53,18 @@ impl CCslipsApp {
             parse_hex(&term_theme.info),
             parse_hex(&term_theme.warning),
         );
-        let muted_color = if self.config.ui.dark_mode {
-            egui::Color32::from_rgb(200, 205, 213)
+        let (body_color, muted_color) = if self.config.ui.dark_mode {
+            (
+                egui::Color32::from_rgb(240, 243, 248),
+                egui::Color32::from_rgb(200, 205, 213),
+            )
         } else {
-            egui::Color32::from_rgb(72, 79, 88)
+            (
+                egui::Color32::from_rgb(24, 28, 34),
+                egui::Color32::from_rgb(72, 79, 88),
+            )
         };
+        let msg_font_size = (self.config.editor.font_size + 1.5).max(15.5);
 
         // --- 1. Top Runtime Controls (Provider / Model / Thinking / PMM) ---
         self.render_chat_controls(ui, c_err, c_info, muted_color);
@@ -112,7 +119,9 @@ impl CCslipsApp {
                                 c_succ,
                                 c_info,
                                 c_warn,
+                                body_color,
                                 muted_color,
+                                msg_font_size,
                                 &mut trigger_jump,
                                 &mut add_to_memory_id,
                             );
@@ -361,7 +370,9 @@ impl CCslipsApp {
         c_succ: egui::Color32,
         c_info: egui::Color32,
         c_warn: egui::Color32,
+        body_color: egui::Color32,
         muted_color: egui::Color32,
+        msg_font_size: f32,
         trigger_jump: &mut Option<(std::path::PathBuf, usize, usize)>,
         add_to_memory_id: &mut Option<u64>,
     ) {
@@ -416,8 +427,20 @@ impl CCslipsApp {
 
         // User message & optional selection preview.
         if !entry.user_message.trim().is_empty() {
-            ui.label(egui::RichText::new("You:").strong().color(c_info));
-            ui.label(&entry.user_message);
+            ui.label(
+                egui::RichText::new("You:")
+                    .size(msg_font_size)
+                    .strong()
+                    .color(c_info),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(&entry.user_message)
+                        .size(msg_font_size)
+                        .color(body_color),
+                )
+                .wrap(true),
+            );
         }
         if let Some(ref sel) = entry.selection {
             let preview = if sel.text.chars().count() > 100 {
@@ -588,9 +611,15 @@ impl CCslipsApp {
                             );
                             ui.label(
                                 egui::RichText::new(format!("{}:", title.replace("**", "").trim()))
-                                    .strong(),
+                                    .size(msg_font_size)
+                                    .strong()
+                                    .color(body_color),
                             );
-                            ui.label(context.replace("**", "").trim());
+                            ui.label(
+                                egui::RichText::new(context.replace("**", "").trim())
+                                    .size(msg_font_size)
+                                    .color(body_color),
+                            );
                         });
                     } else {
                         ui.horizontal_wrapped(|ui| {
@@ -600,7 +629,11 @@ impl CCslipsApp {
                                     .strong()
                                     .color(c_err),
                             );
-                            ui.label(cleaned.replace("**", ""));
+                            ui.label(
+                                egui::RichText::new(cleaned.replace("**", ""))
+                                    .size(msg_font_size)
+                                    .color(body_color),
+                            );
                         });
                     }
                     err_idx += 1;
@@ -611,16 +644,16 @@ impl CCslipsApp {
             if !improved_part.is_empty() {
                 ui.label(
                     egui::RichText::new("Improved Text (Diff):")
+                        .size(msg_font_size)
                         .strong()
                         .color(c_succ),
                 );
-                let font_id = egui::FontId::proportional(self.config.editor.font_size);
-                let default_color = ui.visuals().text_color();
+                let font_id = egui::FontId::proportional(msg_font_size);
                 let job = build_diff_layout_job(
                     &sel.text,
                     improved_part,
                     font_id,
-                    default_color,
+                    body_color,
                     c_err,
                     c_succ,
                 );
@@ -636,8 +669,20 @@ impl CCslipsApp {
                 }
             }
         } else {
-            ui.label(egui::RichText::new("Assistant:").strong().color(c_succ));
-            ui.add(egui::Label::new(summary).wrap(true));
+            ui.label(
+                egui::RichText::new("Assistant:")
+                    .size(msg_font_size)
+                    .strong()
+                    .color(c_succ),
+            );
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(summary)
+                        .size(msg_font_size)
+                        .color(body_color),
+                )
+                .wrap(true),
+            );
         }
     }
 }
