@@ -118,7 +118,9 @@ impl CCslipsApp {
                         &self.current_file,
                     ) {
                         match action {
-                            TreeAction::OpenFile(path) => self.open_file(path, false),
+                            TreeAction::OpenFile(path) => {
+                                self.open_file(path, false);
+                            }
                             TreeAction::CreateFile(path) => {
                                 self.active_file_op = FileOperation::CreateFile(path);
                                 self.file_op_input.clear();

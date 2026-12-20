@@ -163,11 +163,62 @@ impl CCslipsApp {
         ui.add_space(4.0);
     }
 
+    fn render_conflict_bottom_banner(&mut self, ui: &mut egui::Ui) {
+        if self.file_sync.external_state != crate::fileops::ExternalFileState::Conflict
+            || self.file_sync.conflict_blocks.is_empty()
+        {
+            return;
+        }
+        let c_info = parse_hex(&self.config.ui.active_theme().terminal.info);
+        let total = self.file_sync.conflict_blocks.len();
+        let cur = self.file_sync.active_conflict_idx.min(total - 1);
+        let mut step_forward: Option<bool> = None;
+
+        egui::TopBottomPanel::bottom("external_conflict_bottom_bar")
+            .resizable(false)
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "External conflict: {} block(s) remaining — auto-save paused",
+                            total
+                        ))
+                        .small()
+                        .strong()
+                        .color(c_info),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("▶").on_hover_text("Next conflict block").clicked() {
+                            step_forward = Some(true);
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("{} / {}", cur + 1, total))
+                                .small()
+                                .monospace(),
+                        );
+                        if ui
+                            .button("◀")
+                            .on_hover_text("Previous conflict block")
+                            .clicked()
+                        {
+                            step_forward = Some(false);
+                        }
+                    });
+                });
+            });
+
+        if let Some(forward) = step_forward {
+            let next_idx = crate::ui::panels::cycle_match_index(cur, total, forward);
+            self.jump_to_conflict_block_idx(next_idx);
+        }
+    }
+
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             let editor_id = egui::Id::new("latex_editor");
 
             self.render_deleted_file_notice(ui);
+            self.render_conflict_bottom_banner(ui);
 
             self.handle_vertical_edit_input(ctx, editor_id);
 

@@ -28,8 +28,9 @@ impl CCslipsApp {
             }
             AppAction::CloseWindowOrFile => {
                 if self.current_file.is_some() {
-                    self.close_file();
-                    ctx.memory_mut(|mem| mem.surrender_focus(editor_id));
+                    if self.close_file() {
+                        ctx.memory_mut(|mem| mem.surrender_focus(editor_id));
+                    }
                 } else {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }

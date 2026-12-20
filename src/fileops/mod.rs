@@ -134,9 +134,11 @@ impl CCslipsApp {
 
     /// Writes the active editor buffer to `self.current_file` if it is dirty and not conflicted
     /// or deleted externally, then emits [`FileEventKind::Saved`].
-    pub fn save_current_file(&mut self) {
+    ///
+    /// Returns `false` when external conflict or deletion blocks closing/switching away.
+    pub fn save_current_file(&mut self) -> bool {
         if self.current_file.is_none() {
-            return;
+            return true;
         }
         // Check disk right before writing so we never clobber an external modification.
         self.sync_open_file_from_disk(None);
@@ -145,13 +147,13 @@ impl CCslipsApp {
                 self.append_log(
                     "[FILE] ⚠ Skipped save because external conflict blocks are pending.",
                 );
-                return;
+                return false;
             }
             ExternalFileState::Deleted => {
                 self.append_log(
                     "[FILE] ⚠ Skipped save because the active file was deleted externally.",
                 );
-                return;
+                return false;
             }
             ExternalFileState::Clean => {}
         }
@@ -159,9 +161,10 @@ impl CCslipsApp {
             .file_sync
             .is_buffer_dirty(self.editor.text_generation())
         {
-            return;
+            return true;
         }
         self.write_current_file_unchecked();
+        true
     }
 
     /// Writes the active editor buffer to disk unconditionally and refreshes the sync snapshot.
@@ -184,10 +187,12 @@ impl CCslipsApp {
     }
 
     /// Saves any active file, reads `path` into the editor, and persists `last_opened_file`.
-    pub fn open_file(&mut self, path: PathBuf, _is_jump: bool) {
+    ///
+    /// Returns `false` (leaving the current file open) if external conflict/deletion blocked save.
+    pub fn open_file(&mut self, path: PathBuf, _is_jump: bool) -> bool {
         if self.current_file.as_ref() != Some(&path) {
-            if self.current_file.is_some() {
-                self.save_current_file();
+            if self.current_file.is_some() && !self.save_current_file() {
+                return false;
             }
 
             if let Ok(content) = fs::read_to_string(&path) {
@@ -198,12 +203,17 @@ impl CCslipsApp {
                 self.save_config();
             }
         }
+        true
     }
 
     /// Saves and closes the currently open file, clearing the editor buffer.
-    pub fn close_file(&mut self) {
+    ///
+    /// Returns `false` (leaving the current file open) if external conflict/deletion blocked save.
+    pub fn close_file(&mut self) -> bool {
         if self.current_file.is_some() {
-            self.save_current_file();
+            if !self.save_current_file() {
+                return false;
+            }
             self.editor.clear();
             self.current_file = None;
             self.file_sync.reset();
@@ -211,5 +221,6 @@ impl CCslipsApp {
             self.save_config();
             self.append_log("[SYSTEM] 📁 Closed current file.");
         }
+        true
     }
 }

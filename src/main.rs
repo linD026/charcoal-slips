@@ -214,27 +214,23 @@ impl eframe::App for CCslipsApp {
         self.frame_was_edit = false;
         let _g_frame = crate::perf_scope!("frame.update");
 
-        let is_focused = ctx.input(|i| i.focused);
-        let gained_focus = is_focused && !self.file_sync.was_window_focused;
-        self.file_sync.was_window_focused = is_focused;
-
-        if self.last_config_check.elapsed().as_millis() >= 500 || gained_focus {
+        if self.last_config_check.elapsed().as_millis() >= 500 {
             self.last_config_check = Instant::now();
             self.sync_config_from_disk_if_modified(Some(ctx));
-            self.sync_open_file_from_disk(Some(ctx));
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
         if self.pending_pdf_reload {
             self.pending_pdf_reload = false;
             self.reload_built_pdf(ctx);
         }
 
         if ctx.input(|i| i.viewport().close_requested()) {
-            if self.current_file.is_some() {
-                self.save_current_file();
+            if self.current_file.is_some() && !self.save_current_file() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.request_repaint();
+            } else {
+                // Always saves the config (preserving external disk edits)
+                self.save_config();
             }
-            // Always saves the config (preserving external disk edits)
-            self.save_config();
         }
 
         {

@@ -230,13 +230,15 @@ impl CCslipsApp {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("3.").strong());
-                            ui.label("External File Edits: Clean buffers auto-reload external changes (undoable with");
+                            ui.label("External File Edits: Checked on close, file switch, exit, and save. Clean buffers auto-reload (undoable with");
                             ui.label(egui::RichText::new("Ctrl/Cmd + Z").strong().code());
-                            ui.label("). If you have unsaved edits, auto-save pauses and each changed block opens as an editable diff card with");
+                            ui.label("). If you have unsaved edits, closing pauses and each changed block opens inline with");
                             ui.label(egui::RichText::new("Apply").strong().code());
                             ui.label("/");
                             ui.label(egui::RichText::new("Discard").strong().code());
-                            ui.label(".");
+                            ui.label("and a bottom");
+                            ui.label(egui::RichText::new("◀ / ▶").strong().code());
+                            ui.label("navigator banner.");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("4.").strong());

@@ -1,9 +1,10 @@
 //! External file modification detection, non-destructive reload, and block-level conflict review.
 //!
-//! Uses a 500 ms metadata poll + window-focus transition + pre-save check (matching
-//! `sync_config_from_disk_if_modified`). Clean buffers auto-reload via `replace_char_range`
-//! so `Ctrl+Z` can still undo external reloads. Dirty buffers never overwrite external edits;
-//! instead, diffs are wrapped into editable [`ConflictBlock`] cards backed by [`crate::text_diff`].
+//! Runs on `close_file`, switching away in `open_file`, app exit (`close_requested`), and
+//! pre-save (`Ctrl+S` / Build) — never via periodic polling. Clean buffers auto-reload via
+//! `replace_char_range` so `Ctrl+Z` can undo external reloads. Dirty buffers never overwrite
+//! external edits; instead, diffs are wrapped into editable inline [`ConflictBlock`] boxes
+//! backed by [`crate::text_diff`], with a bottom status/iterator banner.
 
 use crate::CCslipsApp;
 use crate::config::file_mtime;
@@ -16,7 +17,7 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::path::Path;
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 
 /// Disk synchronization state for the currently opened editor file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -65,11 +66,11 @@ pub struct OpenFileSyncState {
     pub external_state: ExternalFileState,
     pub conflict_blocks: Vec<ConflictBlock>,
     pub pending_disk_text: Option<String>,
-    /// Last disk hash for which we built conflict blocks (prevents re-logging every poll).
+    /// Last disk hash for which we built conflict blocks (prevents re-logging duplicate checks).
     last_conflict_hash: Option<u64>,
     next_block_id: usize,
-    pub last_check: Instant,
-    pub was_window_focused: bool,
+    /// Zero-based index of the currently focused conflict block in the bottom iterator banner.
+    pub active_conflict_idx: usize,
 }
 
 impl Default for OpenFileSyncState {
@@ -90,8 +91,7 @@ impl OpenFileSyncState {
             pending_disk_text: None,
             last_conflict_hash: None,
             next_block_id: 1,
-            last_check: Instant::now(),
-            was_window_focused: true,
+            active_conflict_idx: 0,
         }
     }
 
@@ -100,6 +100,7 @@ impl OpenFileSyncState {
         self.conflict_blocks.clear();
         self.pending_disk_text = None;
         self.last_conflict_hash = None;
+        self.active_conflict_idx = 0;
     }
 
     pub fn reset(&mut self) {
@@ -146,6 +147,7 @@ impl OpenFileSyncState {
             .collect();
         self.pending_disk_text = Some(disk_text.to_string());
         self.last_conflict_hash = Some(disk_hash);
+        self.active_conflict_idx = 0;
         self.external_state = ExternalFileState::Conflict;
     }
 }
@@ -303,6 +305,7 @@ impl CCslipsApp {
 
         self.file_sync
             .populate_conflict_blocks(&local_text, &disk_text, disk_hash);
+        self.jump_to_conflict_block_idx(0);
         self.append_log(&format!(
             "[FILE] ⚠ External modification conflict ({} block(s)): {}",
             self.file_sync.conflict_blocks.len(),
@@ -310,6 +313,22 @@ impl CCslipsApp {
         ));
         if let Some(c) = ctx {
             c.request_repaint();
+        }
+    }
+
+    /// Focuses and centers the editor on conflict block `idx` (clamped to available blocks).
+    pub fn jump_to_conflict_block_idx(&mut self, idx: usize) {
+        let len = self.file_sync.conflict_blocks.len();
+        if len == 0 {
+            self.file_sync.active_conflict_idx = 0;
+            return;
+        }
+        let clamped = idx.min(len - 1);
+        self.file_sync.active_conflict_idx = clamped;
+        let block = &self.file_sync.conflict_blocks[clamped];
+        let local_text = self.editor.flat_text().to_string();
+        if let Some((s, e)) = locate_text_block(&local_text, &block.local_text, block.start_char) {
+            self.jump_request = Some((s, e));
         }
     }
 
@@ -356,6 +375,8 @@ impl CCslipsApp {
     /// Advances the recorded disk snapshot once all conflict blocks have been handled.
     fn finalize_conflict_if_empty(&mut self) {
         if !self.file_sync.conflict_blocks.is_empty() {
+            let max_idx = self.file_sync.conflict_blocks.len() - 1;
+            self.file_sync.active_conflict_idx = self.file_sync.active_conflict_idx.min(max_idx);
             return;
         }
         if let Some(path) = self.current_file.clone()
