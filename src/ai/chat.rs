@@ -5,7 +5,7 @@ use crate::ai::agent::{AgentRequest, run_agent_request};
 use crate::ai::pmm::memory::ConversationMemory;
 use crate::ai::pmm::prompts::build_user_prompt;
 use crate::ai::providers::ollama::OllamaClient;
-use crate::ai::{AgentStep, AiEvent, AiStatus, SelectionContext, TokenUsage};
+use crate::ai::{AgentStep, AiEvent, AiStatus, SelectionContext, TokenUsage, TurnOutput};
 use crate::config::AiConfig;
 use eframe::egui;
 use std::mem::size_of;
@@ -27,9 +27,9 @@ pub struct ChatEntry {
     pub selection: Option<SelectionContext>,
     /// Prompt actually sent to the model (used when manually adding stateless entries to PMM).
     pub memory_user_prompt: String,
-    /// Live streaming thinking buffer.
-    pub streaming_thinking: String,
-    /// Live streaming or completed assistant response text.
+    /// Per-turn LLM outputs streamed independently (one card per non-empty turn).
+    pub turns: Vec<TurnOutput>,
+    /// Final assistant response text stored in PMM memory.
     pub response_text: String,
     pub status: AiStatus,
     /// Whether this entry's turn is currently recorded inside `ConversationMemory` (PMM).
@@ -70,15 +70,26 @@ impl ChatState {
             }
             AiEvent::Delta {
                 job_id,
+                turn,
                 thinking_delta,
                 content_delta,
             } => {
                 if let Some(entry) = self.entries.iter_mut().find(|e| e.job_id == job_id) {
+                    let slot = if let Some(existing) = entry.turns.iter_mut().find(|t| t.turn == turn)
+                    {
+                        existing
+                    } else {
+                        entry.turns.push(TurnOutput {
+                            turn,
+                            ..TurnOutput::default()
+                        });
+                        entry.turns.last_mut().unwrap()
+                    };
                     if !thinking_delta.is_empty() {
-                        entry.streaming_thinking.push_str(&thinking_delta);
+                        slot.thinking.push_str(&thinking_delta);
                     }
                     if !content_delta.is_empty() {
-                        entry.response_text.push_str(&content_delta);
+                        slot.content.push_str(&content_delta);
                     }
                 }
                 None
@@ -105,6 +116,20 @@ impl ChatState {
                     entry.status = status;
                     entry.response_text = response_text.clone();
                     entry.usage = usage;
+                    // Ensure error/non-streamed final text is visible as a turn card.
+                    if !response_text.trim().is_empty()
+                        && !entry
+                            .turns
+                            .iter()
+                            .any(|t| t.content.trim() == response_text.trim())
+                    {
+                        let next_turn = entry.usage.turns_used.max(entry.turns.len() + 1);
+                        entry.turns.push(TurnOutput {
+                            turn: next_turn,
+                            thinking: String::new(),
+                            content: response_text.clone(),
+                        });
+                    }
                     // Append to PMM only when this request opted into memory and succeeded.
                     if entry.in_memory && status == AiStatus::Done {
                         self.memory
@@ -189,11 +214,14 @@ impl ChatState {
         for e in &self.entries {
             bytes += e.user_message.capacity()
                 + e.memory_user_prompt.capacity()
-                + e.streaming_thinking.capacity()
                 + e.response_text.capacity()
                 + e.usage.model.capacity()
                 + e.usage.endpoint.capacity()
+                + e.turns.capacity() * size_of::<TurnOutput>()
                 + e.steps.capacity() * size_of::<AgentStep>();
+            for t in &e.turns {
+                bytes += t.thinking.capacity() + t.content.capacity();
+            }
             if let Some(ref sel) = e.selection {
                 bytes += sel.text.capacity();
             }
@@ -294,7 +322,7 @@ fn dispatch_request(
         action_label: action.map(|a| a.label.to_string()),
         selection: sel_meta,
         memory_user_prompt: memory_user_prompt.clone(),
-        streaming_thinking: String::new(),
+        turns: Vec::new(),
         response_text: String::new(),
         status: AiStatus::Running,
         in_memory,

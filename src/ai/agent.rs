@@ -99,7 +99,6 @@ pub fn run_agent_request(req: AgentRequest) {
     let tool_list = selection_context
         .as_ref()
         .map(|_| vec![grep_para_tool_schema()]);
-    let mut turn_outputs: Vec<String> = Vec::new();
     let mut final_text = String::new();
     let mut status = AiStatus::Done;
 
@@ -115,16 +114,6 @@ pub fn run_agent_request(req: AgentRequest) {
             tool_list.clone()
         };
 
-        // Insert a paragraph break between consecutive streamed turns.
-        if !turn_outputs.is_empty() {
-            let _ = tx.send(AiEvent::Delta {
-                job_id,
-                thinking_delta: String::new(),
-                content_delta: "\n\n".to_string(),
-            });
-            egui_ctx.request_repaint();
-        }
-
         let turn_start = Instant::now();
         let tx_delta = tx.clone();
         let ctx_delta = egui_ctx.clone();
@@ -134,6 +123,7 @@ pub fn run_agent_request(req: AgentRequest) {
             |thinking_delta, content_delta| {
                 let _ = tx_delta.send(AiEvent::Delta {
                     job_id,
+                    turn: turn_num,
                     thinking_delta: thinking_delta.to_string(),
                     content_delta: content_delta.to_string(),
                 });
@@ -202,7 +192,7 @@ pub fn run_agent_request(req: AgentRequest) {
         if tool_calls.is_empty() || is_last_turn || selection_context.is_none() {
             let content = resp.message.content.clone().unwrap_or_default();
             if !content.trim().is_empty() {
-                turn_outputs.push(content.trim().to_string());
+                final_text = content.trim().to_string();
             }
             emit_step(
                 AgentStep {
@@ -219,7 +209,6 @@ pub fn run_agent_request(req: AgentRequest) {
                 },
                 &usage,
             );
-            final_text = turn_outputs.join("\n\n");
             break;
         }
 
@@ -228,7 +217,7 @@ pub fn run_agent_request(req: AgentRequest) {
             && !intermediate.trim().is_empty()
         {
             let trimmed = intermediate.trim().to_string();
-            turn_outputs.push(trimmed.clone());
+            final_text = trimmed.clone();
             emit_step(
                 AgentStep {
                     turn: turn_num,
