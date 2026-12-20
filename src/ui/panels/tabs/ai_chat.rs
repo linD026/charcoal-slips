@@ -1044,7 +1044,7 @@ impl CCslipsApp {
 
         let md_style = palette.markdown_style(msg_font_size);
 
-        if let (Some(marker), Some(sel)) = (split_marker, entry.selection.as_ref()) {
+        if let Some(marker) = split_marker {
             let parts: Vec<&str> = summary.splitn(2, marker).collect();
             let before_improved = parts[0].trim();
             let improved_part = parts.get(1).unwrap_or(&"").trim();
@@ -1057,9 +1057,12 @@ impl CCslipsApp {
                 "Errors found:",
             ];
             let err_split = err_markers.iter().find_map(|m| {
-                before_improved
-                    .find(m)
-                    .map(|idx| (before_improved[..idx].trim(), before_improved[idx + m.len()..].trim()))
+                before_improved.find(m).map(|idx| {
+                    (
+                        before_improved[..idx].trim(),
+                        before_improved[idx + m.len()..].trim(),
+                    )
+                })
             });
 
             let (intro_part, clean_errors) = match err_split {
@@ -1088,20 +1091,18 @@ impl CCslipsApp {
             }
 
             if !improved_part.is_empty() {
+                let candidates = collect_diff_candidates(entry);
+                let matched_source = pick_best_diff_source(&candidates, improved_part);
+
+                let heading = match matched_source {
+                    Some((label, _)) => format!("Improved Text (Diff vs {}):", label),
+                    None => "Improved Text:".to_string(),
+                };
                 ui.label(
-                    egui::RichText::new("Improved Text (Diff):")
+                    egui::RichText::new(heading)
                         .size(msg_font_size)
                         .strong()
                         .color(palette.succ),
-                );
-                let font_id = egui::FontId::proportional(msg_font_size);
-                let job = build_diff_layout_job(
-                    &sel.text,
-                    improved_part,
-                    font_id,
-                    palette.body,
-                    palette.err,
-                    palette.succ,
                 );
                 egui::Frame::none()
                     .fill(palette.subtle_bg)
@@ -1109,7 +1110,20 @@ impl CCslipsApp {
                     .rounding(6.0)
                     .inner_margin(8.0)
                     .show(ui, |ui| {
-                        ui.add(egui::Label::new(job).wrap(true));
+                        if let Some((_, source_text)) = matched_source {
+                            let font_id = egui::FontId::proportional(msg_font_size);
+                            let job = build_diff_layout_job(
+                                source_text,
+                                improved_part,
+                                font_id,
+                                palette.body,
+                                palette.err,
+                                palette.succ,
+                            );
+                            ui.add(egui::Label::new(job).wrap(true));
+                        } else {
+                            render_markdown(ui, improved_part, &md_style);
+                        }
                     });
                 return Some(improved_part.to_string());
             }
@@ -1117,5 +1131,111 @@ impl CCslipsApp {
 
         render_markdown(ui, summary, &md_style);
         Some(summary.to_string())
+    }
+}
+
+/// Extracts `[Previous Paragraph]` and `[Next Paragraph]` sections from a `grep_para` tool output.
+fn parse_grep_para_sections(detail: &str) -> Vec<(&'static str, &str)> {
+    let mut out = Vec::new();
+    let markers = [
+        ("[Previous Paragraph]", "Previous Paragraph"),
+        ("[Next Paragraph]", "Next Paragraph"),
+    ];
+    for (header, label) in markers {
+        if let Some(pos) = detail.find(header) {
+            let after = detail[pos + header.len()..].trim_start_matches(['\r', '\n']);
+            let end = after.find("\n[Previous Paragraph]")
+                .into_iter()
+                .chain(after.find("\n[Next Paragraph]"))
+                .min()
+                .unwrap_or(after.len());
+            let body = after[..end].trim();
+            if !body.is_empty() && !body.starts_with("(none in current section)") {
+                out.push((label, body));
+            }
+        }
+    }
+    out
+}
+
+/// Collects all candidate source passages provided to the AI during this run
+/// (editor selection + any paragraphs returned by `grep_para`).
+fn collect_diff_candidates<'a>(entry: &'a crate::ai::chat::ChatEntry) -> Vec<(&'static str, &'a str)> {
+    let mut candidates = Vec::new();
+    if let Some(ref sel) = entry.selection
+        && !sel.text.trim().is_empty()
+    {
+        candidates.push(("Selection", sel.text.as_str()));
+    }
+    for step in &entry.steps {
+        if step.kind == AgentStepKind::ToolResult && step.summary == "grep_para" {
+            candidates.extend(parse_grep_para_sections(&step.detail));
+        }
+    }
+    candidates
+}
+
+/// Picks the candidate source text with the highest word-set Jaccard overlap with `improved`.
+/// Returns `None` when no candidate reaches the minimum similarity threshold (`0.15`).
+fn pick_best_diff_source<'a>(
+    candidates: &[(&'static str, &'a str)],
+    improved: &str,
+) -> Option<(&'static str, &'a str)> {
+    let improved_words = normalized_word_set(improved);
+    if improved_words.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(f32, &'static str, &'a str)> = None;
+    for &(label, text) in candidates {
+        let src_words = normalized_word_set(text);
+        if src_words.is_empty() {
+            continue;
+        }
+        let intersection = improved_words.intersection(&src_words).count() as f32;
+        let union = improved_words.union(&src_words).count() as f32;
+        let score = if union > 0.0 {
+            intersection / union
+        } else {
+            0.0
+        };
+        if score >= 0.15 && best.is_none_or(|(b, _, _)| score > b) {
+            best = Some((score, label, text));
+        }
+    }
+    best.map(|(_, label, text)| (label, text))
+}
+
+fn normalized_word_set(text: &str) -> std::collections::HashSet<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\\')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_lowercase())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_grep_para_previous_paragraph_when_improved_text_matches_it() {
+        let tool_out = "[Previous Paragraph]\nTraditional testing tools often fail to scale across large kernels.\n\n[Next Paragraph]\nOur evaluation measures throughput on real workloads.";
+        let parsed = parse_grep_para_sections(tool_out);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "Previous Paragraph");
+        assert_eq!(parsed[1].0, "Next Paragraph");
+
+        let selection = "Static analysis tools detect semantic bugs using compiler passes.";
+        let mut candidates = vec![("Selection", selection)];
+        candidates.extend(parsed);
+
+        let improved_prev =
+            "Traditional testing tools often fail to scale effectively across large kernels.";
+        let picked = pick_best_diff_source(&candidates, improved_prev).unwrap();
+        assert_eq!(picked.0, "Previous Paragraph");
+        assert!(picked.1.contains("Traditional testing"));
+
+        let unrelated = "Completely different sentence about weather forecasts tomorrow.";
+        assert!(pick_best_diff_source(&candidates, unrelated).is_none());
     }
 }
