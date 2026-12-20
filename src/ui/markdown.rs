@@ -123,11 +123,7 @@ pub fn inline_markdown_job(text: &str, style: &MarkdownStyle, size: f32) -> Layo
     for span in parse_inline_spans(text) {
         match span {
             InlineSpan::Plain(s) => {
-                job.append(
-                    s,
-                    0.0,
-                    egui::TextFormat::simple(prop.clone(), style.body),
-                );
+                job.append(s, 0.0, egui::TextFormat::simple(prop.clone(), style.body));
             }
             InlineSpan::Bold(s) => {
                 let mut fmt = egui::TextFormat::simple(prop.clone(), style.heading);
@@ -169,9 +165,7 @@ fn is_hr(trimmed: &str) -> bool {
 /// Parses a Markdown heading prefix (`# `..`#### `), returning `(level, rest)`.
 fn parse_heading(trimmed: &str) -> Option<(usize, &str)> {
     let level = trimmed.bytes().take_while(|&b| b == b'#').count();
-    if (1..=4).contains(&level)
-        && trimmed.as_bytes().get(level) == Some(&b' ')
-    {
+    if (1..=4).contains(&level) && trimmed.as_bytes().get(level) == Some(&b' ') {
         return Some((level, trimmed[level + 1..].trim()));
     }
     None
@@ -225,20 +219,14 @@ pub fn render_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle) {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if !lang.is_empty() {
-                        ui.label(
-                            egui::RichText::new(lang)
-                                .monospace()
-                                .color(style.muted),
-                        );
+                        ui.label(egui::RichText::new(lang).monospace().color(style.muted));
                         ui.add_space(2.0);
                     }
                     let code = code_lines.join("\n");
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(code)
-                                .font(egui::FontId::monospace(
-                                    (style.font_size - 0.5).max(11.0),
-                                ))
+                                .font(egui::FontId::monospace((style.font_size - 0.5).max(11.0)))
                                 .color(style.code_fg),
                         )
                         .wrap(true),
@@ -375,7 +363,10 @@ mod tests {
     fn parses_headings_ordered_items_and_hr() {
         assert_eq!(parse_heading("## Section"), Some((2, "Section")));
         assert_eq!(parse_heading("#NoSpace"), None);
-        assert_eq!(parse_ordered_item("12. Item text"), Some(("12.", "Item text")));
+        assert_eq!(
+            parse_ordered_item("12. Item text"),
+            Some(("12.", "Item text"))
+        );
         assert_eq!(parse_ordered_item("12.NoSpace"), None);
         assert!(is_hr("---"));
         assert!(is_hr("***"));

@@ -115,7 +115,8 @@ impl CCslipsApp {
             BuildStatus::Failed(_) => {
                 if ui
                     .button(
-                        egui::RichText::new("❌ Failed").color(egui::Color32::from_rgb(240, 100, 100)),
+                        egui::RichText::new("❌ Failed")
+                            .color(egui::Color32::from_rgb(240, 100, 100)),
                     )
                     .on_hover_text("Open Terminal logs")
                     .clicked()

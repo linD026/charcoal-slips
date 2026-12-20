@@ -105,13 +105,7 @@ fn pill_badge(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool) -> e
 }
 
 /// Renders a rounded pill badge with an explanatory hover tooltip.
-fn pill_badge_tip(
-    ui: &mut egui::Ui,
-    text: &str,
-    fg: egui::Color32,
-    mono: bool,
-    tooltip: &str,
-) {
+fn pill_badge_tip(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool, tooltip: &str) {
     pill_badge(ui, text, fg, mono).on_hover_text(tooltip);
 }
 
@@ -448,16 +442,18 @@ impl CCslipsApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new(format!("📎 {} ({} chars)", line_label, char_count))
-                                    .color(c_info),
+                                egui::RichText::new(format!(
+                                    "📎 {} ({} chars)",
+                                    line_label, char_count
+                                ))
+                                .color(c_info),
                             );
                             if ui
                                 .small_button("✖")
                                 .on_hover_text("Detach selection from next Chat message")
                                 .clicked()
                             {
-                                self.chat.dismissed_selection =
-                                    Some((sel.start_idx, sel.end_idx));
+                                self.chat.dismissed_selection = Some((sel.start_idx, sel.end_idx));
                             }
                         });
                     });
@@ -563,11 +559,7 @@ impl CCslipsApp {
                         .show(ui, |ui| {
                             // Role header: You + optional action pill + timestamp.
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    egui::RichText::new("You")
-                                        .strong()
-                                        .color(palette.info),
-                                );
+                                ui.label(egui::RichText::new("You").strong().color(palette.info));
                                 if let Some(ref label) = entry.action_label {
                                     pill_badge(ui, label, palette.warn, false);
                                 }
@@ -615,9 +607,12 @@ impl CCslipsApp {
                                     .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                                     .show(ui, |ui| {
                                         ui.label(
-                                            egui::RichText::new(format!("📎 Selection ({})", line_tag))
-                                                .strong()
-                                                .color(palette.info),
+                                            egui::RichText::new(format!(
+                                                "📎 Selection ({})",
+                                                line_tag
+                                            ))
+                                            .strong()
+                                            .color(palette.info),
                                         );
                                         ui.add(
                                             egui::Label::new(
@@ -1144,7 +1139,8 @@ fn parse_grep_para_sections(detail: &str) -> Vec<(&'static str, &str)> {
     for (header, label) in markers {
         if let Some(pos) = detail.find(header) {
             let after = detail[pos + header.len()..].trim_start_matches(['\r', '\n']);
-            let end = after.find("\n[Previous Paragraph]")
+            let end = after
+                .find("\n[Previous Paragraph]")
                 .into_iter()
                 .chain(after.find("\n[Next Paragraph]"))
                 .min()
@@ -1160,7 +1156,9 @@ fn parse_grep_para_sections(detail: &str) -> Vec<(&'static str, &str)> {
 
 /// Collects all candidate source passages provided to the AI during this run
 /// (editor selection + any paragraphs returned by `grep_para`).
-fn collect_diff_candidates<'a>(entry: &'a crate::ai::chat::ChatEntry) -> Vec<(&'static str, &'a str)> {
+fn collect_diff_candidates<'a>(
+    entry: &'a crate::ai::chat::ChatEntry,
+) -> Vec<(&'static str, &'a str)> {
     let mut candidates = Vec::new();
     if let Some(ref sel) = entry.selection
         && !sel.text.trim().is_empty()

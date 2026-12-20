@@ -405,8 +405,7 @@ mod tests {
         let start = doc.find("Selected").unwrap();
         let end = start + "Selected para.".len();
 
-        let (bad, bad_guide) =
-            execute_unified_tool("shell", &json!({}), doc, start, end, &mut ctx);
+        let (bad, bad_guide) = execute_unified_tool("shell", &json!({}), doc, start, end, &mut ctx);
         assert!(bad.contains("not permitted"));
         assert!(bad_guide.is_none());
 

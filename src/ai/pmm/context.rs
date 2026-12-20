@@ -23,7 +23,10 @@ impl AgentContext {
         max_chars: usize,
     ) -> Self {
         let mut messages = Vec::with_capacity(history.len() + 4);
-        messages.push(OllamaMessage::with_role_and_content("system", system_prompt));
+        messages.push(OllamaMessage::with_role_and_content(
+            "system",
+            system_prompt,
+        ));
 
         if !history.is_empty() {
             messages.push(OllamaMessage::with_role_and_content(
@@ -141,8 +144,20 @@ mod tests {
             OllamaMessage::with_role_and_content("assistant", "old a"),
         ];
         let mut ctx = AgentContext::with_history("sys".into(), &history, "current".into(), 40);
-        assert!(ctx.messages[1].content.as_deref().unwrap().contains("Conversation History"));
-        assert!(ctx.messages[ctx.current_user_idx].content.as_deref().unwrap().contains("[Current Request]"));
+        assert!(
+            ctx.messages[1]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("Conversation History")
+        );
+        assert!(
+            ctx.messages[ctx.current_user_idx]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("[Current Request]")
+        );
 
         assert!(!ctx.already_fetched(ParaDirection::Prev));
         ctx.mark_fetched(ParaDirection::Prev);
@@ -160,7 +175,13 @@ mod tests {
             );
         }
         assert_eq!(ctx.messages[0].content.as_deref(), Some("sys"));
-        assert!(ctx.messages[ctx.current_user_idx].content.as_deref().unwrap().contains("current"));
+        assert!(
+            ctx.messages[ctx.current_user_idx]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("current")
+        );
         assert!(ctx.messages.len() <= 3);
     }
 }

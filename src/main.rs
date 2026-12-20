@@ -258,11 +258,23 @@ impl eframe::App for CCslipsApp {
             ctx.style_mut(|style| {
                 use egui::{FontFamily, FontId, TextStyle};
                 style.text_styles = [
-                    (TextStyle::Heading, FontId::new(18.0, FontFamily::Proportional)),
+                    (
+                        TextStyle::Heading,
+                        FontId::new(18.0, FontFamily::Proportional),
+                    ),
                     (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-                    (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-                    (TextStyle::Monospace, FontId::new(13.5, FontFamily::Monospace)),
-                    (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+                    (
+                        TextStyle::Button,
+                        FontId::new(13.5, FontFamily::Proportional),
+                    ),
+                    (
+                        TextStyle::Monospace,
+                        FontId::new(13.5, FontFamily::Monospace),
+                    ),
+                    (
+                        TextStyle::Small,
+                        FontId::new(12.0, FontFamily::Proportional),
+                    ),
                 ]
                 .into();
             });

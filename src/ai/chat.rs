@@ -77,16 +77,16 @@ impl ChatState {
                 content_delta,
             } => {
                 if let Some(entry) = self.entries.iter_mut().find(|e| e.job_id == job_id) {
-                    let slot = if let Some(existing) = entry.turns.iter_mut().find(|t| t.turn == turn)
-                    {
-                        existing
-                    } else {
-                        entry.turns.push(TurnOutput {
-                            turn,
-                            ..TurnOutput::default()
-                        });
-                        entry.turns.last_mut().unwrap()
-                    };
+                    let slot =
+                        if let Some(existing) = entry.turns.iter_mut().find(|t| t.turn == turn) {
+                            existing
+                        } else {
+                            entry.turns.push(TurnOutput {
+                                turn,
+                                ..TurnOutput::default()
+                            });
+                            entry.turns.last_mut().unwrap()
+                        };
                     if !thinking_delta.is_empty() {
                         slot.thinking.push_str(&thinking_delta);
                     }
@@ -182,8 +182,10 @@ impl ChatState {
         if entry.in_memory || entry.status != AiStatus::Done {
             return false;
         }
-        self.memory
-            .push_turn(entry.memory_user_prompt.clone(), entry.response_text.clone());
+        self.memory.push_turn(
+            entry.memory_user_prompt.clone(),
+            entry.response_text.clone(),
+        );
         entry.in_memory = true;
         true
     }
@@ -209,8 +211,10 @@ impl ChatState {
         self.memory.clear();
         for entry in &self.entries {
             if entry.in_memory && entry.status == AiStatus::Done {
-                self.memory
-                    .push_turn(entry.memory_user_prompt.clone(), entry.response_text.clone());
+                self.memory.push_turn(
+                    entry.memory_user_prompt.clone(),
+                    entry.response_text.clone(),
+                );
             }
         }
     }

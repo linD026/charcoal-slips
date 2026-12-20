@@ -187,7 +187,11 @@ impl CCslipsApp {
                         .color(c_info),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("▶").on_hover_text("Next conflict block").clicked() {
+                        if ui
+                            .button("▶")
+                            .on_hover_text("Next conflict block")
+                            .clicked()
+                        {
                             step_forward = Some(true);
                         }
                         ui.label(
@@ -341,9 +345,7 @@ impl CCslipsApp {
                                                 block.end_line
                                             )
                                         };
-                                        ui.label(
-                                            egui::RichText::new(label).strong().color(c_info),
-                                        );
+                                        ui.label(egui::RichText::new(label).strong().color(c_info));
 
                                         // Shadowed markdown `>` blockquote diff preview.
                                         let job = crate::text_diff::build_diff_layout_job(
