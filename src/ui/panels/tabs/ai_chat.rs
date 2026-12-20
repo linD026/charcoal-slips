@@ -605,9 +605,7 @@ impl CCslipsApp {
                             pill_badge(ui, "Failed", palette.err, false);
                         }
                     }
-                    if entry.in_memory {
-                        pill_badge(ui, "PMM", palette.info, true);
-                    } else {
+                    if !entry.in_memory {
                         pill_badge(ui, "Stateless", palette.muted, true);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
