@@ -1,6 +1,7 @@
 pub mod modals;
 pub mod search;
 pub mod settings;
+pub mod tools;
 
 use eframe::egui;
 

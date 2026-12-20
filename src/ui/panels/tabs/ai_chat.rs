@@ -2,9 +2,9 @@
 //! builtin action chips, auto-attached selection pill, and LCS word diff rendering.
 
 use crate::CCslipsApp;
-use crate::ai::actions::builtin_actions;
-use crate::ai::chat::{refresh_models, run_builtin_action, send_chat_message};
+use crate::ai::chat::{refresh_models, rerun_entry, run_tool, send_chat_message};
 use crate::ai::providers::ollama::ThinkMode;
+use crate::ai::tools::chip_tools;
 use crate::ai::{AgentStepKind, AiStatus, SelectionContext};
 use crate::config::parse_hex;
 use crate::text_diff::build_diff_layout_job;
@@ -175,6 +175,7 @@ impl CCslipsApp {
 
         let mut trigger_jump = None;
         let mut add_to_memory_id = None;
+        let mut rerun_id = None;
 
         egui::TopBottomPanel::bottom("ai_chat_composer")
             .resizable(false)
@@ -215,8 +216,7 @@ impl CCslipsApp {
                             ui.label(
                                 egui::RichText::new(
                                     "Ask a question in Chat (uses PMM history), or select text \
-                                     and run a builtin action such as Grammar (stateless by \
-                                     default).",
+                                     and run a tool such as Grammar (stateless by default).",
                                 )
                                 .size(msg_font_size - 1.0)
                                 .color(palette.muted),
@@ -234,12 +234,26 @@ impl CCslipsApp {
                             msg_font_size,
                             &mut trigger_jump,
                             &mut add_to_memory_id,
+                            &mut rerun_id,
                         );
                         ui.add_space(12.0);
                     });
                 }
             });
 
+        if let Some(job_id) = rerun_id {
+            let snapshot = Some(self.editor.flat_text().to_string());
+            if rerun_entry(
+                &mut self.chat,
+                job_id,
+                self.config.ai.clone(),
+                snapshot,
+                self.tx_ai.clone(),
+                ui.ctx().clone(),
+            ) {
+                self.append_log("[AI] ↻ Rerunning entry (replaced in Chat & PMM)");
+            }
+        }
         if let Some(job_id) = add_to_memory_id
             && self.chat.add_entry_to_memory(job_id)
         {
@@ -385,6 +399,15 @@ impl CCslipsApp {
                                 self.chat.clear_all();
                                 self.append_log("[AI] 🧹 Cleared chat timeline and PMM memory");
                             }
+                            if ui
+                                .button("Tools")
+                                .on_hover_text(
+                                    "Inspect unified AI tools, compact guidelines, and follow-up system prompts",
+                                )
+                                .clicked()
+                            {
+                                self.show_tools_window = !self.show_tools_window;
+                            }
                         });
                     });
                 });
@@ -440,19 +463,19 @@ impl CCslipsApp {
                     });
             }
 
-            for action in builtin_actions() {
-                let can_run = !action.requires_selection || attached_sel.is_some();
+            for tool in chip_tools() {
+                let can_run = !tool.requires_selection || attached_sel.is_some();
                 let resp = ui
-                    .add_enabled(can_run, egui::Button::new(action.label))
-                    .on_hover_text(action.tooltip);
+                    .add_enabled(can_run, egui::Button::new(tool.label))
+                    .on_hover_text(tool.tooltip);
                 if resp.clicked() {
                     let user_note = std::mem::take(&mut self.chat.input);
                     let sel_pair = attached_sel
                         .cloned()
                         .map(|s| (s, self.editor.flat_text().to_string()));
-                    run_builtin_action(
+                    run_tool(
                         &mut self.chat,
-                        action,
+                        tool,
                         self.config.ai.clone(),
                         user_note,
                         sel_pair,
@@ -493,6 +516,7 @@ impl CCslipsApp {
         msg_font_size: f32,
         trigger_jump: &mut Option<(std::path::PathBuf, usize, usize)>,
         add_to_memory_id: &mut Option<u64>,
+        rerun_id: &mut Option<u64>,
     ) {
         let full_width = ui.available_width().max(120.0);
 
@@ -513,6 +537,7 @@ impl CCslipsApp {
             msg_font_size,
             trigger_jump,
             add_to_memory_id,
+            rerun_id,
         );
     }
 
@@ -619,64 +644,14 @@ impl CCslipsApp {
         msg_font_size: f32,
         trigger_jump: &mut Option<(std::path::PathBuf, usize, usize)>,
         add_to_memory_id: &mut Option<u64>,
+        rerun_id: &mut Option<u64>,
     ) {
-        // Render one separate chat card for each turn that produced user-facing output.
         let visible_turns: Vec<&crate::ai::TurnOutput> = entry
             .turns
             .iter()
             .filter(|t| !t.content.trim().is_empty())
             .collect();
-
-        if visible_turns.is_empty() {
-            self.render_single_assistant_step_card(
-                ui,
-                entry,
-                None,
-                true,
-                false,
-                palette,
-                msg_font_size,
-                trigger_jump,
-                add_to_memory_id,
-            );
-            return;
-        }
-
         let multi = visible_turns.len() > 1;
-        for (idx, turn_out) in visible_turns.iter().enumerate() {
-            let is_last = idx + 1 == visible_turns.len();
-            ui.push_id(("turn_card", entry.job_id, turn_out.turn), |ui| {
-                self.render_single_assistant_step_card(
-                    ui,
-                    entry,
-                    Some(turn_out),
-                    is_last,
-                    multi,
-                    palette,
-                    msg_font_size,
-                    trigger_jump,
-                    add_to_memory_id,
-                );
-            });
-            if !is_last {
-                ui.add_space(6.0);
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_single_assistant_step_card(
-        &self,
-        ui: &mut egui::Ui,
-        entry: &crate::ai::chat::ChatEntry,
-        turn_out: Option<&crate::ai::TurnOutput>,
-        is_last: bool,
-        show_step_badge: bool,
-        palette: &ChatPalette,
-        msg_font_size: f32,
-        trigger_jump: &mut Option<(std::path::PathBuf, usize, usize)>,
-        add_to_memory_id: &mut Option<u64>,
-    ) {
         let streaming_thinking: String = entry
             .turns
             .iter()
@@ -693,7 +668,7 @@ impl CCslipsApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
-                // 1. Role header row: Assistant (model) + optional Step N + Status + Stateless + Timestamp.
+                // 1. Role header row: Assistant (model) + Status + Stateless + Timestamp.
                 ui.horizontal_wrapped(|ui| {
                     let header = if entry.usage.model.trim().is_empty() {
                         "Assistant".to_string()
@@ -701,55 +676,44 @@ impl CCslipsApp {
                         format!("Assistant ({})", entry.usage.model)
                     };
                     ui.label(egui::RichText::new(header).strong().color(palette.succ));
-                    if show_step_badge && let Some(t) = turn_out {
-                        pill_badge_tip(
-                            ui,
-                            &format!("Step {}", t.turn),
-                            palette.info,
-                            true,
-                            "Individual model turn output rendered as its own chat card.",
-                        );
-                    }
-                    if is_last {
-                        match entry.status {
-                            AiStatus::Running => {
-                                ui.spinner();
-                                pill_badge_tip(
-                                    ui,
-                                    "Streaming...",
-                                    palette.info,
-                                    false,
-                                    "Receiving live tokens from Ollama.",
-                                );
-                            }
-                            AiStatus::Done => {
-                                pill_badge_tip(
-                                    ui,
-                                    "Done",
-                                    palette.succ,
-                                    false,
-                                    "Response completed successfully.",
-                                );
-                            }
-                            AiStatus::Failed => {
-                                pill_badge_tip(
-                                    ui,
-                                    "Failed",
-                                    palette.err,
-                                    false,
-                                    "The request encountered an error. Check Steps & Debug Details.",
-                                );
-                            }
-                        }
-                        if !entry.in_memory {
+                    match entry.status {
+                        AiStatus::Running => {
+                            ui.spinner();
                             pill_badge_tip(
                                 ui,
-                                "Stateless",
-                                palette.muted,
-                                true,
-                                "Not stored in PMM chat memory. Click '+ Add to Memory' below to include it in follow-up chats.",
+                                "Streaming...",
+                                palette.info,
+                                false,
+                                "Receiving live tokens from Ollama.",
                             );
                         }
+                        AiStatus::Done => {
+                            pill_badge_tip(
+                                ui,
+                                "Done",
+                                palette.succ,
+                                false,
+                                "Response completed successfully.",
+                            );
+                        }
+                        AiStatus::Failed => {
+                            pill_badge_tip(
+                                ui,
+                                "Failed",
+                                palette.err,
+                                false,
+                                "The request encountered an error. Check Steps & Debug Details.",
+                            );
+                        }
+                    }
+                    if !entry.in_memory {
+                        pill_badge_tip(
+                            ui,
+                            "Stateless",
+                            palette.muted,
+                            true,
+                            "Not stored in PMM chat memory. Click '+ Add to Memory' below to include it in follow-up chats.",
+                        );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
@@ -761,134 +725,163 @@ impl CCslipsApp {
 
                 ui.add_space(6.0);
 
-                // 2. Step message body (or structured Grammar Errors + Diff).
+                // 2. Grouped step outputs inside this single Assistant card.
                 let mut copy_text: Option<String> = None;
-                match turn_out {
-                    Some(t) if !t.content.trim().is_empty() => {
-                        copy_text =
-                            self.render_assistant_body(ui, entry, &t.content, palette, msg_font_size);
+                let mut copy_is_improved = false;
+                if visible_turns.is_empty() {
+                    if entry.status == AiStatus::Running {
+                        ui.label(
+                            egui::RichText::new("Generating response...")
+                                .size(msg_font_size)
+                                .color(palette.muted)
+                                .italics(),
+                        );
                     }
-                    _ => {
-                        if entry.status == AiStatus::Running {
-                            ui.label(
-                                egui::RichText::new("Generating response...")
-                                    .size(msg_font_size)
-                                    .color(palette.muted)
-                                    .italics(),
+                } else {
+                    for (idx, turn_out) in visible_turns.iter().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                        }
+                        if multi {
+                            pill_badge_tip(
+                                ui,
+                                &format!("Step {}", turn_out.turn),
+                                palette.info,
+                                true,
+                                "Output emitted by the model during this turn.",
                             );
+                            ui.add_space(4.0);
+                        }
+                        let step_copy = self.render_assistant_body(
+                            ui,
+                            entry,
+                            &turn_out.content,
+                            palette,
+                            msg_font_size,
+                        );
+                        if idx + 1 == visible_turns.len() {
+                            copy_is_improved = entry.action_label.is_some()
+                                && step_copy.as_deref() != Some(turn_out.content.as_str());
+                            copy_text = step_copy;
                         }
                     }
                 }
 
-                // 3. Single-line summary bar & collapsible details live on the final card only.
-                if is_last {
-                    ui.add_space(8.0);
-                    self.render_metadata_grid(ui, entry, palette);
+                // 3. Single-line summary bar & collapsible details.
+                ui.add_space(8.0);
+                self.render_metadata_grid(ui, entry, palette);
 
-                    let has_debug = !entry.steps.is_empty() || !streaming_thinking.is_empty();
-                    if has_debug || entry.status == AiStatus::Running {
-                        ui.add_space(4.0);
-                        egui::CollapsingHeader::new(
+                let has_debug = !entry.steps.is_empty() || !streaming_thinking.is_empty();
+                if has_debug || entry.status == AiStatus::Running {
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(
+                        egui::RichText::new(format!(
+                            "Steps & Debug Details ({})",
+                            entry.steps.len()
+                        ))
+                        .color(palette.muted),
+                    )
+                    .id_source(("ai_chat_steps", entry.job_id))
+                    .default_open(entry.status == AiStatus::Failed)
+                    .show(ui, |ui| {
+                        ui.label(
                             egui::RichText::new(format!(
-                                "Steps & Debug Details ({})",
-                                entry.steps.len()
+                                "endpoint: {} · load {} · eval {}",
+                                entry.usage.endpoint,
+                                format_duration_ms(entry.usage.load_duration_ms),
+                                format_duration_ms(entry.usage.eval_duration_ms),
                             ))
+                            .monospace()
                             .color(palette.muted),
-                        )
-                        .id_source(("ai_chat_steps", entry.job_id))
-                        .default_open(entry.status == AiStatus::Failed)
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "endpoint: {} · load {} · eval {}",
-                                    entry.usage.endpoint,
-                                    format_duration_ms(entry.usage.load_duration_ms),
-                                    format_duration_ms(entry.usage.eval_duration_ms),
-                                ))
-                                .monospace()
-                                .color(palette.muted),
+                        );
+                        if !streaming_thinking.is_empty() && entry.status == AiStatus::Running {
+                            ui.add_space(4.0);
+                            pill_badge_tip(
+                                ui,
+                                "Reasoning (live)",
+                                palette.info,
+                                false,
+                                AgentStepKind::Reasoning.description(),
                             );
-                            if !streaming_thinking.is_empty() && entry.status == AiStatus::Running {
+                            egui::Frame::none()
+                                .fill(palette.subtle_bg)
+                                .rounding(6.0)
+                                .inner_margin(6.0)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&streaming_thinking)
+                                                .monospace()
+                                                .color(palette.body),
+                                        )
+                                        .wrap(true),
+                                    );
+                                });
+                        }
+                        for (s_idx, step) in entry.steps.iter().enumerate() {
+                            let badge_color = match step.kind {
+                                AgentStepKind::Reasoning => palette.info,
+                                AgentStepKind::ToolCall => palette.warn,
+                                AgentStepKind::ToolResult => palette.succ,
+                                AgentStepKind::Response => palette.succ,
+                                AgentStepKind::Error => palette.err,
+                            };
+                            ui.push_id(s_idx, |ui| {
                                 ui.add_space(4.0);
-                                pill_badge_tip(
-                                    ui,
-                                    "Reasoning (live)",
-                                    palette.info,
-                                    false,
-                                    AgentStepKind::Reasoning.description(),
-                                );
                                 egui::Frame::none()
                                     .fill(palette.subtle_bg)
+                                    .stroke(egui::Stroke::new(1.0, palette.assistant_border))
                                     .rounding(6.0)
                                     .inner_margin(6.0)
                                     .show(ui, |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&streaming_thinking)
+                                        ui.horizontal_wrapped(|ui| {
+                                            pill_badge_tip(
+                                                ui,
+                                                step.kind.label(),
+                                                badge_color,
+                                                false,
+                                                step.kind.description(),
+                                            );
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "T{} {}",
+                                                    step.turn, step.summary
+                                                ))
+                                                .strong()
+                                                .color(palette.body),
+                                            );
+                                            if step.duration_ms > 0 {
+                                                ui.label(
+                                                    egui::RichText::new(format_duration_ms(
+                                                        step.duration_ms,
+                                                    ))
                                                     .monospace()
-                                                    .color(palette.body),
-                                            )
-                                            .wrap(true),
-                                        );
-                                    });
-                            }
-                            for (s_idx, step) in entry.steps.iter().enumerate() {
-                                let badge_color = match step.kind {
-                                    AgentStepKind::Reasoning => palette.info,
-                                    AgentStepKind::ToolCall => palette.warn,
-                                    AgentStepKind::ToolResult => palette.succ,
-                                    AgentStepKind::Response => palette.succ,
-                                    AgentStepKind::Error => palette.err,
-                                };
-                                ui.push_id(s_idx, |ui| {
-                                    ui.add_space(4.0);
-                                    egui::Frame::none()
-                                        .fill(palette.subtle_bg)
-                                        .stroke(egui::Stroke::new(1.0, palette.assistant_border))
-                                        .rounding(6.0)
-                                        .inner_margin(6.0)
-                                        .show(ui, |ui| {
-                                            ui.horizontal_wrapped(|ui| {
-                                                pill_badge_tip(
-                                                    ui,
-                                                    step.kind.label(),
-                                                    badge_color,
-                                                    false,
-                                                    step.kind.description(),
+                                                    .color(palette.muted),
                                                 );
+                                            }
+                                            if step.prompt_tokens > 0 || step.completion_tokens > 0
+                                            {
                                                 ui.label(
                                                     egui::RichText::new(format!(
-                                                        "T{} {}",
-                                                        step.turn, step.summary
+                                                        "{} → {} tok",
+                                                        step.prompt_tokens, step.completion_tokens
                                                     ))
-                                                    .strong()
-                                                    .color(palette.body),
+                                                    .monospace()
+                                                    .color(palette.muted),
                                                 );
-                                                if step.duration_ms > 0 {
-                                                    ui.label(
-                                                        egui::RichText::new(format_duration_ms(
-                                                            step.duration_ms,
-                                                        ))
-                                                        .monospace()
-                                                        .color(palette.muted),
-                                                    );
-                                                }
-                                                if step.prompt_tokens > 0
-                                                    || step.completion_tokens > 0
-                                                {
-                                                    ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "{} → {} tok",
-                                                            step.prompt_tokens,
-                                                            step.completion_tokens
-                                                        ))
-                                                        .monospace()
-                                                        .color(palette.muted),
-                                                    );
-                                                }
-                                            });
-                                            if !step.detail.is_empty() {
-                                                ui.add_space(4.0);
+                                            }
+                                        });
+                                        if !step.detail.is_empty() {
+                                            ui.add_space(2.0);
+                                            egui::CollapsingHeader::new(
+                                                egui::RichText::new("Context / Details")
+                                                    .color(palette.muted),
+                                            )
+                                            .id_source(("ai_step_detail", entry.job_id, s_idx))
+                                            .default_open(step.kind == AgentStepKind::Error)
+                                            .show(ui, |ui| {
                                                 ui.add(
                                                     egui::Label::new(
                                                         egui::RichText::new(&step.detail)
@@ -897,22 +890,33 @@ impl CCslipsApp {
                                                     )
                                                     .wrap(true),
                                                 );
-                                            }
-                                        });
-                                });
-                            }
-                        });
-                    }
+                                            });
+                                        }
+                                    });
+                            });
+                        }
+                    });
                 }
 
-                // 4. Dedicated Footer Action Row (Copy per step; Add to Memory & Jump on final card).
-                let show_add_mem = is_last && !entry.in_memory && entry.status == AiStatus::Done;
-                let show_jump = is_last && entry.selection.is_some();
+                // 4. Dedicated Footer Action Row.
+                let show_rerun = entry.status != AiStatus::Running;
+                let show_add_mem = !entry.in_memory && entry.status == AiStatus::Done;
+                let show_jump = entry.selection.is_some();
                 let show_copy = copy_text.is_some();
-                if show_add_mem || show_jump || show_copy {
+                if show_rerun || show_add_mem || show_jump || show_copy {
                     ui.add_space(6.0);
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
+                        if show_rerun
+                            && ui
+                                .button("↻ Rerun")
+                                .on_hover_text(
+                                    "Drop this response from Chat & PMM and rerun using the current model and Think settings",
+                                )
+                                .clicked()
+                        {
+                            *rerun_id = Some(entry.job_id);
+                        }
                         if show_add_mem
                             && ui
                                 .button("+ Add to Memory")
@@ -934,16 +938,14 @@ impl CCslipsApp {
                                 Some((sel.file_path.clone(), sel.start_idx, sel.end_idx));
                         }
                         if let Some(text) = copy_text {
-                            let label = if entry.action_label.is_some()
-                                && text != turn_out.map(|t| t.content.as_str()).unwrap_or("")
-                            {
+                            let label = if copy_is_improved {
                                 "📋 Copy Improved"
                             } else {
                                 "📋 Copy"
                             };
                             if ui
                                 .button(label)
-                                .on_hover_text("Copy this step's text to the clipboard")
+                                .on_hover_text("Copy the final response text to the clipboard")
                                 .clicked()
                             {
                                 ui.output_mut(|o| o.copied_text = text);
@@ -1041,16 +1043,32 @@ impl CCslipsApp {
         let md_style = palette.markdown_style(msg_font_size);
 
         if let (Some(marker), Some(sel)) = (split_marker, entry.selection.as_ref()) {
-            let parts: Vec<&str> = summary.split(marker).collect();
-            let errors_part = parts[0].trim();
+            let parts: Vec<&str> = summary.splitn(2, marker).collect();
+            let before_improved = parts[0].trim();
             let improved_part = parts.get(1).unwrap_or(&"").trim();
 
-            let clean_errors = errors_part
-                .trim_start_matches("**Errors and logical gaps found:**")
-                .trim_start_matches("Errors and logical gaps found:")
-                .trim_start_matches("**Errors found:**")
-                .trim_start_matches("Errors found:")
-                .trim();
+            // Separate any introductory prose (e.g., greeting/summary) from the `Errors found:` block.
+            let err_markers = [
+                "**Errors and logical gaps found:**",
+                "Errors and logical gaps found:",
+                "**Errors found:**",
+                "Errors found:",
+            ];
+            let err_split = err_markers.iter().find_map(|m| {
+                before_improved
+                    .find(m)
+                    .map(|idx| (before_improved[..idx].trim(), before_improved[idx + m.len()..].trim()))
+            });
+
+            let (intro_part, clean_errors) = match err_split {
+                Some((intro, errs)) => (intro, errs),
+                None => ("", before_improved),
+            };
+
+            if !intro_part.is_empty() {
+                render_markdown(ui, intro_part, &md_style);
+                ui.add_space(8.0);
+            }
 
             if !clean_errors.is_empty() {
                 ui.label(

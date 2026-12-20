@@ -7,7 +7,8 @@
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
 use crate::ai::providers::ollama::{OllamaClient, OllamaMessage};
-use crate::ai::tools::grep_para::{ParaDirection, grep_para, grep_para_tool_schema};
+use crate::ai::tools::grep_para::{ParaDirection, grep_para};
+use crate::ai::tools::{find_tool, tool_schemas};
 use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, TokenUsage};
 use crate::config::AiConfig;
 use eframe::egui;
@@ -96,9 +97,7 @@ pub fn run_agent_request(req: AgentRequest) {
         max_chars,
     );
 
-    let tool_list = selection_context
-        .as_ref()
-        .map(|_| vec![grep_para_tool_schema()]);
+    let tool_list = selection_context.as_ref().map(|_| tool_schemas());
     let mut final_text = String::new();
     let mut status = AiStatus::Done;
 
@@ -252,7 +251,7 @@ pub fn run_agent_request(req: AgentRequest) {
             );
 
             let tool_start = Instant::now();
-            let result_text = execute_restricted_tool(
+            let (result_text, followup_prompt) = execute_unified_tool(
                 name,
                 &call.function.arguments,
                 file_snapshot,
@@ -268,7 +267,7 @@ pub fn run_agent_request(req: AgentRequest) {
                 AgentStep {
                     turn: turn_num,
                     kind: AgentStepKind::ToolResult,
-                    summary: format!("Tool result: {}", name),
+                    summary: format!("Tool output: {}", name),
                     detail: result_text.clone(),
                     duration_ms: tool_ms,
                     prompt_tokens: 0,
@@ -276,7 +275,7 @@ pub fn run_agent_request(req: AgentRequest) {
                 },
                 &usage,
             );
-            agent_ctx.push_tool_result(result_text);
+            agent_ctx.push_tool_result(name, result_text, followup_prompt);
         }
     }
 
@@ -289,54 +288,87 @@ pub fn run_agent_request(req: AgentRequest) {
     egui_ctx.request_repaint();
 }
 
-/// Dispatches only the allowed read-only `grep_para` tool; rejects all others.
-fn execute_restricted_tool(
+/// Dispatches any registered unified tool.
+///
+/// Executable tools (e.g., `grep_para`) run against the in-memory snapshot and return
+/// `(output, Some(followup_prompt))`. Prompt-only skill tools (e.g., `grammar`) skip
+/// execution and return their `followup_prompt` directly for the next inference turn.
+fn execute_unified_tool(
     name: &str,
     args: &serde_json::Value,
     snapshot: &str,
     start_char: usize,
     end_char: usize,
     agent_ctx: &mut AgentContext,
-) -> String {
-    if name != "grep_para" {
-        return format!(
-            "Tool '{}' is not permitted. Only 'grep_para' is available.",
-            name
-        );
-    }
-
-    let raw_dir = args
-        .get("direction")
-        .and_then(|v| v.as_str())
-        .unwrap_or("both");
-    let Some(dir) = ParaDirection::parse(raw_dir) else {
-        return format!(
-            "Invalid direction '{}'. Use 'prev', 'next', or 'both'.",
-            raw_dir
+) -> (String, Option<&'static str>) {
+    let Some(spec) = find_tool(name) else {
+        return (
+            format!(
+                "Tool '{}' is not permitted. Check the available tools list.",
+                name
+            ),
+            None,
         );
     };
 
-    if agent_ctx.already_fetched(dir) {
-        return format!("Adjacent '{}' paragraph was already fetched.", dir.label());
+    if !spec.has_executor {
+        return (
+            format!(
+                "Prompt-only tool '{}' activated (no executor). Apply its attached guideline on the next turn.",
+                spec.name
+            ),
+            Some(spec.followup_prompt),
+        );
     }
 
-    let res = grep_para(snapshot, start_char, end_char, dir);
-    agent_ctx.mark_fetched(dir);
+    // Executable tool dispatch.
+    if spec.name == "grep_para" {
+        let raw_dir = args
+            .get("direction")
+            .and_then(|v| v.as_str())
+            .unwrap_or("both");
+        let Some(dir) = ParaDirection::parse(raw_dir) else {
+            return (
+                format!(
+                    "Invalid direction '{}'. Use 'prev', 'next', or 'both'.",
+                    raw_dir
+                ),
+                None,
+            );
+        };
 
-    let mut sections = Vec::new();
-    if matches!(dir, ParaDirection::Prev | ParaDirection::Both) {
-        match res.prev {
-            Some(p) => sections.push(format!("[Previous Paragraph]\n{}", p)),
-            None => sections.push("[Previous Paragraph]\n(none in current section)".to_string()),
+        if agent_ctx.already_fetched(dir) {
+            return (
+                format!("Adjacent '{}' paragraph was already fetched.", dir.label()),
+                Some(spec.followup_prompt),
+            );
         }
-    }
-    if matches!(dir, ParaDirection::Next | ParaDirection::Both) {
-        match res.next {
-            Some(n) => sections.push(format!("[Next Paragraph]\n{}", n)),
-            None => sections.push("[Next Paragraph]\n(none in current section)".to_string()),
+
+        let res = grep_para(snapshot, start_char, end_char, dir);
+        agent_ctx.mark_fetched(dir);
+
+        let mut sections = Vec::new();
+        if matches!(dir, ParaDirection::Prev | ParaDirection::Both) {
+            match res.prev {
+                Some(p) => sections.push(format!("[Previous Paragraph]\n{}", p)),
+                None => {
+                    sections.push("[Previous Paragraph]\n(none in current section)".to_string())
+                }
+            }
         }
+        if matches!(dir, ParaDirection::Next | ParaDirection::Both) {
+            match res.next {
+                Some(n) => sections.push(format!("[Next Paragraph]\n{}", n)),
+                None => sections.push("[Next Paragraph]\n(none in current section)".to_string()),
+            }
+        }
+        return (sections.join("\n\n"), Some(spec.followup_prompt));
     }
-    sections.join("\n\n")
+
+    (
+        format!("Tool '{}' has no registered handler.", spec.name),
+        Some(spec.followup_prompt),
+    )
 }
 
 #[cfg(test)]
@@ -345,16 +377,18 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn restricted_tool_allows_grep_para_once_and_rejects_unknown() {
+    fn unified_tool_dispatches_grep_para_grammar_and_rejects_unknown() {
         let mut ctx = AgentContext::with_history("sys".into(), &[], "user".into(), 4096);
         let doc = "Prev para.\n\nSelected para.\n\nNext para.\n";
         let start = doc.find("Selected").unwrap();
         let end = start + "Selected para.".len();
 
-        let bad = execute_restricted_tool("shell", &json!({}), doc, start, end, &mut ctx);
+        let (bad, bad_guide) =
+            execute_unified_tool("shell", &json!({}), doc, start, end, &mut ctx);
         assert!(bad.contains("not permitted"));
+        assert!(bad_guide.is_none());
 
-        let ok = execute_restricted_tool(
+        let (ok, ok_guide) = execute_unified_tool(
             "grep_para",
             &json!({ "direction": "prev" }),
             doc,
@@ -363,10 +397,11 @@ mod tests {
             &mut ctx,
         );
         assert!(ok.contains("Prev para."));
+        assert!(ok_guide.is_some());
         assert!(ctx.fetched_prev);
         assert!(!ctx.fetched_next);
 
-        let dup = execute_restricted_tool(
+        let (dup, _) = execute_unified_tool(
             "grep_para",
             &json!({ "direction": "prev" }),
             doc,
@@ -375,5 +410,10 @@ mod tests {
             &mut ctx,
         );
         assert!(dup.contains("already fetched"));
+
+        let (gram_msg, gram_guide) =
+            execute_unified_tool("grammar", &json!({}), doc, start, end, &mut ctx);
+        assert!(gram_msg.contains("no executor"));
+        assert!(gram_guide.unwrap().contains("Improved Text:"));
     }
 }

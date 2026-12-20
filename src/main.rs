@@ -96,8 +96,9 @@ pub struct CCslipsApp {
     pub shortcuts: ShortcutRegistry,
     pub tag_stack: shortcuts::TagStack,
 
-    // Help & Settings Window States
+    // Help, Settings & Tools Window States
     pub show_help_window: bool,
+    pub show_tools_window: bool,
     pub settings_state: SettingsState,
     pub perf_panel: ui::panels::tabs::perf::PerfPanelState,
     pub frame_was_edit: bool,
@@ -169,6 +170,7 @@ impl CCslipsApp {
             shortcuts: ShortcutRegistry::new(),
             tag_stack: shortcuts::TagStack::default(),
             show_help_window: false,
+            show_tools_window: false,
             settings_state: SettingsState::default(),
             perf_panel: ui::panels::tabs::perf::PerfPanelState::default(),
             frame_was_edit: false,
@@ -383,6 +385,7 @@ impl eframe::App for CCslipsApp {
 
         // Render Floating Overlays (Always Last!)
         self.render_help_window(ctx);
+        self.render_tools_window(ctx);
         self.render_settings_window(ctx);
         self.render_search_window(ctx);
         self.render_file_operation_modal(ctx);

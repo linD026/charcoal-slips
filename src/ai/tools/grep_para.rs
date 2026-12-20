@@ -5,10 +5,25 @@
 //! boundaries at blank lines as well as LaTeX structural commands (`\section`, `\subsection`,
 //! `\begin{...}`, `\end{...}`, etc.).
 
+use super::ToolSpec;
 use crate::autocomplete::latex_index::is_escaped_byte;
 use serde_json::{Value, json};
 
 const MAX_PARAGRAPH_CHARS: usize = 2400;
+
+/// Unified [`ToolSpec`] for the read-only executable `grep_para` context tool.
+pub const GREP_PARA_TOOL: ToolSpec = ToolSpec {
+    name: "grep_para",
+    label: "Paragraph Context",
+    tooltip: "Reads adjacent non-comment paragraphs around the selected LaTeX text.",
+    description: "Retrieve the immediately preceding and/or following non-comment paragraph surrounding the selected LaTeX text.",
+    guideline: "Call when surrounding paragraphs help verify transitions, pronouns, terminology, or logical flow around a selection.",
+    followup_prompt: "Use the retrieved adjacent paragraph(s) to verify transitions, pronoun references, terminology, and logical flow. Do not re-fetch the same direction; proceed to answer the user's request.",
+    has_executor: true,
+    stateless_by_default: false,
+    requires_selection: true,
+    schema_fn: grep_para_tool_schema,
+};
 
 /// Direction requested by the agent when calling `grep_para`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

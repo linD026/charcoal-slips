@@ -1,13 +1,11 @@
 //! Modular AI chat, builtin actions, PMM memory, and Ollama provider (`src/ai/`).
 //!
 //! - `providers/ollama.rs`: Direct Ollama `/api/chat` (NDJSON streaming) & `/api/tags` client.
-//! - `tools/grep_para.rs`: Comment-stripped prev/next paragraph tool bounded by structural lines.
+//! - `tools/`: Unified tool & skill registry (`grep_para`, `grammar`) with guidelines and follow-up prompts.
 //! - `pmm/{prompts,context,memory}.rs`: Agentic system prompt, turn context, and session PMM history.
-//! - `actions/`: Builtin prompt actions (e.g. stateless `Grammar` check) layered on the agentic prompt.
 //! - `agent.rs`: Shared streaming turn/step runner emitting live [`AiEvent`] updates.
-//! - `chat.rs`: `ChatState`, message routing, memory boundary enforcement, and model discovery.
+//! - `chat.rs`: `ChatState`, message routing, rerun support, memory boundary, and model discovery.
 
-pub mod actions;
 pub mod agent;
 pub mod chat;
 pub mod pmm;

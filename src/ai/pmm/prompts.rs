@@ -1,35 +1,37 @@
 //! System prompts and message templates for the agentic AI workflow and chat.
 
-/// Builds the agentic workflow system prompt shared by Chat and builtin actions.
-///
-/// The system prompt defines assistant behavior and `grep_para` tool rules; task-specific
-/// instructions (such as Grammar checking) are appended by `src/ai/actions/`.
+use crate::ai::tools::tool_guidelines_block;
+
+/// Builds the agentic workflow system prompt by combining the user's base prompt,
+/// the decoupled `plan -> action 1 -> action 2 -> ...` execution rule, and the
+/// compacted tool list & guidelines generated from `src/ai/tools/`.
 pub fn build_chat_system_prompt(user_system_prompt: &str) -> String {
     let base = user_system_prompt.trim();
-    let tool_note = "\n\nContext Tool Rules:\n\
-- When reviewing selected LaTeX text, you have a single read-only tool `grep_para` (direction: \"prev\" | \"next\" | \"both\").\n\
-- Call `grep_para` when surrounding paragraphs help verify transitions, pronoun references, terminology, or logical flow.\n\
-- Comments (`% ...`) are stripped automatically by `grep_para`.\n\
-- Be concise, accurate, and grounded in the provided LaTeX context.";
-    if base.is_empty() {
-        format!(
-            "You are an expert academic LaTeX writing and research assistant.{}",
-            tool_note
-        )
+    let header = if base.is_empty() {
+        "You are an expert academic LaTeX writing and research assistant."
     } else {
-        format!("{}{}", base, tool_note)
-    }
+        base
+    };
+    let workflow = "\n\nWorkflow Rules (Always Follow):\n\
+- Decouple every task into explicit sequential steps: **Plan -> Action 1 -> Action 2 -> ... -> Final Response**.\n\
+- Start by briefly stating your plan (which tool(s) or reasoning steps are needed and in what order).\n\
+- Execute one distinct action per step (e.g., first gather context with `grep_para`, then apply a prompt-only tool such as `grammar`, then synthesize the next result).\n\
+- Do not repeat greetings, summaries, or outputs you already sent in earlier steps; emit only the new progress or result for the current step.\n\
+- Keep actions separate instead of combining unrelated steps into a single leap.\n\
+- For simple direct questions that need no tools, keep the plan to one brief line and answer directly.";
+    let guidelines = tool_guidelines_block();
+    format!("{}{}{}", header, workflow, guidelines)
 }
 
-/// Formats a user message for General Chat, Contextual Chat, or a builtin action with selection.
+/// Formats a user message for General Chat, Contextual Chat, or a tool invocation with selection.
 pub fn build_user_prompt(
     selected_text: Option<&str>,
     user_message: &str,
-    action_prompt: Option<&str>,
+    tool_prompt: Option<&str>,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(action) = action_prompt.map(str::trim).filter(|s| !s.is_empty()) {
-        parts.push(action.to_string());
+    if let Some(prompt) = tool_prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(prompt.to_string());
     }
     if let Some(sel) = selected_text.filter(|s| !s.trim().is_empty()) {
         parts.push(format!("Selected LaTeX text:\n```\n{}\n```", sel));
@@ -44,4 +46,18 @@ pub fn build_user_prompt(
 /// Nudge appended on the final turn (`tools: None`) when the agent has used its tool turns.
 pub fn final_turn_nudge() -> &'static str {
     "Tool call limit reached. Provide your final response now based on the context gathered so far."
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_prompt_enforces_decoupled_workflow_and_includes_tools() {
+        let prompt = build_chat_system_prompt("Custom base.");
+        assert!(prompt.contains("Custom base."));
+        assert!(prompt.contains("Plan -> Action 1 -> Action 2"));
+        assert!(prompt.contains("grep_para"));
+        assert!(prompt.contains("grammar"));
+    }
 }

@@ -1,10 +1,10 @@
 //! Chat session state, prompt routing, PMM boundary enforcement, and model discovery.
 
-use crate::ai::actions::AiAction;
 use crate::ai::agent::{AgentRequest, run_agent_request};
 use crate::ai::pmm::memory::ConversationMemory;
 use crate::ai::pmm::prompts::build_user_prompt;
 use crate::ai::providers::ollama::OllamaClient;
+use crate::ai::tools::ToolSpec;
 use crate::ai::{AgentStep, AiEvent, AiStatus, SelectionContext, TokenUsage, TurnOutput};
 use crate::config::AiConfig;
 use eframe::egui;
@@ -21,8 +21,10 @@ pub struct ChatEntry {
     pub job_id: u64,
     /// User message text (empty for pure builtin actions without extra user note).
     pub user_message: String,
-    /// Optional action label (e.g. `"Grammar"`).
+    /// Optional tool display label (e.g. `"Grammar"`).
     pub action_label: Option<String>,
+    /// Optional unified tool name (e.g. `"grammar"`) used when rerunning.
+    pub tool_name: Option<String>,
     /// Optional editor selection attached when this request was dispatched.
     pub selection: Option<SelectionContext>,
     /// Prompt actually sent to the model (used when manually adding stateless entries to PMM).
@@ -132,10 +134,10 @@ impl ChatState {
                     }
                     // Append to PMM only when this request opted into memory and succeeded.
                     if entry.in_memory && status == AiStatus::Done {
-                        self.memory
-                            .push_turn(entry.memory_user_prompt.clone(), response_text.clone());
+                        self.rebuild_memory();
                     } else if status != AiStatus::Done {
                         entry.in_memory = false;
+                        self.rebuild_memory();
                     }
                     log_msg = Some(if status == AiStatus::Failed {
                         (true, format!("[AI] ❌ Failed: {}", response_text))
@@ -202,6 +204,17 @@ impl ChatState {
         }
     }
 
+    /// Rebuilds PMM history from all completed entries currently marked `in_memory`.
+    pub fn rebuild_memory(&mut self) {
+        self.memory.clear();
+        for entry in &self.entries {
+            if entry.in_memory && entry.status == AiStatus::Done {
+                self.memory
+                    .push_turn(entry.memory_user_prompt.clone(), entry.response_text.clone());
+            }
+        }
+    }
+
     /// Approximate heap bytes for `RightTab::Monitor` (entries + PMM + model list).
     pub fn approx_bytes(&self) -> usize {
         let mut bytes = self.memory.approx_bytes()
@@ -258,14 +271,15 @@ pub fn send_chat_message(
     );
 }
 
-/// Dispatches a builtin action (e.g. `Grammar`) using the agentic prompt + action prompt.
+/// Dispatches a unified prompt-only tool (e.g. `Grammar`) using the agentic prompt
+/// plus `tool.followup_prompt`.
 ///
-/// Respects `action.stateless_by_default`: when `true`, PMM history is bypassed and the
-/// resulting card exposes a manual "Add to Memory" button.
+/// Respects `tool.stateless_by_default`: when `true`, PMM history is bypassed and the
+/// resulting card exposes a manual "+ Add to Memory" button.
 #[allow(clippy::too_many_arguments)]
-pub fn run_builtin_action(
+pub fn run_tool(
     chat: &mut ChatState,
-    action: &AiAction,
+    tool: &ToolSpec,
     config: AiConfig,
     user_note: String,
     selection: Option<(SelectionContext, String)>,
@@ -274,7 +288,7 @@ pub fn run_builtin_action(
 ) {
     chat.memory
         .update_limits(config.pmm_max_messages, config.pmm_max_chars);
-    let stateful = !action.stateless_by_default;
+    let stateful = !tool.stateless_by_default;
     let history = if stateful {
         chat.memory.messages().to_vec()
     } else {
@@ -284,7 +298,7 @@ pub fn run_builtin_action(
         config,
         history,
         stateful,
-        Some(action),
+        Some(tool),
         user_note,
         selection,
         tx,
@@ -292,12 +306,87 @@ pub fn run_builtin_action(
     );
 }
 
+/// Drops an existing entry's output from both Chat and PMM and reruns it in-place
+/// using the current `config` (model & Think settings).
+#[allow(clippy::too_many_arguments)]
+pub fn rerun_entry(
+    chat: &mut ChatState,
+    job_id: u64,
+    config: AiConfig,
+    file_snapshot: Option<String>,
+    tx: Sender<AiEvent>,
+    egui_ctx: egui::Context,
+) -> bool {
+    let Some(idx) = chat.entries.iter().position(|e| e.job_id == job_id) else {
+        return false;
+    };
+    let old = chat.entries[idx].clone();
+    let new_job_id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
+
+    chat.memory
+        .update_limits(config.pmm_max_messages, config.pmm_max_chars);
+
+    let history = if old.in_memory {
+        let mut prior = ConversationMemory::new(config.pmm_max_messages, config.pmm_max_chars);
+        for e in &chat.entries[..idx] {
+            if e.in_memory && e.status == AiStatus::Done {
+                prior.push_turn(e.memory_user_prompt.clone(), e.response_text.clone());
+            }
+        }
+        prior.messages().to_vec()
+    } else {
+        Vec::new()
+    };
+
+    let tool_snapshot = match (&old.selection, file_snapshot) {
+        (Some(meta), Some(snapshot)) => Some((snapshot, meta.start_idx, meta.end_idx)),
+        _ => None,
+    };
+
+    let fresh = ChatEntry {
+        job_id: new_job_id,
+        user_message: old.user_message,
+        action_label: old.action_label,
+        tool_name: old.tool_name,
+        selection: old.selection,
+        memory_user_prompt: old.memory_user_prompt.clone(),
+        turns: Vec::new(),
+        response_text: String::new(),
+        status: AiStatus::Running,
+        in_memory: old.in_memory,
+        steps: Vec::new(),
+        usage: TokenUsage {
+            model: config.model.clone(),
+            endpoint: config.url.trim().to_string(),
+            ..TokenUsage::default()
+        },
+        timestamp: chrono::Local::now(),
+    };
+    chat.entries[idx] = fresh;
+    chat.rebuild_memory();
+    chat.is_generating = true;
+    egui_ctx.request_repaint();
+
+    thread::spawn(move || {
+        run_agent_request(AgentRequest {
+            job_id: new_job_id,
+            config,
+            history,
+            user_prompt: old.memory_user_prompt,
+            selection_context: tool_snapshot,
+            tx,
+            egui_ctx,
+        });
+    });
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_request(
     config: AiConfig,
     history: Vec<crate::ai::providers::ollama::OllamaMessage>,
     in_memory: bool,
-    action: Option<&AiAction>,
+    tool: Option<&ToolSpec>,
     user_message: String,
     selection: Option<(SelectionContext, String)>,
     tx: Sender<AiEvent>,
@@ -313,13 +402,14 @@ fn dispatch_request(
     };
 
     let sel_text = sel_meta.as_ref().map(|s| s.text.as_str());
-    let action_prompt = action.map(|a| a.prompt);
-    let memory_user_prompt = build_user_prompt(sel_text, &user_message, action_prompt);
+    let tool_prompt = tool.map(|t| t.followup_prompt);
+    let memory_user_prompt = build_user_prompt(sel_text, &user_message, tool_prompt);
 
     let initial = ChatEntry {
         job_id,
         user_message,
-        action_label: action.map(|a| a.label.to_string()),
+        action_label: tool.map(|t| t.label.to_string()),
+        tool_name: tool.map(|t| t.name.to_string()),
         selection: sel_meta,
         memory_user_prompt: memory_user_prompt.clone(),
         turns: Vec::new(),

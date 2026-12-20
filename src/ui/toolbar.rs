@@ -4,8 +4,8 @@
 //! AI indexing, PDF navigation/zoom/search/SyncTeX, and Help into a single
 //! full-width `TopBottomPanel` with `❓ Help` always anchored last on the right.
 
-use crate::ai::actions::grammar::GRAMMAR_ACTION;
-use crate::ai::chat::run_builtin_action;
+use crate::ai::chat::run_tool;
+use crate::ai::tools::grammar::GRAMMAR_TOOL;
 use crate::config::parse_hex;
 use crate::fileops::FileOperation;
 use crate::pdf::BuildStatus;
@@ -176,9 +176,9 @@ impl CCslipsApp {
             };
             let selected_str = sel_ctx.text.clone();
             let file_snapshot = self.editor.flat_text().to_string();
-            run_builtin_action(
+            run_tool(
                 &mut self.chat,
-                &GRAMMAR_ACTION,
+                &GRAMMAR_TOOL,
                 self.config.ai.clone(),
                 String::new(),
                 Some((sel_ctx, file_snapshot)),
