@@ -17,6 +17,7 @@ pub fn build_chat_system_prompt(user_system_prompt: &str) -> String {
 - Start by briefly stating your plan (which tool(s) or reasoning steps are needed and in what order).\n\
 - Execute one distinct action per step (e.g., first gather context with `grep_para`, then apply a prompt-only tool such as `grammar`, then synthesize the next result).\n\
 - Do not repeat greetings, summaries, or outputs you already sent in earlier steps; emit only the new progress or result for the current step.\n\
+- Always finish with a non-empty, user-facing final output/result after all tool calls complete—never stop immediately after invoking a tool or leave the final response empty.\n\
 - Keep actions separate instead of combining unrelated steps into a single leap.\n\
 - For simple direct questions that need no tools, keep the plan to one brief line and answer directly.";
     let guidelines = tool_guidelines_block();
@@ -45,7 +46,7 @@ pub fn build_user_prompt(
 
 /// Nudge appended on the final turn (`tools: None`) when the agent has used its tool turns.
 pub fn final_turn_nudge() -> &'static str {
-    "Tool call limit reached. Provide your final response now based on the context gathered so far."
+    "Tool call limit reached. You must emit a non-empty final user-facing output/result now based on the tool outputs and context gathered so far."
 }
 
 #[cfg(test)]
@@ -57,6 +58,7 @@ mod tests {
         let prompt = build_chat_system_prompt("Custom base.");
         assert!(prompt.contains("Custom base."));
         assert!(prompt.contains("Plan -> Action 1 -> Action 2"));
+        assert!(prompt.contains("non-empty, user-facing final output/result"));
         assert!(prompt.contains("grep_para"));
         assert!(prompt.contains("grammar"));
     }
