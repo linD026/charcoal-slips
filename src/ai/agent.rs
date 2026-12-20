@@ -99,6 +99,7 @@ pub fn run_agent_request(req: AgentRequest) {
     let tool_list = selection_context
         .as_ref()
         .map(|_| vec![grep_para_tool_schema()]);
+    let mut turn_outputs: Vec<String> = Vec::new();
     let mut final_text = String::new();
     let mut status = AiStatus::Done;
 
@@ -113,6 +114,16 @@ pub fn run_agent_request(req: AgentRequest) {
         } else {
             tool_list.clone()
         };
+
+        // Insert a paragraph break between consecutive streamed turns.
+        if !turn_outputs.is_empty() {
+            let _ = tx.send(AiEvent::Delta {
+                job_id,
+                thinking_delta: String::new(),
+                content_delta: "\n\n".to_string(),
+            });
+            egui_ctx.request_repaint();
+        }
 
         let turn_start = Instant::now();
         let tx_delta = tx.clone();
@@ -190,6 +201,9 @@ pub fn run_agent_request(req: AgentRequest) {
         let tool_calls = resp.message.tool_calls.clone().unwrap_or_default();
         if tool_calls.is_empty() || is_last_turn || selection_context.is_none() {
             let content = resp.message.content.clone().unwrap_or_default();
+            if !content.trim().is_empty() {
+                turn_outputs.push(content.trim().to_string());
+            }
             emit_step(
                 AgentStep {
                     turn: turn_num,
@@ -205,8 +219,28 @@ pub fn run_agent_request(req: AgentRequest) {
                 },
                 &usage,
             );
-            final_text = content;
+            final_text = turn_outputs.join("\n\n");
             break;
+        }
+
+        // Preserve any user-facing output emitted alongside tool calls on intermediate turns.
+        if let Some(intermediate) = resp.message.content.as_deref()
+            && !intermediate.trim().is_empty()
+        {
+            let trimmed = intermediate.trim().to_string();
+            turn_outputs.push(trimmed.clone());
+            emit_step(
+                AgentStep {
+                    turn: turn_num,
+                    kind: AgentStepKind::Response,
+                    summary: format!("Output (turn {})", turn_num),
+                    detail: trimmed,
+                    duration_ms: elapsed_ms,
+                    prompt_tokens: resp.prompt_eval_count,
+                    completion_tokens: resp.eval_count,
+                },
+                &usage,
+            );
         }
 
         let (file_snapshot, start_char, end_char) = selection_context.as_ref().unwrap();
