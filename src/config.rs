@@ -556,12 +556,12 @@ impl Default for CCslipsConfig {
                 current_match_bg: "#FFA50096".into(),
             },
             terminal: TerminalTheme {
-                success: "#98C379".into(),
-                error: "#E06C75".into(),
-                info: "#61AFEF".into(),
-                warning: "#E5C07B".into(),
-                ai: "#C678DD".into(),
-                text: "#D3D3D3".into(),
+                success: "#A9DC76".into(),
+                error: "#FF7A85".into(),
+                info: "#7DC4FF".into(),
+                warning: "#FFD479".into(),
+                ai: "#D896FF".into(),
+                text: "#E2E6EC".into(),
             },
         };
 
@@ -585,7 +585,7 @@ impl Default for CCslipsConfig {
                 pdfium_lib_path: None,
             },
             editor: EditorConfig {
-                font_size: 12.0,
+                font_size: 14.0,
                 autocomplete_cmds: default_autocomplete,
                 bib_dir: "bib/".into(),
                 last_opened_file: None,

@@ -183,7 +183,6 @@ impl CCslipsApp {
                             "External conflict: {} block(s) remaining — auto-save paused",
                             total
                         ))
-                        .small()
                         .strong()
                         .color(c_info),
                     );
@@ -192,9 +191,7 @@ impl CCslipsApp {
                             step_forward = Some(true);
                         }
                         ui.label(
-                            egui::RichText::new(format!("{} / {}", cur + 1, total))
-                                .small()
-                                .monospace(),
+                            egui::RichText::new(format!("{} / {}", cur + 1, total)).monospace(),
                         );
                         if ui
                             .button("◀")
@@ -345,10 +342,7 @@ impl CCslipsApp {
                                             )
                                         };
                                         ui.label(
-                                            egui::RichText::new(label)
-                                                .small()
-                                                .strong()
-                                                .color(c_info),
+                                            egui::RichText::new(label).strong().color(c_info),
                                         );
 
                                         // Shadowed markdown `>` blockquote diff preview.

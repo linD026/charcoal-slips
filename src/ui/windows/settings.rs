@@ -142,9 +142,7 @@ impl CCslipsApp {
                         let root = st.browser_root.clone();
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new(format!("Root: {}", root.display()))
-                                    .small()
-                                    .weak(),
+                                egui::RichText::new(format!("Root: {}", root.display())).weak(),
                             );
                             if let Some(parent) = root.parent()
                                 && ui.small_button("⬆ Up").clicked()
@@ -243,7 +241,7 @@ impl CCslipsApp {
                     } else {
                         egui::Color32::from_rgb(110, 210, 130)
                     };
-                    ui.label(egui::RichText::new(msg).color(color).small());
+                    ui.label(egui::RichText::new(msg).color(color));
                 }
 
                 ui.horizontal(|ui| {

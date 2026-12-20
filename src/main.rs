@@ -255,6 +255,17 @@ impl eframe::App for CCslipsApp {
             visuals.text_cursor.color = cursor_color;
 
             ctx.set_visuals(visuals);
+            ctx.style_mut(|style| {
+                use egui::{FontFamily, FontId, TextStyle};
+                style.text_styles = [
+                    (TextStyle::Heading, FontId::new(18.0, FontFamily::Proportional)),
+                    (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+                    (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
+                    (TextStyle::Monospace, FontId::new(13.5, FontFamily::Monospace)),
+                    (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+                ]
+                .into();
+            });
             ctx.set_zoom_factor(self.config.ui.zoom_factor);
         }
 

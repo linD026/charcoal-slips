@@ -104,21 +104,17 @@ impl CCslipsApp {
             BuildStatus::Idle => {}
             BuildStatus::Compiling => {
                 ui.spinner();
-                ui.label(egui::RichText::new("Compiling...").small());
+                ui.label("Compiling...");
             }
             BuildStatus::Success => {
                 ui.label(
-                    egui::RichText::new("✅ Built")
-                        .color(egui::Color32::from_rgb(100, 200, 120))
-                        .small(),
+                    egui::RichText::new("✅ Built").color(egui::Color32::from_rgb(100, 200, 120)),
                 );
             }
             BuildStatus::Failed(_) => {
                 if ui
                     .button(
-                        egui::RichText::new("❌ Failed")
-                            .color(egui::Color32::from_rgb(240, 100, 100))
-                            .small(),
+                        egui::RichText::new("❌ Failed").color(egui::Color32::from_rgb(240, 100, 100)),
                     )
                     .on_hover_text("Open Terminal logs")
                     .clicked()

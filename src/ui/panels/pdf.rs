@@ -152,8 +152,7 @@ impl CCslipsApp {
                                     "⚠ Build failed ({}) — showing last valid PDF",
                                     err
                                 ))
-                                .color(egui::Color32::from_rgb(245, 140, 120))
-                                .small(),
+                                .color(egui::Color32::from_rgb(245, 140, 120)),
                             );
                         });
                     });
@@ -164,8 +163,7 @@ impl CCslipsApp {
                     .show(ui, |ui| {
                         ui.label(
                             egui::RichText::new(format!("⚠ {}", err))
-                                .color(egui::Color32::from_rgb(245, 200, 120))
-                                .small(),
+                                .color(egui::Color32::from_rgb(245, 200, 120)),
                         );
                     });
             }
@@ -173,11 +171,7 @@ impl CCslipsApp {
 
         if let Some(msg) = self.pdf_state.synctex.status_msg.clone() {
             ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("SyncTeX: {}", msg))
-                        .small()
-                        .weak(),
-                );
+                ui.label(egui::RichText::new(format!("SyncTeX: {}", msg)).weak());
                 if ui.small_button("✖").clicked() {
                     self.pdf_state.synctex.status_msg = None;
                 }
@@ -199,7 +193,7 @@ impl CCslipsApp {
                     } else if let Some(ref err) = self.pdf_state.last_error {
                         ui.label(egui::RichText::new("📄 PDF Not Available").strong());
                         ui.add_space(6.0);
-                        ui.label(egui::RichText::new(err).weak().small());
+                        ui.label(egui::RichText::new(err).weak());
                     } else {
                         ui.label(egui::RichText::new("📄 Waiting for built PDF...").weak());
                     }

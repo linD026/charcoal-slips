@@ -17,6 +17,11 @@ impl CCslipsApp {
             parse_hex(&term_theme.info),
             parse_hex(&term_theme.warning),
         );
+        let muted_color = if self.config.ui.dark_mode {
+            egui::Color32::from_rgb(200, 205, 213)
+        } else {
+            egui::Color32::from_rgb(72, 79, 88)
+        };
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             for entry in self.index_entries.iter().rev() {
@@ -30,15 +35,13 @@ impl CCslipsApp {
                             match entry.status {
                                 IndexStatus::Running => {
                                     ui.spinner();
-                                    ui.label(
-                                        egui::RichText::new("Running...").small().color(c_info),
-                                    );
+                                    ui.label(egui::RichText::new("Running...").color(c_info));
                                 }
                                 IndexStatus::Done => {
-                                    ui.label(egui::RichText::new("Done").small().color(c_succ));
+                                    ui.label(egui::RichText::new("Done").color(c_succ));
                                 }
                                 IndexStatus::Failed => {
-                                    ui.label(egui::RichText::new("Failed").small().color(c_err));
+                                    ui.label(egui::RichText::new("Failed").color(c_err));
                                 }
                             }
                             ui.with_layout(
@@ -48,7 +51,7 @@ impl CCslipsApp {
                                         egui::RichText::new(
                                             entry.timestamp.format("%H:%M:%S").to_string(),
                                         )
-                                        .weak(),
+                                        .color(muted_color),
                                     );
                                 },
                             );
@@ -71,9 +74,8 @@ impl CCslipsApp {
                                     entry.usage.total_duration_ms,
                                     ctx_tag
                                 ))
-                                .small()
                                 .monospace()
-                                .weak(),
+                                .color(muted_color),
                             );
                         });
 
@@ -93,14 +95,16 @@ impl CCslipsApp {
                                     entry.usage.load_duration_ms,
                                     entry.usage.eval_duration_ms
                                 ))
-                                .small()
                                 .monospace()
-                                .weak(),
+                                .color(muted_color),
                             );
                             ui.separator();
 
                             if entry.steps.is_empty() {
-                                ui.weak("Waiting for first model response...");
+                                ui.label(
+                                    egui::RichText::new("Waiting for first model response...")
+                                        .color(muted_color),
+                                );
                             } else {
                                 for (s_idx, step) in entry.steps.iter().enumerate() {
                                     let badge_color = match step.kind {
@@ -117,7 +121,6 @@ impl CCslipsApp {
                                                     "[{}]",
                                                     step.kind.label()
                                                 ))
-                                                .small()
                                                 .strong()
                                                 .monospace()
                                                 .color(badge_color),
@@ -127,7 +130,6 @@ impl CCslipsApp {
                                                     "T{} {}",
                                                     step.turn, step.summary
                                                 ))
-                                                .small()
                                                 .strong(),
                                             );
                                             if step.duration_ms > 0 {
@@ -136,8 +138,7 @@ impl CCslipsApp {
                                                         "({} ms)",
                                                         step.duration_ms
                                                     ))
-                                                    .small()
-                                                    .weak(),
+                                                    .color(muted_color),
                                                 );
                                             }
                                             if step.prompt_tokens > 0 || step.completion_tokens > 0
@@ -147,9 +148,8 @@ impl CCslipsApp {
                                                         "in:{} out:{}",
                                                         step.prompt_tokens, step.completion_tokens
                                                     ))
-                                                    .small()
                                                     .monospace()
-                                                    .weak(),
+                                                    .color(muted_color),
                                                 );
                                             }
                                         });
@@ -161,7 +161,6 @@ impl CCslipsApp {
                                                     ui.add(
                                                         egui::Label::new(
                                                             egui::RichText::new(&step.detail)
-                                                                .small()
                                                                 .monospace(),
                                                         )
                                                         .wrap(true),
@@ -182,13 +181,16 @@ impl CCslipsApp {
                         } else {
                             format!("\"{}\"", entry.selected_text)
                         };
-                        ui.label(egui::RichText::new("Original Text:").small().color(c_info));
-                        ui.label(egui::RichText::new(preview).weak().italics());
+                        ui.label(egui::RichText::new("Original Text:").color(c_info));
+                        ui.label(egui::RichText::new(preview).color(muted_color).italics());
                         ui.add_space(8.0);
 
                         if entry.ai_summary.is_empty() {
                             if entry.status == IndexStatus::Running {
-                                ui.weak("Generating response...");
+                                ui.label(
+                                    egui::RichText::new("Generating response...")
+                                        .color(muted_color),
+                                );
                             }
                             return;
                         }
