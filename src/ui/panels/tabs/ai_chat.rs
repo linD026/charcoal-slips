@@ -10,6 +10,92 @@ use crate::config::parse_hex;
 use crate::text_diff::build_diff_layout_job;
 use eframe::egui;
 
+/// Theme-aware color palette shared across the Chat panel controls, bubbles, and pills.
+#[derive(Clone, Copy)]
+struct ChatPalette {
+    body: egui::Color32,
+    muted: egui::Color32,
+    user_bubble_bg: egui::Color32,
+    user_bubble_border: egui::Color32,
+    assistant_bg: egui::Color32,
+    assistant_border: egui::Color32,
+    panel_bg: egui::Color32,
+    subtle_bg: egui::Color32,
+    err: egui::Color32,
+    succ: egui::Color32,
+    info: egui::Color32,
+    warn: egui::Color32,
+}
+
+impl ChatPalette {
+    fn from_app(app: &CCslipsApp) -> Self {
+        let term = &app.config.ui.active_theme().terminal;
+        let (err, succ, info, warn) = (
+            parse_hex(&term.error),
+            parse_hex(&term.success),
+            parse_hex(&term.info),
+            parse_hex(&term.warning),
+        );
+        if app.config.ui.dark_mode {
+            Self {
+                body: egui::Color32::from_rgb(240, 243, 248),
+                muted: egui::Color32::from_rgb(190, 198, 210),
+                user_bubble_bg: egui::Color32::from_rgb(38, 56, 78),
+                user_bubble_border: egui::Color32::from_rgb(72, 110, 152),
+                assistant_bg: egui::Color32::from_rgb(34, 37, 43),
+                assistant_border: egui::Color32::from_rgb(58, 63, 72),
+                panel_bg: egui::Color32::from_rgb(30, 33, 39),
+                subtle_bg: egui::Color32::from_rgb(25, 28, 33),
+                err,
+                succ,
+                info,
+                warn,
+            }
+        } else {
+            Self {
+                body: egui::Color32::from_rgb(24, 28, 34),
+                muted: egui::Color32::from_rgb(80, 88, 98),
+                user_bubble_bg: egui::Color32::from_rgb(224, 238, 255),
+                user_bubble_border: egui::Color32::from_rgb(160, 196, 238),
+                assistant_bg: egui::Color32::from_rgb(246, 248, 250),
+                assistant_border: egui::Color32::from_rgb(212, 218, 226),
+                panel_bg: egui::Color32::from_rgb(240, 243, 247),
+                subtle_bg: egui::Color32::from_rgb(232, 236, 242),
+                err,
+                succ,
+                info,
+                warn,
+            }
+        }
+    }
+}
+
+/// Renders a compact rounded pill badge with tinted fill and crisp label text.
+fn pill_badge(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool) {
+    let fill = egui::Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 36);
+    let border = egui::Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 110);
+    egui::Frame::none()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, border))
+        .rounding(6.0)
+        .inner_margin(egui::Margin::symmetric(6.0, 1.5))
+        .show(ui, |ui| {
+            let mut rt = egui::RichText::new(text).color(fg).strong();
+            if mono {
+                rt = rt.monospace();
+            }
+            ui.label(rt);
+        });
+}
+
+fn format_duration_ms(ms: u64) -> String {
+    if ms >= 1000 {
+        format!("{:.2} s", ms as f64 / 1000.0)
+    } else {
+        format!("{} ms", ms)
+    }
+}
+
 impl CCslipsApp {
     /// Builds a [`SelectionContext`] for the given char range using existing editor helpers.
     pub(crate) fn selection_context_for_span(
@@ -46,32 +132,14 @@ impl CCslipsApp {
 
     /// Renders the `💬 Chat` tab inside the collapsible right panel.
     pub fn render_ai_chat_tab(&mut self, ui: &mut egui::Ui) {
-        let term_theme = &self.config.ui.active_theme().terminal;
-        let (c_err, c_succ, c_info, c_warn) = (
-            parse_hex(&term_theme.error),
-            parse_hex(&term_theme.success),
-            parse_hex(&term_theme.info),
-            parse_hex(&term_theme.warning),
-        );
-        let (body_color, muted_color) = if self.config.ui.dark_mode {
-            (
-                egui::Color32::from_rgb(240, 243, 248),
-                egui::Color32::from_rgb(200, 205, 213),
-            )
-        } else {
-            (
-                egui::Color32::from_rgb(24, 28, 34),
-                egui::Color32::from_rgb(72, 79, 88),
-            )
-        };
+        let palette = ChatPalette::from_app(self);
         let msg_font_size = (self.config.editor.font_size + 1.5).max(15.5);
 
-        // --- 1. Top Runtime Controls (Provider / Model / Thinking / PMM) ---
-        self.render_chat_controls(ui, c_err, c_info, muted_color);
-        ui.separator();
+        // --- 1. Top Runtime Controls Card (Provider / Model / Thinking / PMM) ---
+        self.render_chat_controls(ui, &palette);
+        ui.add_space(6.0);
 
         // --- 2. Bottom Composer (Selection Pill / Action Chips / Input) ---
-        // Reserve composer at bottom so timeline scrolls independently above it.
         let active_sel = self.current_editor_selection_context();
         if let Some(ref sel) = active_sel
             && let Some((ds, de)) = self.chat.dismissed_selection
@@ -79,9 +147,8 @@ impl CCslipsApp {
         {
             self.chat.dismissed_selection = None;
         }
-        let attached_sel = active_sel.filter(|sel| {
-            self.chat.dismissed_selection != Some((sel.start_idx, sel.end_idx))
-        });
+        let attached_sel = active_sel
+            .filter(|sel| self.chat.dismissed_selection != Some((sel.start_idx, sel.end_idx)));
 
         let mut trigger_jump = None;
         let mut add_to_memory_id = None;
@@ -89,44 +156,46 @@ impl CCslipsApp {
         egui::TopBottomPanel::bottom("ai_chat_composer")
             .resizable(false)
             .show_inside(ui, |ui| {
-                self.render_chat_composer(ui, attached_sel.as_ref(), c_info, muted_color);
+                self.render_chat_composer(ui, attached_sel.as_ref(), palette.info, palette.muted);
             });
 
-        // --- 3. Scrollable Timeline ---
+        // --- 3. Scrollable Chat Timeline ---
         egui::ScrollArea::vertical()
             .id_source("ai_chat_timeline")
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 if self.chat.entries.is_empty() {
-                    ui.add_space(16.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "Ask a question in Chat (uses PMM history), or select text and run a \
-                             builtin action such as Grammar (stateless by default).",
-                        )
-                        .color(muted_color),
-                    );
+                    ui.add_space(20.0);
+                    egui::Frame::none()
+                        .fill(palette.assistant_bg)
+                        .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+                        .rounding(8.0)
+                        .inner_margin(12.0)
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Ask a question in Chat (uses PMM history), or select text \
+                                     and run a builtin action such as Grammar (stateless by \
+                                     default).",
+                                )
+                                .size(msg_font_size - 1.0)
+                                .color(palette.muted),
+                            );
+                        });
                     return;
                 }
 
                 for entry in &self.chat.entries {
                     ui.push_id(entry.job_id, |ui| {
-                        ui.group(|ui| {
-                            self.render_chat_entry(
-                                ui,
-                                entry,
-                                c_err,
-                                c_succ,
-                                c_info,
-                                c_warn,
-                                body_color,
-                                muted_color,
-                                msg_font_size,
-                                &mut trigger_jump,
-                                &mut add_to_memory_id,
-                            );
-                        });
-                        ui.add_space(4.0);
+                        self.render_chat_entry(
+                            ui,
+                            entry,
+                            &palette,
+                            msg_font_size,
+                            &mut trigger_jump,
+                            &mut add_to_memory_id,
+                        );
+                        ui.add_space(12.0);
                     });
                 }
             });
@@ -142,109 +211,120 @@ impl CCslipsApp {
         }
     }
 
-    fn render_chat_controls(
-        &mut self,
-        ui: &mut egui::Ui,
-        c_err: egui::Color32,
-        c_info: egui::Color32,
-        muted_color: egui::Color32,
-    ) {
+    fn render_chat_controls(&mut self, ui: &mut egui::Ui, palette: &ChatPalette) {
         let mut config_changed = false;
 
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("Ollama").strong().color(c_info));
+        egui::Frame::none()
+            .fill(palette.panel_bg)
+            .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+            .rounding(8.0)
+            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+            .show(ui, |ui| {
+                // Row 1: Provider pill + Model dropdown + Refresh.
+                ui.horizontal_wrapped(|ui| {
+                    pill_badge(ui, "Ollama", palette.info, false);
 
-            // Model selector populated via GET /api/tags.
-            let current_model = self.config.ai.model.clone();
-            egui::ComboBox::from_id_source("ai_chat_model_select")
-                .selected_text(if current_model.is_empty() {
-                    "Select model..."
-                } else {
-                    &current_model
-                })
-                .width(150.0)
-                .show_ui(ui, |ui| {
-                    if self.chat.available_models.is_empty() {
-                        ui.label(
-                            egui::RichText::new("Click Refresh to load models").color(muted_color),
-                        );
-                    } else {
-                        for model in &self.chat.available_models {
-                            if ui
-                                .selectable_value(
-                                    &mut self.config.ai.model,
-                                    model.clone(),
-                                    model,
-                                )
-                                .changed()
-                            {
-                                config_changed = true;
+                    let current_model = self.config.ai.model.clone();
+                    egui::ComboBox::from_id_source("ai_chat_model_select")
+                        .selected_text(if current_model.is_empty() {
+                            "Select model..."
+                        } else {
+                            &current_model
+                        })
+                        .width(155.0)
+                        .show_ui(ui, |ui| {
+                            if self.chat.available_models.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("Click Refresh to load models")
+                                        .color(palette.muted),
+                                );
+                            } else {
+                                for model in &self.chat.available_models {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.config.ai.model,
+                                            model.clone(),
+                                            model,
+                                        )
+                                        .changed()
+                                    {
+                                        config_changed = true;
+                                    }
+                                }
                             }
-                        }
+                        });
+
+                    if ui
+                        .add_enabled(!self.chat.models_loading, egui::Button::new("🔄"))
+                        .on_hover_text("Refresh available models from Ollama (/api/tags)")
+                        .clicked()
+                    {
+                        refresh_models(
+                            &mut self.chat,
+                            self.config.ai.clone(),
+                            self.tx_ai.clone(),
+                            ui.ctx().clone(),
+                        );
+                    }
+                    if self.chat.models_loading {
+                        ui.spinner();
                     }
                 });
 
-            if ui
-                .add_enabled(!self.chat.models_loading, egui::Button::new("🔄"))
-                .on_hover_text("Refresh available models from Ollama (/api/tags)")
-                .clicked()
-            {
-                refresh_models(
-                    &mut self.chat,
-                    self.config.ai.clone(),
-                    self.tx_ai.clone(),
-                    ui.ctx().clone(),
-                );
-            }
-            if self.chat.models_loading {
-                ui.spinner();
-            }
-        });
+                ui.add_space(4.0);
 
-        ui.horizontal_wrapped(|ui| {
-            let mut mode =
-                ThinkMode::from_config(self.config.ai.think, &self.config.ai.think_effort);
-            ui.label(egui::RichText::new("Think:").color(muted_color));
-            egui::ComboBox::from_id_source("ai_chat_think_mode")
-                .selected_text(mode.label())
-                .width(80.0)
-                .show_ui(ui, |ui| {
-                    for opt in ThinkMode::ALL {
-                        if ui.selectable_value(&mut mode, opt, opt.label()).changed() {
-                            self.config.ai.think = opt.is_enabled();
-                            self.config.ai.think_effort = opt.as_config_str().to_string();
-                            config_changed = true;
-                        }
+                // Row 2: Think selector + PMM pill + Clear PMM / Clear.
+                ui.horizontal_wrapped(|ui| {
+                    let mut mode =
+                        ThinkMode::from_config(self.config.ai.think, &self.config.ai.think_effort);
+                    ui.label(egui::RichText::new("Think:").color(palette.muted));
+                    egui::ComboBox::from_id_source("ai_chat_think_mode")
+                        .selected_text(mode.label())
+                        .width(80.0)
+                        .show_ui(ui, |ui| {
+                            for opt in ThinkMode::ALL {
+                                if ui.selectable_value(&mut mode, opt, opt.label()).changed() {
+                                    self.config.ai.think = opt.is_enabled();
+                                    self.config.ai.think_effort = opt.as_config_str().to_string();
+                                    config_changed = true;
+                                }
+                            }
+                        });
+
+                    let pmm_fg = if self.chat.memory.is_empty() {
+                        palette.muted
+                    } else {
+                        palette.info
+                    };
+                    pill_badge(
+                        ui,
+                        &format!("PMM: {} msg", self.chat.memory.len()),
+                        pmm_fg,
+                        true,
+                    );
+                    if ui
+                        .button("Clear PMM")
+                        .on_hover_text("Reset conversation memory without clearing visible cards")
+                        .clicked()
+                    {
+                        self.chat.clear_memory();
+                        self.append_log("[AI] 🧹 Cleared PMM conversation memory");
+                    }
+                    if ui
+                        .button("Clear")
+                        .on_hover_text("Clear chat timeline and PMM memory")
+                        .clicked()
+                    {
+                        self.chat.clear_all();
+                        self.append_log("[AI] 🧹 Cleared chat timeline and PMM memory");
                     }
                 });
 
-            ui.separator();
-            ui.label(
-                egui::RichText::new(format!("PMM: {} msg", self.chat.memory.len()))
-                    .monospace()
-                    .color(muted_color),
-            );
-            if ui
-                .button("Clear PMM")
-                .on_hover_text("Reset conversation memory without clearing visible cards")
-                .clicked()
-            {
-                self.chat.clear_memory();
-                self.append_log("[AI] 🧹 Cleared PMM conversation memory");
-            }
-            if ui
-                .button("Clear")
-                .on_hover_text("Clear chat timeline and PMM memory")
-                .clicked()
-            {
-                self.chat.clear_all();
-                self.append_log("[AI] 🧹 Cleared chat timeline and PMM memory");
-            }
-        });
-
-        if let Some(ref err) = self.chat.models_error {
-            ui.label(egui::RichText::new(format!("Model list: {}", err)).color(c_err));
-        }
+                if let Some(ref err) = self.chat.models_error {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(format!("Model list: {}", err)).color(palette.err));
+                }
+            });
 
         if config_changed {
             self.save_config();
@@ -366,211 +446,428 @@ impl CCslipsApp {
         &self,
         ui: &mut egui::Ui,
         entry: &crate::ai::chat::ChatEntry,
-        c_err: egui::Color32,
-        c_succ: egui::Color32,
-        c_info: egui::Color32,
-        c_warn: egui::Color32,
-        body_color: egui::Color32,
-        muted_color: egui::Color32,
+        palette: &ChatPalette,
         msg_font_size: f32,
         trigger_jump: &mut Option<(std::path::PathBuf, usize, usize)>,
         add_to_memory_id: &mut Option<u64>,
     ) {
-        // Header row: status, action badge, memory status, jump, timestamp.
-        ui.horizontal_wrapped(|ui| {
-            if let Some(ref label) = entry.action_label {
-                ui.label(
-                    egui::RichText::new(format!("[{}]", label))
-                        .strong()
-                        .color(c_warn),
-                );
-            }
-            match entry.status {
-                AiStatus::Running => {
-                    ui.spinner();
-                    ui.label(egui::RichText::new("Streaming...").color(c_info));
-                }
-                AiStatus::Done => {
-                    ui.label(egui::RichText::new("Done").color(c_succ));
-                }
-                AiStatus::Failed => {
-                    ui.label(egui::RichText::new("Failed").color(c_err));
-                }
-            }
-            let mem_badge = if entry.in_memory { "PMM" } else { "Stateless" };
-            ui.label(
-                egui::RichText::new(mem_badge)
-                    .monospace()
-                    .color(if entry.in_memory { c_info } else { muted_color }),
-            );
-            if !entry.in_memory
-                && entry.status == AiStatus::Done
-                && ui
-                    .button("+ Add to Memory")
-                    .on_hover_text("Insert this prompt and response into PMM chat history")
-                    .clicked()
-            {
-                *add_to_memory_id = Some(entry.job_id);
-            }
-            if let Some(ref sel) = entry.selection
-                && ui.button("⮐ Jump").clicked()
-            {
-                *trigger_jump = Some((sel.file_path.clone(), sel.start_idx, sel.end_idx));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(entry.timestamp.format("%H:%M:%S").to_string())
-                        .color(muted_color),
-                );
-            });
-        });
+        let full_width = ui.available_width().max(120.0);
 
-        // User message & optional selection preview.
-        if !entry.user_message.trim().is_empty() {
-            ui.label(
-                egui::RichText::new("You:")
-                    .size(msg_font_size)
-                    .strong()
-                    .color(c_info),
-            );
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&entry.user_message)
-                        .size(msg_font_size)
-                        .color(body_color),
-                )
-                .wrap(true),
-            );
-        }
-        if let Some(ref sel) = entry.selection {
-            let preview = if sel.text.chars().count() > 100 {
-                let head: String = sel.text.chars().take(100).collect();
-                format!("\"{}...\"", head)
-            } else {
-                format!("\"{}\"", sel.text)
-            };
-            ui.label(
-                egui::RichText::new(format!("Selection (L{}-L{}):", sel.start_line + 1, sel.end_line + 1))
-                    .color(c_info),
-            );
-            ui.label(egui::RichText::new(preview).color(muted_color).italics());
+        // --- User Bubble (right-aligned) ---
+        if !entry.user_message.trim().is_empty()
+            || entry.selection.is_some()
+            || entry.action_label.is_some()
+        {
+            self.render_user_bubble(ui, entry, palette, msg_font_size, full_width);
+            ui.add_space(6.0);
         }
 
-        // Telemetry strip.
-        let ctx_tag = match (entry.usage.fetched_prev, entry.usage.fetched_next) {
-            (true, true) => "prev+next",
-            (true, false) => "prev",
-            (false, true) => "next",
-            (false, false) => "none",
-        };
-        ui.label(
-            egui::RichText::new(format!(
-                "turns:{} | in:{} out:{} tok | {} ms | ctx:{}",
-                entry.usage.turns_used,
-                entry.usage.prompt_tokens,
-                entry.usage.completion_tokens,
-                entry.usage.total_duration_ms,
-                ctx_tag
-            ))
-            .monospace()
-            .color(muted_color),
+        // --- Assistant Card (left-aligned) ---
+        self.render_assistant_card(
+            ui,
+            entry,
+            palette,
+            msg_font_size,
+            trigger_jump,
+            add_to_memory_id,
         );
+    }
 
-        // Collapsible step trace & live streaming thinking buffer.
-        let has_debug = !entry.steps.is_empty() || !entry.streaming_thinking.is_empty();
-        if has_debug || entry.status == AiStatus::Running {
-            egui::CollapsingHeader::new(format!("Steps & Debug Details ({})", entry.steps.len()))
-                .id_source(("ai_chat_steps", entry.job_id))
-                .default_open(entry.status == AiStatus::Failed)
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "model: {} | endpoint: {} | load: {} ms | eval: {} ms",
-                            entry.usage.model,
-                            entry.usage.endpoint,
-                            entry.usage.load_duration_ms,
-                            entry.usage.eval_duration_ms
-                        ))
-                        .monospace()
-                        .color(muted_color),
-                    );
-                    if !entry.streaming_thinking.is_empty() && entry.status == AiStatus::Running {
-                        ui.separator();
-                        ui.label(egui::RichText::new("[THINK] (streaming)").strong().color(c_info));
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&entry.streaming_thinking).monospace(),
-                            )
-                            .wrap(true),
-                        );
-                    }
-                    ui.separator();
-                    for (s_idx, step) in entry.steps.iter().enumerate() {
-                        let badge_color = match step.kind {
-                            AgentStepKind::Reasoning => c_info,
-                            AgentStepKind::ToolCall => c_warn,
-                            AgentStepKind::ToolResult => c_succ,
-                            AgentStepKind::Response => c_succ,
-                            AgentStepKind::Error => c_err,
-                        };
-                        ui.push_id(s_idx, |ui| {
+    fn render_user_bubble(
+        &self,
+        ui: &mut egui::Ui,
+        entry: &crate::ai::chat::ChatEntry,
+        palette: &ChatPalette,
+        msg_font_size: f32,
+        full_width: f32,
+    ) {
+        let bubble_max_w = (full_width * 0.90).max(160.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(bubble_max_w, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    egui::Frame::none()
+                        .fill(palette.user_bubble_bg)
+                        .stroke(egui::Stroke::new(1.0, palette.user_bubble_border))
+                        .rounding(10.0)
+                        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            // Role header: You + optional action pill + timestamp.
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(
-                                    egui::RichText::new(format!("[{}]", step.kind.label()))
+                                    egui::RichText::new("You")
                                         .strong()
-                                        .monospace()
-                                        .color(badge_color),
+                                        .color(palette.info),
                                 );
-                                ui.label(
-                                    egui::RichText::new(format!("T{} {}", step.turn, step.summary))
-                                        .strong(),
+                                if let Some(ref label) = entry.action_label {
+                                    pill_badge(ui, label, palette.warn, false);
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                entry.timestamp.format("%H:%M:%S").to_string(),
+                                            )
+                                            .color(palette.muted),
+                                        );
+                                    },
                                 );
-                                if step.duration_ms > 0 {
-                                    ui.label(
-                                        egui::RichText::new(format!("({} ms)", step.duration_ms))
-                                            .color(muted_color),
-                                    );
-                                }
-                                if step.prompt_tokens > 0 || step.completion_tokens > 0 {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "in:{} out:{}",
-                                            step.prompt_tokens, step.completion_tokens
-                                        ))
-                                        .monospace()
-                                        .color(muted_color),
-                                    );
-                                }
                             });
-                            if !step.detail.is_empty() {
+
+                            if !entry.user_message.trim().is_empty() {
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&entry.user_message)
+                                            .size(msg_font_size)
+                                            .color(palette.body),
+                                    )
+                                    .wrap(true),
+                                );
+                            }
+
+                            if let Some(ref sel) = entry.selection {
+                                ui.add_space(6.0);
+                                let line_tag = if sel.start_line == sel.end_line {
+                                    format!("L{}", sel.start_line + 1)
+                                } else {
+                                    format!("L{}-L{}", sel.start_line + 1, sel.end_line + 1)
+                                };
+                                let preview = if sel.text.chars().count() > 140 {
+                                    let head: String = sel.text.chars().take(140).collect();
+                                    format!("\"{}...\"", head)
+                                } else {
+                                    format!("\"{}\"", sel.text)
+                                };
                                 egui::Frame::none()
-                                    .fill(ui.visuals().faint_bg_color)
-                                    .inner_margin(4.0)
+                                    .fill(palette.subtle_bg)
+                                    .rounding(6.0)
+                                    .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                                     .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!("📎 Selection ({})", line_tag))
+                                                .strong()
+                                                .color(palette.info),
+                                        );
                                         ui.add(
                                             egui::Label::new(
-                                                egui::RichText::new(&step.detail).monospace(),
+                                                egui::RichText::new(preview)
+                                                    .color(palette.muted)
+                                                    .italics(),
                                             )
                                             .wrap(true),
                                         );
                                     });
                             }
-                            ui.add_space(3.0);
                         });
+                },
+            );
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_assistant_card(
+        &self,
+        ui: &mut egui::Ui,
+        entry: &crate::ai::chat::ChatEntry,
+        palette: &ChatPalette,
+        msg_font_size: f32,
+        trigger_jump: &mut Option<(std::path::PathBuf, usize, usize)>,
+        add_to_memory_id: &mut Option<u64>,
+    ) {
+        egui::Frame::none()
+            .fill(palette.assistant_bg)
+            .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+            .rounding(10.0)
+            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+
+                // 1. Role header row: Assistant (model) + Status pill + Memory pill + Timestamp.
+                ui.horizontal_wrapped(|ui| {
+                    let header = if entry.usage.model.trim().is_empty() {
+                        "Assistant".to_string()
+                    } else {
+                        format!("Assistant ({})", entry.usage.model)
+                    };
+                    ui.label(egui::RichText::new(header).strong().color(palette.succ));
+                    match entry.status {
+                        AiStatus::Running => {
+                            ui.spinner();
+                            pill_badge(ui, "Streaming...", palette.info, false);
+                        }
+                        AiStatus::Done => {
+                            pill_badge(ui, "Done", palette.succ, false);
+                        }
+                        AiStatus::Failed => {
+                            pill_badge(ui, "Failed", palette.err, false);
+                        }
                     }
+                    if entry.in_memory {
+                        pill_badge(ui, "PMM", palette.info, true);
+                    } else {
+                        pill_badge(ui, "Stateless", palette.muted, true);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(entry.timestamp.format("%H:%M:%S").to_string())
+                                .color(palette.muted),
+                        );
+                    });
                 });
-        }
 
-        ui.separator();
+                ui.add_space(6.0);
 
-        if entry.response_text.is_empty() {
-            if entry.status == AiStatus::Running {
-                ui.label(egui::RichText::new("Generating response...").color(muted_color));
-            }
-            return;
-        }
+                // 2. Assistant message body (or structured Grammar Errors + Diff).
+                let mut copy_text: Option<String> = None;
+                if entry.response_text.is_empty() {
+                    if entry.status == AiStatus::Running {
+                        ui.label(
+                            egui::RichText::new("Generating response...")
+                                .size(msg_font_size)
+                                .color(palette.muted)
+                                .italics(),
+                        );
+                    }
+                } else {
+                    copy_text = self.render_assistant_body(ui, entry, palette, msg_font_size);
+                }
 
-        // Reuse LCS word-diff view whenever response includes `Improved Text:` and selection exists.
+                ui.add_space(8.0);
+
+                // 3. Compact 2-column key/value metadata table.
+                self.render_metadata_grid(ui, entry, palette);
+
+                // 4. Collapsible Steps & Debug Details.
+                let has_debug = !entry.steps.is_empty() || !entry.streaming_thinking.is_empty();
+                if has_debug || entry.status == AiStatus::Running {
+                    ui.add_space(4.0);
+                    egui::CollapsingHeader::new(
+                        egui::RichText::new(format!(
+                            "Steps & Debug Details ({})",
+                            entry.steps.len()
+                        ))
+                        .color(palette.muted),
+                    )
+                    .id_source(("ai_chat_steps", entry.job_id))
+                    .default_open(entry.status == AiStatus::Failed)
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "endpoint: {} · load {} · eval {}",
+                                entry.usage.endpoint,
+                                format_duration_ms(entry.usage.load_duration_ms),
+                                format_duration_ms(entry.usage.eval_duration_ms),
+                            ))
+                            .monospace()
+                            .color(palette.muted),
+                        );
+                        if !entry.streaming_thinking.is_empty()
+                            && entry.status == AiStatus::Running
+                        {
+                            ui.add_space(4.0);
+                            pill_badge(ui, "THINK (streaming)", palette.info, true);
+                            egui::Frame::none()
+                                .fill(palette.subtle_bg)
+                                .rounding(6.0)
+                                .inner_margin(6.0)
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&entry.streaming_thinking)
+                                                .monospace()
+                                                .color(palette.body),
+                                        )
+                                        .wrap(true),
+                                    );
+                                });
+                        }
+                        for (s_idx, step) in entry.steps.iter().enumerate() {
+                            let badge_color = match step.kind {
+                                AgentStepKind::Reasoning => palette.info,
+                                AgentStepKind::ToolCall => palette.warn,
+                                AgentStepKind::ToolResult => palette.succ,
+                                AgentStepKind::Response => palette.succ,
+                                AgentStepKind::Error => palette.err,
+                            };
+                            ui.push_id(s_idx, |ui| {
+                                ui.add_space(4.0);
+                                egui::Frame::none()
+                                    .fill(palette.subtle_bg)
+                                    .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+                                    .rounding(6.0)
+                                    .inner_margin(6.0)
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            pill_badge(ui, step.kind.label(), badge_color, true);
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "T{} {}",
+                                                    step.turn, step.summary
+                                                ))
+                                                .strong()
+                                                .color(palette.body),
+                                            );
+                                            if step.duration_ms > 0 {
+                                                ui.label(
+                                                    egui::RichText::new(format_duration_ms(
+                                                        step.duration_ms,
+                                                    ))
+                                                    .monospace()
+                                                    .color(palette.muted),
+                                                );
+                                            }
+                                            if step.prompt_tokens > 0 || step.completion_tokens > 0
+                                            {
+                                                ui.label(
+                                                    egui::RichText::new(format!(
+                                                        "{} → {} tok",
+                                                        step.prompt_tokens, step.completion_tokens
+                                                    ))
+                                                    .monospace()
+                                                    .color(palette.muted),
+                                                );
+                                            }
+                                        });
+                                        if !step.detail.is_empty() {
+                                            ui.add_space(4.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&step.detail)
+                                                        .monospace()
+                                                        .color(palette.body),
+                                                )
+                                                .wrap(true),
+                                            );
+                                        }
+                                    });
+                            });
+                        }
+                    });
+                }
+
+                // 5. Dedicated Footer Action Row.
+                let show_add_mem = !entry.in_memory && entry.status == AiStatus::Done;
+                let show_jump = entry.selection.is_some();
+                let show_copy = copy_text.is_some();
+                if show_add_mem || show_jump || show_copy {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if show_add_mem
+                            && ui
+                                .button("+ Add to Memory")
+                                .on_hover_text(
+                                    "Insert this prompt and response into PMM chat history",
+                                )
+                                .clicked()
+                        {
+                            *add_to_memory_id = Some(entry.job_id);
+                        }
+                        if let Some(ref sel) = entry.selection
+                            && ui.button("⮐ Jump to Selection").clicked()
+                        {
+                            *trigger_jump =
+                                Some((sel.file_path.clone(), sel.start_idx, sel.end_idx));
+                        }
+                        if let Some(text) = copy_text {
+                            let label = if entry.action_label.is_some() {
+                                "📋 Copy Improved"
+                            } else {
+                                "📋 Copy"
+                            };
+                            if ui.button(label).clicked() {
+                                ui.output_mut(|o| o.copied_text = text);
+                            }
+                        }
+                    });
+                }
+            });
+    }
+
+    /// Renders a compact 2-row, 2-column metadata grid inside the assistant card.
+    /// Detailed load/eval timings stay inside the collapsible Steps & Debug Details section.
+    fn render_metadata_grid(
+        &self,
+        ui: &mut egui::Ui,
+        entry: &crate::ai::chat::ChatEntry,
+        palette: &ChatPalette,
+    ) {
+        let ctx_tag = match (entry.usage.fetched_prev, entry.usage.fetched_next) {
+            (true, true) => "prev + next",
+            (true, false) => "prev",
+            (false, true) => "next",
+            (false, false) => "none",
+        };
+        let duration_secs = format!("{:.2} s", entry.usage.total_duration_ms as f64 / 1000.0);
+
+        egui::Frame::none()
+            .fill(palette.subtle_bg)
+            .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+            .rounding(6.0)
+            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::Grid::new(("ai_chat_meta", entry.job_id))
+                    .num_columns(2)
+                    .spacing([18.0, 3.0])
+                    .show(ui, |ui| {
+                        let cell = |ui: &mut egui::Ui, key: &str, val: String, val_color| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                ui.label(
+                                    egui::RichText::new(format!("{}:", key))
+                                        .strong()
+                                        .color(palette.muted),
+                                );
+                                ui.label(egui::RichText::new(val).monospace().color(val_color));
+                            });
+                        };
+
+                        cell(
+                            ui,
+                            "Turns",
+                            entry.usage.turns_used.to_string(),
+                            palette.body,
+                        );
+                        cell(
+                            ui,
+                            "Tokens",
+                            format!(
+                                "{}/{}",
+                                entry.usage.prompt_tokens, entry.usage.completion_tokens
+                            ),
+                            palette.body,
+                        );
+                        ui.end_row();
+
+                        cell(ui, "Duration", duration_secs, palette.body);
+                        cell(
+                            ui,
+                            "Context",
+                            ctx_tag.to_string(),
+                            if ctx_tag == "none" {
+                                palette.muted
+                            } else {
+                                palette.succ
+                            },
+                        );
+                        ui.end_row();
+                    });
+            });
+    }
+
+    /// Renders assistant response text or structured `Errors Found` + LCS word diff.
+    /// Returns the text payload for the footer Copy button.
+    fn render_assistant_body(
+        &self,
+        ui: &mut egui::Ui,
+        entry: &crate::ai::chat::ChatEntry,
+        palette: &ChatPalette,
+        msg_font_size: f32,
+    ) -> Option<String> {
         let summary = &entry.response_text;
         let split_marker = if summary.contains("**Improved Text:**") {
             Some("**Improved Text:**")
@@ -593,7 +890,12 @@ impl CCslipsApp {
                 .trim();
 
             if !clean_errors.is_empty() {
-                ui.label(egui::RichText::new("Errors Found:").strong().color(c_err));
+                ui.label(
+                    egui::RichText::new("Errors Found:")
+                        .size(msg_font_size)
+                        .strong()
+                        .color(palette.err),
+                );
                 let mut err_idx = 1;
                 for line in clean_errors.lines() {
                     let line = line.trim();
@@ -606,19 +908,20 @@ impl CCslipsApp {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(
                                 egui::RichText::new(format!("{}.", err_idx))
+                                    .size(msg_font_size)
                                     .strong()
-                                    .color(c_err),
+                                    .color(palette.err),
                             );
                             ui.label(
                                 egui::RichText::new(format!("{}:", title.replace("**", "").trim()))
                                     .size(msg_font_size)
                                     .strong()
-                                    .color(body_color),
+                                    .color(palette.body),
                             );
                             ui.label(
                                 egui::RichText::new(context.replace("**", "").trim())
                                     .size(msg_font_size)
-                                    .color(body_color),
+                                    .color(palette.body),
                             );
                         });
                     } else {
@@ -626,19 +929,20 @@ impl CCslipsApp {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(
                                 egui::RichText::new(format!("{}.", err_idx))
+                                    .size(msg_font_size)
                                     .strong()
-                                    .color(c_err),
+                                    .color(palette.err),
                             );
                             ui.label(
                                 egui::RichText::new(cleaned.replace("**", ""))
                                     .size(msg_font_size)
-                                    .color(body_color),
+                                    .color(palette.body),
                             );
                         });
                     }
                     err_idx += 1;
                 }
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
 
             if !improved_part.is_empty() {
@@ -646,43 +950,37 @@ impl CCslipsApp {
                     egui::RichText::new("Improved Text (Diff):")
                         .size(msg_font_size)
                         .strong()
-                        .color(c_succ),
+                        .color(palette.succ),
                 );
                 let font_id = egui::FontId::proportional(msg_font_size);
                 let job = build_diff_layout_job(
                     &sel.text,
                     improved_part,
                     font_id,
-                    body_color,
-                    c_err,
-                    c_succ,
+                    palette.body,
+                    palette.err,
+                    palette.succ,
                 );
                 egui::Frame::none()
-                    .fill(ui.visuals().faint_bg_color)
-                    .inner_margin(6.0)
+                    .fill(palette.subtle_bg)
+                    .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+                    .rounding(6.0)
+                    .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.add(egui::Label::new(job).wrap(true));
                     });
-                ui.add_space(4.0);
-                if ui.button("📋 Copy Improved Text").clicked() {
-                    ui.output_mut(|o| o.copied_text = improved_part.to_string());
-                }
+                return Some(improved_part.to_string());
             }
-        } else {
-            ui.label(
-                egui::RichText::new("Assistant:")
-                    .size(msg_font_size)
-                    .strong()
-                    .color(c_succ),
-            );
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(summary)
-                        .size(msg_font_size)
-                        .color(body_color),
-                )
-                .wrap(true),
-            );
         }
+
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(summary)
+                    .size(msg_font_size)
+                    .color(palette.body),
+            )
+            .wrap(true),
+        );
+        Some(summary.to_string())
     }
 }
