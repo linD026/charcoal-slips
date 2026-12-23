@@ -14,7 +14,7 @@ use eframe::egui;
 use std::path::PathBuf;
 
 /// Fixed width (in logical pixels) of a folded side-panel icon strip.
-const FOLDED_STRIP_WIDTH: f32 = 52.0;
+const FOLDED_STRIP_WIDTH: f32 = 32.0;
 
 /// Side of the main window where a collapsible panel is anchored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,9 +137,9 @@ pub fn render_collapsible_side_panel(
 
         panel.show(ctx, |ui| {
             egui::Frame::none()
-                .inner_margin(egui::Margin::symmetric(4.0, 6.0))
+                .inner_margin(egui::Margin::symmetric(2.0, 6.0))
                 .show(ui, |ui| {
-                    let inner_w = (FOLDED_STRIP_WIDTH - 8.0).max(24.0);
+                    let inner_w = (FOLDED_STRIP_WIDTH - 4.0).max(20.0);
                     ui.allocate_ui_with_layout(
                         egui::vec2(inner_w, ui.available_height()),
                         egui::Layout::top_down(egui::Align::Center),
