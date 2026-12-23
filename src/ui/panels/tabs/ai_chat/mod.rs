@@ -1,0 +1,396 @@
+//! Right-panel `💬 Chat` tab with bottom composer, two-line Ollama/PMM controls bar,
+//! unified tool chips, and scrollable conversation timeline.
+//!
+//! Card and debug rendering live in [`cards`]; pure response parsing and diff-target
+//! matching live in `src/ai/response.rs`; shared colors/pills live in `src/ui/theme.rs`.
+
+mod cards;
+
+use crate::CCslipsApp;
+use crate::ai::SelectionContext;
+use crate::ai::chat::{refresh_models, rerun_entry, run_tool, send_chat_message};
+use crate::ai::providers::ollama::ThinkMode;
+use crate::ai::tools::chip_tools;
+use crate::ui::theme::{UiPalette, pill_badge, pill_badge_tip};
+use eframe::egui;
+
+/// Actions emitted by rendered chat cards and executed after the scroll loop borrows end.
+#[derive(Default)]
+pub(super) struct CardActions {
+    pub trigger_jump: Option<(std::path::PathBuf, usize, usize)>,
+    pub add_to_memory_id: Option<u64>,
+    pub rerun_id: Option<u64>,
+}
+
+impl CCslipsApp {
+    /// Builds a [`SelectionContext`] for the given char range using existing editor helpers.
+    pub(crate) fn selection_context_for_span(
+        &self,
+        path: &std::path::Path,
+        start: usize,
+        end: usize,
+    ) -> Option<SelectionContext> {
+        if start >= end {
+            return None;
+        }
+        let text = self.editor.slice_chars_string(start, end);
+        if text.trim().is_empty() {
+            return None;
+        }
+        let start_line = self.editor.char_to_line(start);
+        let end_line = self.editor.char_to_line(end.saturating_sub(1).max(start));
+        Some(SelectionContext {
+            file_path: path.to_path_buf(),
+            start_idx: start,
+            end_idx: end,
+            start_line,
+            end_line,
+            text,
+        })
+    }
+
+    /// Captures the active editor selection as a [`SelectionContext`] when non-empty.
+    fn current_editor_selection_context(&self) -> Option<SelectionContext> {
+        let path = self.current_file.as_ref()?;
+        let (start, end) = self.editor.selection_bounds();
+        self.selection_context_for_span(path, start, end)
+    }
+
+    /// Renders the `💬 Chat` tab inside the collapsible right panel.
+    pub fn render_ai_chat_tab(&mut self, ui: &mut egui::Ui) {
+        let palette = UiPalette::from_app(self);
+        let msg_font_size = (self.config.editor.font_size + 1.5).max(15.5);
+
+        // --- 1. Bottom Composer & Two-Line Controls Bar ---
+        let active_sel = self.current_editor_selection_context();
+        if let Some(ref sel) = active_sel
+            && let Some((ds, de)) = self.chat.dismissed_selection
+            && (sel.start_idx != ds || sel.end_idx != de)
+        {
+            self.chat.dismissed_selection = None;
+        }
+        let attached_sel = active_sel
+            .filter(|sel| self.chat.dismissed_selection != Some((sel.start_idx, sel.end_idx)));
+
+        egui::TopBottomPanel::bottom("ai_chat_composer")
+            .resizable(false)
+            .show_inside(ui, |ui| {
+                let enter_send = self.render_chat_composer(ui, attached_sel.as_ref(), palette.info);
+                ui.add_space(6.0);
+                let can_send = !self.chat.input.trim().is_empty() && !self.chat.is_generating;
+                let btn_send = self.render_chat_controls(ui, &palette, can_send);
+                if (enter_send || btn_send) && !self.chat.input.trim().is_empty() {
+                    let user_msg = std::mem::take(&mut self.chat.input).trim().to_string();
+                    let sel_pair = attached_sel
+                        .clone()
+                        .map(|s| (s, self.editor.flat_text().to_string()));
+                    send_chat_message(
+                        &mut self.chat,
+                        self.config.ai.clone(),
+                        user_msg,
+                        sel_pair,
+                        self.tx_ai.clone(),
+                        ui.ctx().clone(),
+                    );
+                }
+            });
+
+        // --- 2. Scrollable Chat Timeline ---
+        let mut actions = CardActions::default();
+        egui::ScrollArea::vertical()
+            .id_source("ai_chat_timeline")
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                if self.chat.entries.is_empty() {
+                    ui.add_space(20.0);
+                    egui::Frame::none()
+                        .fill(palette.assistant_bg)
+                        .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+                        .rounding(8.0)
+                        .inner_margin(12.0)
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Ask a question in Chat (uses PMM history), or select text \
+                                     and run a tool such as Grammar (stateless by default).",
+                                )
+                                .size(msg_font_size - 1.0)
+                                .color(palette.muted),
+                            );
+                        });
+                    return;
+                }
+
+                for entry in &self.chat.entries {
+                    ui.push_id(entry.job_id, |ui| {
+                        self.render_chat_entry(ui, entry, &palette, msg_font_size, &mut actions);
+                        ui.add_space(12.0);
+                    });
+                }
+            });
+
+        // --- 3. Deferred Card Actions ---
+        if let Some(job_id) = actions.rerun_id {
+            let snapshot = Some(self.editor.flat_text().to_string());
+            if rerun_entry(
+                &mut self.chat,
+                job_id,
+                self.config.ai.clone(),
+                snapshot,
+                self.tx_ai.clone(),
+                ui.ctx().clone(),
+            ) {
+                self.append_log("[AI] ↻ Rerunning entry (replaced in Chat & PMM)");
+            }
+        }
+        if let Some(job_id) = actions.add_to_memory_id
+            && self.chat.add_entry_to_memory(job_id)
+        {
+            self.append_log("[AI] 🧠 Added entry context to PMM memory");
+        }
+        if let Some((path, start, end)) = actions.trigger_jump {
+            self.open_file(path, true);
+            self.jump_request = Some((start, end));
+        }
+    }
+
+    /// Renders the two-line Ollama/Model/Think and PMM/Tools bar with right-aligned `Send`.
+    fn render_chat_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &UiPalette,
+        can_send: bool,
+    ) -> bool {
+        let mut config_changed = false;
+        let mut send_clicked = false;
+
+        egui::Frame::none()
+            .fill(palette.panel_bg)
+            .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+            .rounding(8.0)
+            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            can_send,
+                            egui::Button::new("Send").min_size(egui::vec2(56.0, 44.0)),
+                        )
+                        .clicked()
+                    {
+                        send_clicked = true;
+                    }
+
+                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                        // Row 1: Provider pill + Model dropdown + Refresh + Think selector.
+                        ui.horizontal_wrapped(|ui| {
+                            pill_badge(ui, "Ollama", palette.info, false);
+
+                            let current_model = self.config.ai.model.clone();
+                            egui::ComboBox::from_id_source("ai_chat_model_select")
+                                .selected_text(if current_model.is_empty() {
+                                    "Select model..."
+                                } else {
+                                    &current_model
+                                })
+                                .width(130.0)
+                                .show_ui(ui, |ui| {
+                                    if self.chat.available_models.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("Click Refresh to load models")
+                                                .color(palette.muted),
+                                        );
+                                    } else {
+                                        for model in &self.chat.available_models {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.config.ai.model,
+                                                    model.clone(),
+                                                    model,
+                                                )
+                                                .changed()
+                                            {
+                                                config_changed = true;
+                                            }
+                                        }
+                                    }
+                                });
+
+                            if ui
+                                .add_enabled(!self.chat.models_loading, egui::Button::new("🔄"))
+                                .on_hover_text("Refresh available models from Ollama (/api/tags)")
+                                .clicked()
+                            {
+                                refresh_models(
+                                    &mut self.chat,
+                                    self.config.ai.clone(),
+                                    self.tx_ai.clone(),
+                                    ui.ctx().clone(),
+                                );
+                            }
+                            if self.chat.models_loading {
+                                ui.spinner();
+                            }
+
+                            let mut mode = ThinkMode::from_config(
+                                self.config.ai.think,
+                                &self.config.ai.think_effort,
+                            );
+                            ui.label(egui::RichText::new("Think:").color(palette.muted))
+                                .on_hover_text(
+                                    "Enable reasoning/thinking mode and choose effort level (for supported Ollama models).",
+                                );
+                            egui::ComboBox::from_id_source("ai_chat_think_mode")
+                                .selected_text(mode.label())
+                                .width(68.0)
+                                .show_ui(ui, |ui| {
+                                    for opt in ThinkMode::ALL {
+                                        if ui
+                                            .selectable_value(&mut mode, opt, opt.label())
+                                            .changed()
+                                        {
+                                            self.config.ai.think = opt.is_enabled();
+                                            self.config.ai.think_effort =
+                                                opt.as_config_str().to_string();
+                                            config_changed = true;
+                                        }
+                                    }
+                                });
+                        });
+
+                        ui.add_space(4.0);
+
+                        // Row 2: PMM pill + Clear PMM / Clear / Tools.
+                        ui.horizontal_wrapped(|ui| {
+                            let pmm_fg = if self.chat.memory.is_empty() {
+                                palette.muted
+                            } else {
+                                palette.info
+                            };
+                            pill_badge_tip(
+                                ui,
+                                &format!("PMM: {} msg", self.chat.memory.len()),
+                                pmm_fg,
+                                true,
+                                "Session conversation memory attached to Chat requests (bypassed by stateless tools like Grammar).",
+                            );
+                            if ui
+                                .button("Clear PMM")
+                                .on_hover_text(
+                                    "Reset conversation memory without clearing visible cards",
+                                )
+                                .clicked()
+                            {
+                                self.chat.clear_memory();
+                                self.append_log("[AI] 🧹 Cleared PMM conversation memory");
+                            }
+                            if ui
+                                .button("Clear")
+                                .on_hover_text("Clear chat timeline and PMM memory")
+                                .clicked()
+                            {
+                                self.chat.clear_all();
+                                self.append_log("[AI] 🧹 Cleared chat timeline and PMM memory");
+                            }
+                            if ui
+                                .button("Tools")
+                                .on_hover_text(
+                                    "Inspect unified AI tools, compact guidelines, and follow-up system prompts",
+                                )
+                                .clicked()
+                            {
+                                self.show_tools_window = !self.show_tools_window;
+                            }
+                        });
+                    });
+                });
+
+                if let Some(ref err) = self.chat.models_error {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(format!("Model list: {}", err)).color(palette.err));
+                }
+            });
+
+        if config_changed {
+            self.save_config();
+        }
+        send_clicked
+    }
+
+    /// Renders the dismissible selection pill, quick unified tool chips, and input box.
+    /// Returns `true` when the user presses `Enter` (without `Shift`) while focused.
+    fn render_chat_composer(
+        &mut self,
+        ui: &mut egui::Ui,
+        attached_sel: Option<&SelectionContext>,
+        c_info: egui::Color32,
+    ) -> bool {
+        ui.add_space(4.0);
+
+        ui.horizontal_wrapped(|ui| {
+            if let Some(sel) = attached_sel {
+                let char_count = sel.text.chars().count();
+                egui::Frame::none()
+                    .fill(ui.visuals().faint_bg_color)
+                    .rounding(4.0)
+                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "📎 {} ({} chars)",
+                                    sel.line_label(),
+                                    char_count
+                                ))
+                                .color(c_info),
+                            );
+                            if ui
+                                .small_button("✖")
+                                .on_hover_text("Detach selection from next Chat message")
+                                .clicked()
+                            {
+                                self.chat.dismissed_selection = Some((sel.start_idx, sel.end_idx));
+                            }
+                        });
+                    });
+            }
+
+            for tool in chip_tools() {
+                let can_run = !tool.requires_selection || attached_sel.is_some();
+                let resp = ui
+                    .add_enabled(can_run, egui::Button::new(tool.label))
+                    .on_hover_text(tool.tooltip);
+                if resp.clicked() {
+                    let user_note = std::mem::take(&mut self.chat.input);
+                    let sel_pair = attached_sel
+                        .cloned()
+                        .map(|s| (s, self.editor.flat_text().to_string()));
+                    run_tool(
+                        &mut self.chat,
+                        tool,
+                        self.config.ai.clone(),
+                        user_note,
+                        sel_pair,
+                        self.tx_ai.clone(),
+                        ui.ctx().clone(),
+                    );
+                }
+            }
+        });
+
+        ui.add_space(4.0);
+
+        let input_resp = ui.add(
+            egui::TextEdit::multiline(&mut self.chat.input)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text(if attached_sel.is_some() {
+                    "Ask about the selected text... (Enter to send, Shift+Enter for newline)"
+                } else {
+                    "Ask a question... (Enter to send, Shift+Enter for newline)"
+                }),
+        );
+        input_resp.has_focus()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift)
+    }
+}

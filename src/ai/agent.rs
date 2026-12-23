@@ -1,8 +1,9 @@
-//! Shared streaming turn and step controller for Chat and builtin AI actions.
+//! Shared streaming turn and step controller for Chat and unified AI tools.
 //!
-//! Only the read-only `grep_para` tool is allowed (when a file snapshot and selection
-//! span are attached). On the final turn (`max_turns - 1`), tools are disabled so the
-//! model must emit its final answer.
+//! Dispatches registered tools from `src/ai/tools/` (executable tools such as `grep_para`
+//! when a file snapshot and selection span are attached, and prompt-only tools such as
+//! `grammar`). On the final turn (`max_turns - 1`), tools are disabled so the model must
+//! emit its final answer.
 
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
@@ -15,11 +16,11 @@ use eframe::egui;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-/// Parameters for one background streaming AI run (Chat or builtin action).
+/// Parameters for one background streaming AI run (Chat or unified tool).
 pub struct AgentRequest {
     pub job_id: u64,
     pub config: AiConfig,
-    /// PMM history for stateful Chat requests; empty for stateless builtin actions.
+    /// PMM history for stateful Chat requests; empty for stateless prompt-only tools.
     pub history: Vec<OllamaMessage>,
     /// Fully assembled prompt for the current user turn.
     pub user_prompt: String,
@@ -46,11 +47,7 @@ pub fn run_agent_request(req: AgentRequest) {
     } else {
         1
     };
-    let mut usage = TokenUsage {
-        model: config.model.clone(),
-        endpoint: config.url.trim().to_string(),
-        ..TokenUsage::default()
-    };
+    let mut usage = TokenUsage::from_config(&config);
 
     let emit_step = |step: AgentStep, usage_snap: &TokenUsage| {
         let _ = tx.send(AiEvent::Step {
@@ -66,15 +63,7 @@ pub fn run_agent_request(req: AgentRequest) {
         Err(err) => {
             let msg = format!("Error: {}", err);
             emit_step(
-                AgentStep {
-                    turn: 1,
-                    kind: AgentStepKind::Error,
-                    summary: "Client initialization failed".into(),
-                    detail: msg.clone(),
-                    duration_ms: 0,
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                },
+                AgentStep::new(1, AgentStepKind::Error, "Client init failed", msg.clone()),
                 &usage,
             );
             let _ = tx.send(AiEvent::Finished {
@@ -134,15 +123,13 @@ pub fn run_agent_request(req: AgentRequest) {
                 let elapsed_ms = turn_start.elapsed().as_millis() as u64;
                 let msg = format!("Error: {}", err);
                 emit_step(
-                    AgentStep {
-                        turn: turn_num,
-                        kind: AgentStepKind::Error,
-                        summary: format!("Turn {} failed", turn_num),
-                        detail: msg.clone(),
-                        duration_ms: elapsed_ms,
-                        prompt_tokens: 0,
-                        completion_tokens: 0,
-                    },
+                    AgentStep::new(
+                        turn_num,
+                        AgentStepKind::Error,
+                        format!("Turn {} failed", turn_num),
+                        msg.clone(),
+                    )
+                    .with_metrics(elapsed_ms, 0, 0),
                     &usage,
                 );
                 final_text = msg;
@@ -151,24 +138,7 @@ pub fn run_agent_request(req: AgentRequest) {
             }
         };
         let elapsed_ms = turn_start.elapsed().as_millis() as u64;
-
-        usage.turns_used = turn_num;
-        usage.prompt_tokens = usage.prompt_tokens.saturating_add(resp.prompt_eval_count);
-        usage.completion_tokens = usage.completion_tokens.saturating_add(resp.eval_count);
-        usage.total_duration_ms =
-            usage
-                .total_duration_ms
-                .saturating_add(if resp.total_duration > 0 {
-                    resp.total_duration / 1_000_000
-                } else {
-                    elapsed_ms
-                });
-        usage.load_duration_ms = usage
-            .load_duration_ms
-            .saturating_add(resp.load_duration / 1_000_000);
-        usage.eval_duration_ms = usage
-            .eval_duration_ms
-            .saturating_add(resp.eval_duration / 1_000_000);
+        usage.record_turn(turn_num, &resp, elapsed_ms);
 
         let tool_calls = resp.message.tool_calls.clone().unwrap_or_default();
         let is_final_step = tool_calls.is_empty() || is_last_turn || selection_context.is_none();
@@ -260,15 +230,7 @@ pub fn run_agent_request(req: AgentRequest) {
             let name = call.function.name.trim();
             let args_str = call.function.arguments.to_string();
             emit_step(
-                AgentStep {
-                    turn: turn_num,
-                    kind: AgentStepKind::ToolCall,
-                    summary: name.to_string(),
-                    detail: args_str,
-                    duration_ms: 0,
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                },
+                AgentStep::new(turn_num, AgentStepKind::ToolCall, name, args_str),
                 &usage,
             );
 
@@ -286,15 +248,8 @@ pub fn run_agent_request(req: AgentRequest) {
             usage.fetched_next = agent_ctx.fetched_next;
 
             emit_step(
-                AgentStep {
-                    turn: turn_num,
-                    kind: AgentStepKind::ToolResult,
-                    summary: name.to_string(),
-                    detail: result_text.clone(),
-                    duration_ms: tool_ms,
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                },
+                AgentStep::new(turn_num, AgentStepKind::ToolResult, name, result_text.clone())
+                    .with_metrics(tool_ms, 0, 0),
                 &usage,
             );
             agent_ctx.push_tool_result(name, result_text, followup_prompt);
@@ -368,23 +323,7 @@ fn execute_unified_tool(
 
         let res = grep_para(snapshot, start_char, end_char, dir);
         agent_ctx.mark_fetched(dir);
-
-        let mut sections = Vec::new();
-        if matches!(dir, ParaDirection::Prev | ParaDirection::Both) {
-            match res.prev {
-                Some(p) => sections.push(format!("[Previous Paragraph]\n{}", p)),
-                None => {
-                    sections.push("[Previous Paragraph]\n(none in current section)".to_string())
-                }
-            }
-        }
-        if matches!(dir, ParaDirection::Next | ParaDirection::Both) {
-            match res.next {
-                Some(n) => sections.push(format!("[Next Paragraph]\n{}", n)),
-                None => sections.push("[Next Paragraph]\n(none in current section)".to_string()),
-            }
-        }
-        return (sections.join("\n\n"), Some(spec.followup_prompt));
+        return (res.format_sections(dir), Some(spec.followup_prompt));
     }
 
     (

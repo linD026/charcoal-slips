@@ -1,20 +1,25 @@
-//! Modular AI chat, builtin actions, PMM memory, and Ollama provider (`src/ai/`).
+//! Modular AI chat, unified tools, PMM memory, and Ollama provider (`src/ai/`).
 //!
 //! - `providers/ollama.rs`: Direct Ollama `/api/chat` (NDJSON streaming) & `/api/tags` client.
 //! - `tools/`: Unified tool & skill registry (`grep_para`, `grammar`) with guidelines and follow-up prompts.
 //! - `pmm/{prompts,context,memory}.rs`: Agentic system prompt, turn context, and session PMM history.
+//! - `response.rs`: Structured response parsing (`Errors found:` / `Improved Text:`) and diff-target matching.
 //! - `agent.rs`: Shared streaming turn/step runner emitting live [`AiEvent`] updates.
-//! - `chat.rs`: `ChatState`, message routing, rerun support, memory boundary, and model discovery.
+//! - `chat.rs`: `ChatState`, message routing, in-place rerun, memory boundary, and model discovery.
 
 pub mod agent;
 pub mod chat;
 pub mod pmm;
 pub mod providers;
+pub mod response;
 pub mod tools;
 
+use crate::ai::providers::ollama::OllamaResponse;
+use crate::config::AiConfig;
+use std::mem::size_of;
 use std::path::PathBuf;
 
-/// Lifecycle status of one Chat / action entry card.
+/// Lifecycle status of one Chat / unified tool entry card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AiStatus {
     Running,
@@ -61,9 +66,19 @@ impl AgentStepKind {
 /// Output captured for one individual turn/step of a multi-turn AI run.
 #[derive(Clone, Debug, Default)]
 pub struct TurnOutput {
+    /// 1-indexed turn number emitted by `agent::run_agent_request`.
     pub turn: usize,
+    /// Accumulated reasoning/thinking tokens for this turn.
     pub thinking: String,
+    /// Accumulated user-facing assistant text for this turn.
     pub content: String,
+}
+
+impl TurnOutput {
+    /// Approximate heap bytes owned by this turn's buffers (for `RightTab::Monitor`).
+    pub fn approx_bytes(&self) -> usize {
+        self.thinking.capacity() + self.content.capacity()
+    }
 }
 
 /// Detailed trace entry displayed under "Steps & Debug Details" in `RightTab::Chat`.
@@ -76,6 +91,44 @@ pub struct AgentStep {
     pub duration_ms: u64,
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
+}
+
+impl AgentStep {
+    /// Creates a trace entry with zeroed timing/token counters.
+    pub fn new(
+        turn: usize,
+        kind: AgentStepKind,
+        summary: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            turn,
+            kind,
+            summary: summary.into(),
+            detail: detail.into(),
+            duration_ms: 0,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        }
+    }
+
+    /// Attaches wall-clock duration and token counts measured for this step.
+    pub fn with_metrics(
+        mut self,
+        duration_ms: u64,
+        prompt_tokens: u32,
+        completion_tokens: u32,
+    ) -> Self {
+        self.duration_ms = duration_ms;
+        self.prompt_tokens = prompt_tokens;
+        self.completion_tokens = completion_tokens;
+        self
+    }
+
+    /// Approximate heap bytes owned by this step (for `RightTab::Monitor`).
+    pub fn approx_bytes(&self) -> usize {
+        size_of::<Self>() + self.summary.capacity() + self.detail.capacity()
+    }
 }
 
 /// Cumulative token, timing, and endpoint metadata for an AI run.
@@ -93,7 +146,53 @@ pub struct TokenUsage {
     pub endpoint: String,
 }
 
-/// Snapshot of an editor text selection attached to a Chat turn or builtin action.
+impl TokenUsage {
+    /// Initializes run telemetry from the active [`AiConfig`].
+    pub fn from_config(config: &AiConfig) -> Self {
+        Self {
+            model: config.model.clone(),
+            endpoint: config.url.trim().to_string(),
+            ..Self::default()
+        }
+    }
+
+    /// Accumulates Ollama token and timing metrics from one completed turn.
+    pub fn record_turn(&mut self, turn_num: usize, resp: &OllamaResponse, elapsed_ms: u64) {
+        self.turns_used = turn_num;
+        self.prompt_tokens = self.prompt_tokens.saturating_add(resp.prompt_eval_count);
+        self.completion_tokens = self.completion_tokens.saturating_add(resp.eval_count);
+        // Ollama reports durations in nanoseconds; fall back to wall-clock ms if omitted.
+        let turn_ms = if resp.total_duration > 0 {
+            resp.total_duration / 1_000_000
+        } else {
+            elapsed_ms
+        };
+        self.total_duration_ms = self.total_duration_ms.saturating_add(turn_ms);
+        self.load_duration_ms = self
+            .load_duration_ms
+            .saturating_add(resp.load_duration / 1_000_000);
+        self.eval_duration_ms = self
+            .eval_duration_ms
+            .saturating_add(resp.eval_duration / 1_000_000);
+    }
+
+    /// Short tag describing which adjacent paragraphs `grep_para` retrieved.
+    pub fn context_tag(&self) -> &'static str {
+        match (self.fetched_prev, self.fetched_next) {
+            (true, true) => "prev+next",
+            (true, false) => "prev",
+            (false, true) => "next",
+            (false, false) => "none",
+        }
+    }
+
+    /// Approximate heap bytes owned by metadata strings.
+    pub fn approx_bytes(&self) -> usize {
+        self.model.capacity() + self.endpoint.capacity()
+    }
+}
+
+/// Snapshot of an editor text selection attached to a Chat turn or unified tool call.
 #[derive(Clone, Debug)]
 pub struct SelectionContext {
     pub file_path: PathBuf,
@@ -102,6 +201,22 @@ pub struct SelectionContext {
     pub start_line: usize,
     pub end_line: usize,
     pub text: String,
+}
+
+impl SelectionContext {
+    /// Human-readable 1-indexed line span label (e.g., `"L12"` or `"L12-L15"`).
+    pub fn line_label(&self) -> String {
+        if self.start_line == self.end_line {
+            format!("L{}", self.start_line + 1)
+        } else {
+            format!("L{}-L{}", self.start_line + 1, self.end_line + 1)
+        }
+    }
+
+    /// Approximate heap bytes owned by this selection snapshot.
+    pub fn approx_bytes(&self) -> usize {
+        self.file_path.as_os_str().len() + self.text.capacity()
+    }
 }
 
 /// Live events streamed from background AI threads to `CCslipsApp::update`.

@@ -11,6 +11,11 @@ use serde_json::{Value, json};
 
 const MAX_PARAGRAPH_CHARS: usize = 2400;
 
+/// Canonical section headers shared by `grep_para` formatting and response diff parsing.
+pub const PREV_HEADER: &str = "[Previous Paragraph]";
+pub const NEXT_HEADER: &str = "[Next Paragraph]";
+pub const NONE_SENTINEL: &str = "(none in current section)";
+
 /// Unified [`ToolSpec`] for the read-only executable `grep_para` context tool.
 pub const GREP_PARA_TOOL: ToolSpec = ToolSpec {
     name: "grep_para",
@@ -57,6 +62,46 @@ impl ParaDirection {
 pub struct GrepParaResult {
     pub prev: Option<String>,
     pub next: Option<String>,
+}
+
+impl GrepParaResult {
+    /// Formats retrieved paragraphs using canonical headers consumed by both the model
+    /// and [`parse_grep_para_sections`].
+    pub fn format_sections(&self, direction: ParaDirection) -> String {
+        let mut sections = Vec::new();
+        if matches!(direction, ParaDirection::Prev | ParaDirection::Both) {
+            let body = self.prev.as_deref().unwrap_or(NONE_SENTINEL);
+            sections.push(format!("{}\n{}", PREV_HEADER, body));
+        }
+        if matches!(direction, ParaDirection::Next | ParaDirection::Both) {
+            let body = self.next.as_deref().unwrap_or(NONE_SENTINEL);
+            sections.push(format!("{}\n{}", NEXT_HEADER, body));
+        }
+        sections.join("\n\n")
+    }
+}
+
+/// Extracts non-empty `[Previous Paragraph]` and `[Next Paragraph]` sections from
+/// formatted `grep_para` tool output, skipping [`NONE_SENTINEL`] placeholders.
+pub fn parse_grep_para_sections(detail: &str) -> Vec<(&'static str, &str)> {
+    let mut out = Vec::new();
+    let markers = [
+        (PREV_HEADER, "Previous Paragraph"),
+        (NEXT_HEADER, "Next Paragraph"),
+    ];
+    for (header, label) in markers {
+        if let Some(pos) = detail.find(header) {
+            let after = detail[pos + header.len()..].trim_start_matches(['\r', '\n']);
+            let next_prev = after.find(&format!("\n{}", PREV_HEADER));
+            let next_next = after.find(&format!("\n{}", NEXT_HEADER));
+            let end = next_prev.into_iter().chain(next_next).min().unwrap_or(after.len());
+            let body = after[..end].trim();
+            if !body.is_empty() && !body.starts_with(NONE_SENTINEL) {
+                out.push((label, body));
+            }
+        }
+    }
+    out
 }
 
 /// Ollama tool schema describing `grep_para`.
@@ -342,5 +387,16 @@ inside table
         let end = start + "Selected line.".len();
         let res = grep_para(doc, start, end, ParaDirection::Prev);
         assert_eq!(res.prev.as_deref(), Some("Line A\nLine C"));
+    }
+
+    #[test]
+    fn format_and_parse_sections_round_trip_and_skip_sentinel() {
+        let res = GrepParaResult {
+            prev: Some("Prev text.".into()),
+            next: None,
+        };
+        let formatted = res.format_sections(ParaDirection::Both);
+        let parsed = parse_grep_para_sections(&formatted);
+        assert_eq!(parsed, vec![("Previous Paragraph", "Prev text.")]);
     }
 }
