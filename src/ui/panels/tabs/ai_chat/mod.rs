@@ -170,139 +170,156 @@ impl CCslipsApp {
             .rounding(8.0)
             .inner_margin(egui::Margin::symmetric(8.0, 6.0))
             .show(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Keep outer row strictly height-bounded (`horizontal` + explicit left width)
+                // so `TopBottomPanel::bottom` never expands to fill the tab when a spinner shows.
+                let send_w = 56.0;
+                let left_w = (ui.available_width() - send_w - ui.spacing().item_spacing.x)
+                    .max(120.0);
+
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            // Row 1: Provider pill + Model dropdown + Refresh/Spinner + Think selector.
+                            ui.horizontal_wrapped(|ui| {
+                                pill_badge(ui, "Ollama", palette.info, false);
+
+                                let current_model = self.config.ai.model.clone();
+                                egui::ComboBox::from_id_source("ai_chat_model_select")
+                                    .selected_text(if current_model.is_empty() {
+                                        "Select model..."
+                                    } else {
+                                        &current_model
+                                    })
+                                    .width(130.0)
+                                    .show_ui(ui, |ui| {
+                                        if self.chat.available_models.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new("Click Refresh to load models")
+                                                    .color(palette.muted),
+                                            );
+                                        } else {
+                                            for model in &self.chat.available_models {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut self.config.ai.model,
+                                                        model.clone(),
+                                                        model,
+                                                    )
+                                                    .changed()
+                                                {
+                                                    config_changed = true;
+                                                }
+                                            }
+                                        }
+                                    });
+
+                                if self.chat.models_loading {
+                                    ui.add_sized(
+                                        egui::vec2(26.0, 20.0),
+                                        egui::Spinner::new().size(16.0),
+                                    )
+                                    .on_hover_text("Loading models from Ollama (/api/tags)...");
+                                } else if ui
+                                    .add_sized(egui::vec2(26.0, 20.0), egui::Button::new("🔄"))
+                                    .on_hover_text(
+                                        "Refresh available models from Ollama (/api/tags)",
+                                    )
+                                    .clicked()
+                                {
+                                    refresh_models(
+                                        &mut self.chat,
+                                        self.config.ai.clone(),
+                                        self.tx_ai.clone(),
+                                        ui.ctx().clone(),
+                                    );
+                                }
+
+                                let mut mode = ThinkMode::from_config(
+                                    self.config.ai.think,
+                                    &self.config.ai.think_effort,
+                                );
+                                ui.label(egui::RichText::new("Think:").color(palette.muted))
+                                    .on_hover_text(
+                                        "Enable reasoning/thinking mode and choose effort level (for supported Ollama models).",
+                                    );
+                                egui::ComboBox::from_id_source("ai_chat_think_mode")
+                                    .selected_text(mode.label())
+                                    .width(68.0)
+                                    .show_ui(ui, |ui| {
+                                        for opt in ThinkMode::ALL {
+                                            if ui
+                                                .selectable_value(&mut mode, opt, opt.label())
+                                                .changed()
+                                            {
+                                                self.config.ai.think = opt.is_enabled();
+                                                self.config.ai.think_effort =
+                                                    opt.as_config_str().to_string();
+                                                config_changed = true;
+                                            }
+                                        }
+                                    });
+                            });
+
+                            ui.add_space(4.0);
+
+                            // Row 2: PMM pill + Clear PMM / Clear / Tools.
+                            ui.horizontal_wrapped(|ui| {
+                                let pmm_fg = if self.chat.memory.is_empty() {
+                                    palette.muted
+                                } else {
+                                    palette.info
+                                };
+                                pill_badge_tip(
+                                    ui,
+                                    &format!("PMM: {} msg", self.chat.memory.len()),
+                                    pmm_fg,
+                                    true,
+                                    "Session conversation memory attached to Chat requests (bypassed by stateless tools like Grammar).",
+                                );
+                                if ui
+                                    .button("Clear PMM")
+                                    .on_hover_text(
+                                        "Reset conversation memory without clearing visible cards",
+                                    )
+                                    .clicked()
+                                {
+                                    self.chat.clear_memory();
+                                    self.append_log("[AI] 🧹 Cleared PMM conversation memory");
+                                }
+                                if ui
+                                    .button("Clear")
+                                    .on_hover_text("Clear chat timeline and PMM memory")
+                                    .clicked()
+                                {
+                                    self.chat.clear_all();
+                                    self.append_log(
+                                        "[AI] 🧹 Cleared chat timeline and PMM memory",
+                                    );
+                                }
+                                if ui
+                                    .button("Tools")
+                                    .on_hover_text(
+                                        "Inspect unified AI tools, compact guidelines, and follow-up system prompts",
+                                    )
+                                    .clicked()
+                                {
+                                    self.show_tools_window = !self.show_tools_window;
+                                }
+                            });
+                        },
+                    );
+
                     if ui
                         .add_enabled(
                             can_send,
-                            egui::Button::new("Send").min_size(egui::vec2(56.0, 44.0)),
+                            egui::Button::new("Send").min_size(egui::vec2(send_w, 44.0)),
                         )
                         .clicked()
                     {
                         send_clicked = true;
                     }
-
-                    ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                        // Row 1: Provider pill + Model dropdown + Refresh + Think selector.
-                        ui.horizontal_wrapped(|ui| {
-                            pill_badge(ui, "Ollama", palette.info, false);
-
-                            let current_model = self.config.ai.model.clone();
-                            egui::ComboBox::from_id_source("ai_chat_model_select")
-                                .selected_text(if current_model.is_empty() {
-                                    "Select model..."
-                                } else {
-                                    &current_model
-                                })
-                                .width(130.0)
-                                .show_ui(ui, |ui| {
-                                    if self.chat.available_models.is_empty() {
-                                        ui.label(
-                                            egui::RichText::new("Click Refresh to load models")
-                                                .color(palette.muted),
-                                        );
-                                    } else {
-                                        for model in &self.chat.available_models {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut self.config.ai.model,
-                                                    model.clone(),
-                                                    model,
-                                                )
-                                                .changed()
-                                            {
-                                                config_changed = true;
-                                            }
-                                        }
-                                    }
-                                });
-
-                            if ui
-                                .add_enabled(!self.chat.models_loading, egui::Button::new("🔄"))
-                                .on_hover_text("Refresh available models from Ollama (/api/tags)")
-                                .clicked()
-                            {
-                                refresh_models(
-                                    &mut self.chat,
-                                    self.config.ai.clone(),
-                                    self.tx_ai.clone(),
-                                    ui.ctx().clone(),
-                                );
-                            }
-                            if self.chat.models_loading {
-                                ui.spinner();
-                            }
-
-                            let mut mode = ThinkMode::from_config(
-                                self.config.ai.think,
-                                &self.config.ai.think_effort,
-                            );
-                            ui.label(egui::RichText::new("Think:").color(palette.muted))
-                                .on_hover_text(
-                                    "Enable reasoning/thinking mode and choose effort level (for supported Ollama models).",
-                                );
-                            egui::ComboBox::from_id_source("ai_chat_think_mode")
-                                .selected_text(mode.label())
-                                .width(68.0)
-                                .show_ui(ui, |ui| {
-                                    for opt in ThinkMode::ALL {
-                                        if ui
-                                            .selectable_value(&mut mode, opt, opt.label())
-                                            .changed()
-                                        {
-                                            self.config.ai.think = opt.is_enabled();
-                                            self.config.ai.think_effort =
-                                                opt.as_config_str().to_string();
-                                            config_changed = true;
-                                        }
-                                    }
-                                });
-                        });
-
-                        ui.add_space(4.0);
-
-                        // Row 2: PMM pill + Clear PMM / Clear / Tools.
-                        ui.horizontal_wrapped(|ui| {
-                            let pmm_fg = if self.chat.memory.is_empty() {
-                                palette.muted
-                            } else {
-                                palette.info
-                            };
-                            pill_badge_tip(
-                                ui,
-                                &format!("PMM: {} msg", self.chat.memory.len()),
-                                pmm_fg,
-                                true,
-                                "Session conversation memory attached to Chat requests (bypassed by stateless tools like Grammar).",
-                            );
-                            if ui
-                                .button("Clear PMM")
-                                .on_hover_text(
-                                    "Reset conversation memory without clearing visible cards",
-                                )
-                                .clicked()
-                            {
-                                self.chat.clear_memory();
-                                self.append_log("[AI] 🧹 Cleared PMM conversation memory");
-                            }
-                            if ui
-                                .button("Clear")
-                                .on_hover_text("Clear chat timeline and PMM memory")
-                                .clicked()
-                            {
-                                self.chat.clear_all();
-                                self.append_log("[AI] 🧹 Cleared chat timeline and PMM memory");
-                            }
-                            if ui
-                                .button("Tools")
-                                .on_hover_text(
-                                    "Inspect unified AI tools, compact guidelines, and follow-up system prompts",
-                                )
-                                .clicked()
-                            {
-                                self.show_tools_window = !self.show_tools_window;
-                            }
-                        });
-                    });
                 });
 
                 if let Some(ref err) = self.chat.models_error {
