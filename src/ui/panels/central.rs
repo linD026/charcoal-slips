@@ -214,10 +214,108 @@ impl CCslipsApp {
         }
     }
 
+    /// Renders a slim VS Code-style active-file tab bar at the top of the editor panel.
+    fn render_editor_tab_bar(&mut self, ui: &mut egui::Ui) {
+        let palette = crate::ui::theme::UiPalette::from_app(self);
+        let mut request_close = false;
+
+        egui::TopBottomPanel::top("editor_file_tab_bar")
+            .resizable(false)
+            .exact_height(28.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(palette.panel_bg)
+                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                    .stroke(egui::Stroke::new(1.0, palette.assistant_border)),
+            )
+            .show_inside(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let Some(ref path) = self.current_file else {
+                        ui.label(egui::RichText::new("No file open").color(palette.muted));
+                        return;
+                    };
+
+                    let wd = std::path::Path::new(&self.config.build.working_directory);
+                    let rel = crate::fileops::workspace::relative_workspace_path(wd, path);
+                    let label = if rel.is_absolute() {
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| path.display().to_string())
+                    } else {
+                        rel.display().to_string()
+                    };
+
+                    let is_dirty = self
+                        .file_sync
+                        .is_buffer_dirty(self.editor.text_generation());
+                    let ext_state = self.file_sync.external_state;
+                    let (fg, stroke_color, tip_extra) = match ext_state {
+                        crate::fileops::ExternalFileState::Clean => {
+                            (palette.body, palette.assistant_border, None)
+                        }
+                        crate::fileops::ExternalFileState::Conflict => (
+                            palette.warn,
+                            palette.warn,
+                            Some("External conflict — resolve inline conflict boxes before saving."),
+                        ),
+                        crate::fileops::ExternalFileState::Deleted => (
+                            palette.err,
+                            palette.err,
+                            Some("File was deleted on disk."),
+                        ),
+                    };
+
+                    egui::Frame::none()
+                        .fill(palette.assistant_bg)
+                        .stroke(egui::Stroke::new(1.0, stroke_color))
+                        .rounding(4.0)
+                        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let icon = match ext_state {
+                                    crate::fileops::ExternalFileState::Clean => "📄",
+                                    crate::fileops::ExternalFileState::Conflict => "⚠",
+                                    crate::fileops::ExternalFileState::Deleted => "🗑",
+                                };
+                                let tooltip = match tip_extra {
+                                    Some(extra) => format!("{}\n{}", path.display(), extra),
+                                    None => path.display().to_string(),
+                                };
+                                ui.label(egui::RichText::new(format!("{} {}", icon, label)).color(fg))
+                                    .on_hover_text(tooltip);
+
+                                if is_dirty {
+                                    ui.label(
+                                        egui::RichText::new("●")
+                                            .strong()
+                                            .color(palette.info),
+                                    )
+                                    .on_hover_text("Unsaved changes");
+                                }
+
+                                if ui
+                                    .small_button("✖")
+                                    .on_hover_text("Close file")
+                                    .clicked()
+                                {
+                                    request_close = true;
+                                }
+                            });
+                        });
+                });
+            });
+
+        if request_close {
+            self.close_file();
+        }
+    }
+
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             let editor_id = egui::Id::new("latex_editor");
 
+            self.render_editor_tab_bar(ui);
             self.render_deleted_file_notice(ui);
             self.render_conflict_bottom_banner(ui);
 
