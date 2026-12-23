@@ -163,6 +163,8 @@ impl CCslipsApp {
     ) -> bool {
         let mut config_changed = false;
         let mut send_clicked = false;
+        let mut clear_models_error = false;
+        let panel_max_w = ui.available_width().max(120.0);
 
         egui::Frame::none()
             .fill(palette.panel_bg)
@@ -170,6 +172,9 @@ impl CCslipsApp {
             .rounding(8.0)
             .inner_margin(egui::Margin::symmetric(8.0, 6.0))
             .show(ui, |ui| {
+                // Clamp inner width strictly to the panel so long error text cannot widen
+                // or oscillate the bottom composer / selection bar against `ScrollArea`.
+                ui.set_max_width((panel_max_w - 16.0).max(100.0));
                 // Keep outer row strictly height-bounded (`horizontal` + explicit left width)
                 // so `TopBottomPanel::bottom` never expands to fill the tab when a spinner shows.
                 let send_w = 56.0;
@@ -324,10 +329,34 @@ impl CCslipsApp {
 
                 if let Some(ref err) = self.chat.models_error {
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new(format!("Model list: {}", err)).color(palette.err));
+                    let row_w = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(row_w, 0.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            if ui
+                                .small_button("✖")
+                                .on_hover_text("Dismiss error message")
+                                .clicked()
+                            {
+                                clear_models_error = true;
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("Model list: {}", err))
+                                        .color(palette.err),
+                                )
+                                .truncate(true),
+                            )
+                            .on_hover_text(err);
+                        },
+                    );
                 }
             });
 
+        if clear_models_error {
+            self.chat.models_error = None;
+        }
         if config_changed {
             self.save_config();
         }
