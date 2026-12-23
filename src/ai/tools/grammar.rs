@@ -11,8 +11,8 @@ pub const GRAMMAR_TOOL: ToolSpec = ToolSpec {
     name: "grammar",
     label: "Grammar",
     tooltip: "Check grammar, clarity, and transitions for the selected text (prompt-only tool, stateless by default)",
-    description: "Review target LaTeX text for grammar, spelling, punctuation, clarity, and logical flow.",
-    guideline: "Call when the user asks to proofread, fix grammar/typos, or polish writing. After invoking, follow the attached grammar output format strictly.",
+    description: "Review target LaTeX text (selection, cursor paragraph, or retrieved paragraph) for grammar, spelling, punctuation, clarity, and logical flow.",
+    guideline: "Call when the user asks to proofread, fix grammar/typos, or polish writing. Works on highlighted text, the cursor's current paragraph, or paragraphs fetched via `grep_para`. After invoking, follow the attached grammar output format strictly.",
     followup_prompt: "Please complete these two steps in order for the target text requested by the user (selected text or retrieved paragraph):\n\
 1. Error and Transition List: Briefly list grammar, spelling, or punctuation mistakes, plus abrupt shifts or logical gaps.\n\
 2. Improved Text: Rewrite the target text to fix all errors and improve clarity while preserving meaning and LaTeX commands.\n\n\

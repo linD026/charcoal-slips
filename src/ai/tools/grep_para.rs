@@ -21,13 +21,24 @@ pub const GREP_PARA_TOOL: ToolSpec = ToolSpec {
     label: "Paragraph Fetch",
     tooltip: "Fetches full non-comment text for specific paragraph IDs returned by list_paras.",
     description: "Retrieve the full non-comment LaTeX text for one or more paragraph IDs (e.g., [\"P4\", \"P5\"]) listed by `list_paras`.",
-    guideline: "First call `list_paras` to see the numbered paragraph map and `[SELECTED]` marker, then call `grep_para` with the exact `ids` you need (e.g., [\"P4\", \"P5\"] for previous + selected).",
+    guideline: "Call `list_paras` first to see numbered paragraphs and the `[SELECTED]` or `[CURSOR]` marker, then call `grep_para` with the exact `ids` you need (e.g., [\"P4\", \"P5\"] for previous + current).",
     followup_prompt: "Use the retrieved paragraph(s) to reason about transitions, pronouns, terminology, grammar, or logical flow. Do not re-fetch the same paragraph IDs; proceed to the next step or final response.",
     has_executor: true,
     stateless_by_default: false,
     requires_selection: false,
     schema_fn: grep_para_tool_schema,
 };
+
+/// How the active editor caret/selection relates to an [`IndexedParagraph`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParaFocus {
+    #[default]
+    None,
+    /// Active highlighted selection overlaps this paragraph.
+    Selected,
+    /// Unselected caret rests inside this paragraph.
+    Cursor,
+}
 
 /// One comment-stripped prose paragraph discovered in top-to-bottom document order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,22 +55,22 @@ pub struct IndexedParagraph {
     pub end_line: usize,
     /// Cleaned paragraph text with `%` comments stripped and capped at [`MAX_PARAGRAPH_CHARS`].
     pub text: String,
-    /// `true` when this paragraph overlaps the active editor selection span.
-    pub is_selected: bool,
+    /// Marks whether this paragraph contains the active selection or cursor.
+    pub focus: ParaFocus,
 }
 
 impl IndexedParagraph {
-    /// Compact index line sent to the model (e.g., `"[P5] (Method, L22-L26) [SELECTED]"`).
+    /// Compact index line sent to the model (e.g., `"[P5] (Method, L22-L26) [SELECTED]"` or `"[CURSOR]"`).
     pub fn index_line(&self) -> String {
         let range = if self.start_line == self.end_line {
             format!("L{}", self.start_line)
         } else {
             format!("L{}-L{}", self.start_line, self.end_line)
         };
-        if self.is_selected {
-            format!("[{}] ({}, {}) [SELECTED]", self.id, self.section, range)
-        } else {
-            format!("[{}] ({}, {})", self.id, self.section, range)
+        match self.focus {
+            ParaFocus::Selected => format!("[{}] ({}, {}) [SELECTED]", self.id, self.section, range),
+            ParaFocus::Cursor => format!("[{}] ({}, {}) [CURSOR]", self.id, self.section, range),
+            ParaFocus::None => format!("[{}] ({}, {})", self.id, self.section, range),
         }
     }
 
@@ -279,13 +290,15 @@ fn extract_paragraph_range(cleaned_lines: &[&str], start: usize, end: usize) -> 
 
 /// Indexes all non-empty, comment-stripped prose paragraphs in `snapshot` from top to bottom.
 ///
-/// Marks any paragraph overlapping `[start_char..end_char]` with `is_selected = true`.
+/// Marks any paragraph overlapping `[start_char..end_char]` with [`ParaFocus::Selected`] when
+/// `is_selection` is `true`, or [`ParaFocus::Cursor`] when no text is highlighted.
 /// Full-line `%` comments are joined across transparently; structural commands (`\section`,
 /// `\begin{...}`, `\end{...}`) and true blank lines split paragraphs and update `section`.
 pub fn index_paragraphs(
     snapshot: &str,
     start_char: usize,
     end_char: usize,
+    is_selection: bool,
 ) -> Vec<IndexedParagraph> {
     if snapshot.is_empty() {
         return Vec::new();
@@ -350,6 +363,15 @@ pub fn index_paragraphs(
         if let Some(text) = extract_paragraph_range(&cleaned, p_start, p_end) {
             let number = result.len() + 1;
             let overlaps = p_start <= sel_end_line && last_content_line >= sel_start_line;
+            let focus = if overlaps {
+                if is_selection {
+                    ParaFocus::Selected
+                } else {
+                    ParaFocus::Cursor
+                }
+            } else {
+                ParaFocus::None
+            };
             result.push(IndexedParagraph {
                 number,
                 id: format!("P{}", number),
@@ -357,7 +379,7 @@ pub fn index_paragraphs(
                 start_line: p_start + 1,
                 end_line: last_content_line + 1,
                 text,
-                is_selected: overlaps,
+                focus,
             });
         }
     }
@@ -390,19 +412,23 @@ Fourth paragraph.
 ";
         let sel_start = doc.find("Second paragraph").unwrap();
         let sel_end = sel_start + "Second paragraph here.".len();
-        let paras = index_paragraphs(doc, sel_start, sel_end);
+        let paras = index_paragraphs(doc, sel_start, sel_end, true);
 
         // Paragraphs: P1 (Intro), P2 (Intro, selected), P3 (Details), P4 (figure body), P5 (Details).
         assert!(paras.len() >= 4);
         assert_eq!(paras[0].id, "P1");
         assert_eq!(paras[0].section, "Intro");
         assert_eq!(paras[0].text, "Line A\nLine C with 50\\% speedup.");
-        assert!(!paras[0].is_selected);
+        assert_eq!(paras[0].focus, ParaFocus::None);
 
         assert_eq!(paras[1].id, "P2");
-        assert!(paras[1].is_selected);
+        assert_eq!(paras[1].focus, ParaFocus::Selected);
         assert!(paras[1].index_line().contains("[SELECTED]"));
         assert_eq!(paras[2].section, "Details");
+
+        let cursor_paras = index_paragraphs(doc, sel_start, sel_start, false);
+        assert_eq!(cursor_paras[1].focus, ParaFocus::Cursor);
+        assert!(cursor_paras[1].index_line().contains("[CURSOR]"));
     }
 
     #[test]
@@ -423,7 +449,7 @@ Fourth paragraph.
             start_line: 10,
             end_line: 12,
             text: "Fourth paragraph text.".into(),
-            is_selected: false,
+            focus: ParaFocus::None,
         };
         let p5 = IndexedParagraph {
             number: 5,
@@ -432,7 +458,7 @@ Fourth paragraph.
             start_line: 14,
             end_line: 16,
             text: "Fifth paragraph text.".into(),
-            is_selected: true,
+            focus: ParaFocus::Selected,
         };
         let formatted = format!("{}\n\n{}", p4.format_block(), p5.format_block());
         let parsed = parse_grep_para_sections(&formatted);

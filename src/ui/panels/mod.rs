@@ -89,7 +89,7 @@ pub fn render_collapsible_side_panel(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if ui
-                                        .small_button("◀")
+                                        .small_button("<")
                                         .on_hover_text("Collapse panel")
                                         .clicked()
                                     {
@@ -101,7 +101,7 @@ pub fn render_collapsible_side_panel(
                         }
                         PanelSide::Right => {
                             if ui
-                                .small_button("▶")
+                                .small_button(">")
                                 .on_hover_text("Collapse panel")
                                 .clicked()
                             {
@@ -131,8 +131,8 @@ pub fn render_collapsible_side_panel(
         .frame(outer_frame);
 
         let expand_glyph = match side {
-            PanelSide::Left => "▶",
-            PanelSide::Right => "◀",
+            PanelSide::Left => ">",
+            PanelSide::Right => "<",
         };
 
         panel.show(ctx, |ui| {
@@ -213,7 +213,7 @@ pub fn cycle_match_index(current: usize, total: usize, forward: bool) -> usize {
     }
 }
 
-/// Renders a shared `[△]  current / total  [▽]` search-match navigator.
+/// Renders a shared `[<]  current / total  [>]` search-match navigator.
 /// Returns `Some(new_index)` when the user clicks Previous or Next.
 pub fn render_match_navigator(
     ui: &mut egui::Ui,
@@ -234,7 +234,7 @@ pub fn render_match_navigator(
     let mut next_target = None;
 
     if ui
-        .add_enabled(nav_enabled, egui::Button::new("△"))
+        .add_enabled(nav_enabled, egui::Button::new("<"))
         .on_hover_text("Previous Match")
         .clicked()
     {
@@ -244,7 +244,7 @@ pub fn render_match_navigator(
     ui.label(label);
 
     if ui
-        .add_enabled(nav_enabled, egui::Button::new("▽"))
+        .add_enabled(nav_enabled, egui::Button::new(">"))
         .on_hover_text("Next Match")
         .clicked()
     {

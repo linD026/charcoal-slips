@@ -82,12 +82,12 @@ impl Default for PerfPanelState {
 }
 
 impl PerfPanelState {
-    /// Renders minimal `⏸ Pause` control while recording, and full metrics/controls when paused.
+    /// Renders minimal `Pause` control while recording, and full metrics/controls when paused.
     pub fn render(&mut self, ui: &mut egui::Ui) {
         let enabled = is_enabled();
         if enabled {
             ui.horizontal(|ui| {
-                if ui.button("⏸ Pause").clicked() {
+                if ui.button("Pause").clicked() {
                     set_enabled(false);
                     self.last_refresh = None;
                 }
@@ -99,7 +99,7 @@ impl PerfPanelState {
         let mut force_refresh = false;
 
         ui.horizontal_wrapped(|ui| {
-            if ui.button("▶ Start").clicked() {
+            if ui.button("Start").clicked() {
                 set_enabled(true);
                 force_refresh = true;
             }

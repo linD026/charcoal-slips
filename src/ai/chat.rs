@@ -332,7 +332,7 @@ fn spawn_agent_job(
     config: AiConfig,
     history: Vec<OllamaMessage>,
     user_prompt: String,
-    selection_context: Option<(String, usize, usize)>,
+    document_context: Option<(String, usize, usize, bool)>,
     direct_tool_name: Option<String>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
@@ -343,7 +343,7 @@ fn spawn_agent_job(
             config,
             history,
             user_prompt,
-            selection_context,
+            document_context,
             direct_tool_name,
             tx,
             egui_ctx,
@@ -351,13 +351,14 @@ fn spawn_agent_job(
     });
 }
 
-/// Dispatches a stateful Chat request (General Chat or Contextual Chat with selection).
+/// Dispatches a stateful Chat request (General Chat, Cursor-aware Chat, or Contextual Chat).
 #[allow(clippy::too_many_arguments)]
 pub fn send_chat_message(
     chat: &mut ChatState,
     config: AiConfig,
     user_message: String,
-    selection: Option<(SelectionContext, String)>,
+    selection: Option<SelectionContext>,
+    document_context: Option<(String, usize, usize, bool)>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
@@ -371,6 +372,7 @@ pub fn send_chat_message(
         None,
         user_message,
         selection,
+        document_context,
         tx,
         egui_ctx,
     );
@@ -387,7 +389,8 @@ pub fn run_tool(
     tool: &ToolSpec,
     config: AiConfig,
     user_note: String,
-    selection: Option<(SelectionContext, String)>,
+    selection: Option<SelectionContext>,
+    document_context: Option<(String, usize, usize, bool)>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
@@ -406,6 +409,7 @@ pub fn run_tool(
         Some(tool),
         user_note,
         selection,
+        document_context,
         tx,
         egui_ctx,
     );
@@ -418,7 +422,7 @@ pub fn rerun_entry(
     chat: &mut ChatState,
     job_id: u64,
     config: AiConfig,
-    file_snapshot: Option<String>,
+    document_context: Option<(String, usize, usize, bool)>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) -> bool {
@@ -443,11 +447,6 @@ pub fn rerun_entry(
         Vec::new()
     };
 
-    let tool_snapshot = match (&old.selection, file_snapshot) {
-        (Some(meta), Some(snapshot)) => Some((snapshot, meta.start_idx, meta.end_idx)),
-        _ => None,
-    };
-
     chat.entries[idx] = ChatEntry::new_running(
         new_job_id,
         old.user_message,
@@ -467,7 +466,7 @@ pub fn rerun_entry(
         config,
         history,
         old.memory_user_prompt,
-        tool_snapshot,
+        document_context,
         old.tool_name,
         tx,
         egui_ctx,
@@ -482,20 +481,13 @@ fn dispatch_request(
     in_memory: bool,
     tool: Option<&ToolSpec>,
     user_message: String,
-    selection: Option<(SelectionContext, String)>,
+    selection: Option<SelectionContext>,
+    document_context: Option<(String, usize, usize, bool)>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
     let job_id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
-    let (sel_meta, tool_snapshot) = match selection {
-        Some((meta, snapshot)) => {
-            let span = (snapshot, meta.start_idx, meta.end_idx);
-            (Some(meta), Some(span))
-        }
-        None => (None, None),
-    };
-
-    let sel_text = sel_meta.as_ref().map(|s| s.text.as_str());
+    let sel_text = selection.as_ref().map(|s| s.text.as_str());
     let tool_prompt = tool.map(|t| t.followup_prompt);
     let memory_user_prompt = build_user_prompt(sel_text, &user_message, tool_prompt);
 
@@ -505,7 +497,7 @@ fn dispatch_request(
         user_message,
         tool.map(|t| t.label.to_string()),
         tool_name.clone(),
-        sel_meta,
+        selection,
         memory_user_prompt.clone(),
         in_memory,
         &config,
@@ -518,7 +510,7 @@ fn dispatch_request(
         config,
         history,
         memory_user_prompt,
-        tool_snapshot,
+        document_context,
         tool_name,
         tx,
         egui_ctx,

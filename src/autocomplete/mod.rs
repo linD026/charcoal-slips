@@ -942,7 +942,7 @@ fn render_two_panel_completion_popout(
 
                                 // 1. Format the raw strings first.
                                 // Pad to 5 chars ("label", "macro", "bib  ", "file ")
-                                let prefix_marker = if is_selected { "▶" } else { " " };
+                                let prefix_marker = if is_selected { ">" } else { " " };
                                 let kind_padded = format!("{} {:<5}", prefix_marker, item.kind);
 
                                 // 2. Apply egui::RichText styling

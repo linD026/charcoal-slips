@@ -188,7 +188,7 @@ impl CCslipsApp {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .button("▶")
+                            .button(">")
                             .on_hover_text("Next conflict block")
                             .clicked()
                         {
@@ -198,7 +198,7 @@ impl CCslipsApp {
                             egui::RichText::new(format!("{} / {}", cur + 1, total)).monospace(),
                         );
                         if ui
-                            .button("◀")
+                            .button("<")
                             .on_hover_text("Previous conflict block")
                             .clicked()
                         {
@@ -286,16 +286,21 @@ impl CCslipsApp {
                                     .on_hover_text(tooltip);
 
                                 if is_dirty {
-                                    ui.label(
-                                        egui::RichText::new("●")
-                                            .strong()
-                                            .color(palette.info),
-                                    )
-                                    .on_hover_text("Unsaved changes");
+                                    // Paint a crisp vector dot instead of `●` (missing in egui default fonts).
+                                    let (dot_rect, dot_resp) = ui.allocate_exact_size(
+                                        egui::vec2(10.0, 12.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(
+                                        dot_rect.center(),
+                                        3.5,
+                                        palette.info,
+                                    );
+                                    dot_resp.on_hover_text("Unsaved changes");
                                 }
 
                                 if ui
-                                    .small_button("✖")
+                                    .small_button("×")
                                     .on_hover_text("Close file")
                                     .clicked()
                                 {

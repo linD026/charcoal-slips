@@ -145,7 +145,7 @@ impl CCslipsApp {
                                 egui::RichText::new(format!("Root: {}", root.display())).weak(),
                             );
                             if let Some(parent) = root.parent()
-                                && ui.small_button("⬆ Up").clicked()
+                                && ui.small_button("Up").clicked()
                             {
                                 st.browser_root = parent.to_path_buf();
                             }
@@ -284,7 +284,7 @@ impl CCslipsApp {
                         }
                     }
 
-                    if ui.button("↩ Reset").clicked() {
+                    if ui.button("Reset").clicked() {
                         st.open_from(&self.config, &self.config_path);
                         st.status_msg = Some((false, "Reset draft to active config.".to_string()));
                     }

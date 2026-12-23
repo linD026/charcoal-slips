@@ -176,13 +176,14 @@ impl CCslipsApp {
                 return;
             };
             let selected_str = sel_ctx.text.clone();
-            let file_snapshot = self.editor.flat_text().to_string();
+            let doc_ctx = self.active_document_context(Some(&sel_ctx));
             run_tool(
                 &mut self.chat,
                 &GRAMMAR_TOOL,
                 self.config.ai.clone(),
                 String::new(),
-                Some((sel_ctx, file_snapshot)),
+                Some(sel_ctx),
+                doc_ctx,
                 self.tx_ai.clone(),
                 ui.ctx().clone(),
             );
@@ -210,7 +211,7 @@ impl CCslipsApp {
         if ui
             .add_enabled(
                 has_doc && self.pdf_state.current_page > 0,
-                egui::Button::new("◀"),
+                egui::Button::new("<"),
             )
             .on_hover_text("Previous PDF Page")
             .clicked()
@@ -237,7 +238,7 @@ impl CCslipsApp {
         if ui
             .add_enabled(
                 has_doc && self.pdf_state.current_page + 1 < page_count,
-                egui::Button::new("▶"),
+                egui::Button::new(">"),
             )
             .on_hover_text("Next PDF Page")
             .clicked()
@@ -249,7 +250,7 @@ impl CCslipsApp {
         ui.separator();
 
         if ui
-            .add_enabled(has_doc, egui::Button::new("−"))
+            .add_enabled(has_doc, egui::Button::new("-"))
             .on_hover_text("Zoom Out PDF")
             .clicked()
         {
@@ -306,7 +307,7 @@ impl CCslipsApp {
         }
 
         if ui
-            .add_enabled(self.pdf_state.doc_path.is_some(), egui::Button::new("↗"))
+            .add_enabled(self.pdf_state.doc_path.is_some(), egui::Button::new("Open"))
             .on_hover_text("Open Built PDF Externally")
             .clicked()
             && let Some(ref p) = self.pdf_state.doc_path

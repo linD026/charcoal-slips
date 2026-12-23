@@ -117,7 +117,7 @@ impl CCslipsApp {
                                                 .color(palette.info),
                                             );
                                             if ui
-                                                .small_button("⮐ Jump")
+                                                .small_button("Jump")
                                                 .on_hover_text(
                                                     "Scroll and highlight this selection in the editor",
                                                 )
@@ -519,7 +519,7 @@ impl CCslipsApp {
         ui.horizontal_wrapped(|ui| {
             if show_rerun
                 && ui
-                    .button("↻ Rerun")
+                    .button("Rerun")
                     .on_hover_text(
                         "Drop this response from Chat & PMM and rerun using the current model and Think settings",
                     )

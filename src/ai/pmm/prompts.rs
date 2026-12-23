@@ -6,10 +6,17 @@ use crate::ai::tools::tool_guidelines_block;
 /// the decoupled `plan -> action 1 -> action 2 -> ...` execution rule, and the
 /// compacted tool list & guidelines generated from `src/ai/tools/`.
 ///
+/// When `has_document` is `false` (no file open in the editor), omits tool guidelines
+/// so the model answers directly without attempting unavailable tool calls.
+///
 /// When `direct_tool` is `Some(name)` (e.g., user clicked `Grammar` / pressed `Ctrl+I`),
 /// appends a short note so the model doesn't waste thinking tokens debating whether to
 /// invoke that already-active prompt-only tool.
-pub fn build_chat_system_prompt(user_system_prompt: &str, direct_tool: Option<&str>) -> String {
+pub fn build_chat_system_prompt(
+    user_system_prompt: &str,
+    direct_tool: Option<&str>,
+    has_document: bool,
+) -> String {
     let base = user_system_prompt.trim();
     let header = if base.is_empty() {
         "You are an expert academic LaTeX writing and research assistant."
@@ -25,7 +32,11 @@ pub fn build_chat_system_prompt(user_system_prompt: &str, direct_tool: Option<&s
 - Always finish with a non-empty, user-facing final output/result after all tool calls complete—never stop immediately after invoking a tool or leave the final response empty.\n\
 - Keep actions separate instead of combining unrelated steps into a single leap.\n\
 - For simple direct questions that need no tools, keep the plan to one brief line and answer directly.";
-    let guidelines = tool_guidelines_block();
+    let guidelines = if has_document {
+        tool_guidelines_block()
+    } else {
+        String::new()
+    };
     let active_note = match direct_tool.map(str::trim).filter(|s| !s.is_empty()) {
         Some(name) => format!(
             "\n\n[Active Tool: {}]\nIts instructions are already included in the user request; execute them directly without invoking `{}` again.",
@@ -67,7 +78,7 @@ mod tests {
 
     #[test]
     fn system_prompt_enforces_decoupled_workflow_and_includes_tools() {
-        let prompt = build_chat_system_prompt("Custom base.", None);
+        let prompt = build_chat_system_prompt("Custom base.", None, true);
         assert!(prompt.contains("Custom base."));
         assert!(prompt.contains("Plan -> Action 1 -> Action 2"));
         assert!(prompt.contains("non-empty, user-facing final output/result"));
@@ -75,7 +86,10 @@ mod tests {
         assert!(prompt.contains("grep_para"));
         assert!(prompt.contains("grammar"));
 
-        let direct = build_chat_system_prompt("Custom base.", Some("grammar"));
+        let no_doc = build_chat_system_prompt("Custom base.", None, false);
+        assert!(!no_doc.contains("Available Tools & Guidelines:"));
+
+        let direct = build_chat_system_prompt("Custom base.", Some("grammar"), true);
         assert!(direct.contains("[Active Tool: grammar]"));
     }
 }

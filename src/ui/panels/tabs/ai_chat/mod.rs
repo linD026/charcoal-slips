@@ -56,6 +56,52 @@ impl CCslipsApp {
         self.selection_context_for_span(path, start, end)
     }
 
+    /// Captures the active document snapshot + focus span for AI tools whenever a file is open.
+    ///
+    /// When `attached_sel` is `Some`, marks `[SELECTED]`; otherwise uses the caret's char index
+    /// so `list_paras` marks the current paragraph `[CURSOR]`.
+    pub(crate) fn active_document_context(
+        &mut self,
+        attached_sel: Option<&SelectionContext>,
+    ) -> Option<(String, usize, usize, bool)> {
+        if self.current_file.is_none() {
+            return None;
+        }
+        let snapshot = self.editor.flat_text().to_string();
+        if let Some(sel) = attached_sel {
+            Some((snapshot, sel.start_idx, sel.end_idx, true))
+        } else {
+            let (_anchor, head) = self.editor.cursor_range();
+            Some((snapshot, head, head, false))
+        }
+    }
+
+    /// Resolves the paragraph containing the editor cursor as a [`SelectionContext`],
+    /// used when running `Grammar` without an explicit highlight.
+    fn cursor_paragraph_context(&mut self) -> Option<SelectionContext> {
+        let path = self.current_file.clone()?;
+        let (_anchor, head) = self.editor.cursor_range();
+        let paras = {
+            let snapshot = self.editor.flat_text();
+            crate::ai::tools::grep_para::index_paragraphs(snapshot, head, head, false)
+        };
+        let para = paras
+            .into_iter()
+            .find(|p| p.focus == crate::ai::tools::grep_para::ParaFocus::Cursor)?;
+        let start_idx = self.editor.line_col_to_char(para.start_line - 1, 0);
+        let end_line_idx = para.end_line - 1;
+        let end_idx = self.editor.line_to_char(end_line_idx)
+            + self.editor.line_len_chars_trimmed(end_line_idx);
+        Some(SelectionContext {
+            file_path: path,
+            start_idx,
+            end_idx,
+            start_line: para.start_line - 1,
+            end_line: end_line_idx,
+            text: para.text,
+        })
+    }
+
     /// Renders the `💬 Chat` tab inside the collapsible right panel.
     pub fn render_ai_chat_tab(&mut self, ui: &mut egui::Ui) {
         let palette = UiPalette::from_app(self);
@@ -81,14 +127,13 @@ impl CCslipsApp {
                 let btn_send = self.render_chat_controls(ui, &palette, can_send);
                 if (enter_send || btn_send) && !self.chat.input.trim().is_empty() {
                     let user_msg = std::mem::take(&mut self.chat.input).trim().to_string();
-                    let sel_pair = attached_sel
-                        .clone()
-                        .map(|s| (s, self.editor.flat_text().to_string()));
+                    let doc_ctx = self.active_document_context(attached_sel.as_ref());
                     send_chat_message(
                         &mut self.chat,
                         self.config.ai.clone(),
                         user_msg,
-                        sel_pair,
+                        attached_sel.clone(),
+                        doc_ctx,
                         self.tx_ai.clone(),
                         ui.ctx().clone(),
                     );
@@ -131,16 +176,16 @@ impl CCslipsApp {
 
         // --- 3. Deferred Card Actions ---
         if let Some(job_id) = actions.rerun_id {
-            let snapshot = Some(self.editor.flat_text().to_string());
+            let doc_ctx = self.active_document_context(attached_sel.as_ref());
             if rerun_entry(
                 &mut self.chat,
                 job_id,
                 self.config.ai.clone(),
-                snapshot,
+                doc_ctx,
                 self.tx_ai.clone(),
                 ui.ctx().clone(),
             ) {
-                self.append_log("[AI] ↻ Rerunning entry (replaced in Chat & PMM)");
+                self.append_log("[AI] Rerunning entry (replaced in Chat & PMM)");
             }
         }
         if let Some(job_id) = actions.add_to_memory_id
@@ -332,7 +377,7 @@ impl CCslipsApp {
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             if ui
-                                .small_button("✖")
+                                .small_button("×")
                                 .on_hover_text("Dismiss error message")
                                 .clicked()
                             {
@@ -388,7 +433,7 @@ impl CCslipsApp {
                                 .color(c_info),
                             );
                             if ui
-                                .small_button("✖")
+                                .small_button("×")
                                 .on_hover_text("Detach selection from next Chat message")
                                 .clicked()
                             {
@@ -399,21 +444,25 @@ impl CCslipsApp {
             }
 
             for tool in chip_tools() {
-                let can_run = !tool.requires_selection || attached_sel.is_some();
+                let can_run = !tool.requires_selection
+                    || attached_sel.is_some()
+                    || self.current_file.is_some();
                 let resp = ui
                     .add_enabled(can_run, egui::Button::new(tool.label))
                     .on_hover_text(tool.tooltip);
                 if resp.clicked() {
                     let user_note = std::mem::take(&mut self.chat.input);
-                    let sel_pair = attached_sel
+                    let target_sel = attached_sel
                         .cloned()
-                        .map(|s| (s, self.editor.flat_text().to_string()));
+                        .or_else(|| self.cursor_paragraph_context());
+                    let doc_ctx = self.active_document_context(target_sel.as_ref());
                     run_tool(
                         &mut self.chat,
                         tool,
                         self.config.ai.clone(),
                         user_note,
-                        sel_pair,
+                        target_sel,
+                        doc_ctx,
                         self.tx_ai.clone(),
                         ui.ctx().clone(),
                     );

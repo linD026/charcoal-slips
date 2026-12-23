@@ -127,7 +127,7 @@ impl CCslipsApp {
                 self.pdf_state.jump_to_match(target_idx);
             }
             if ui
-                .button("✖")
+                .button("×")
                 .on_hover_text("Close PDF Search (Esc)")
                 .clicked()
             {
@@ -172,7 +172,7 @@ impl CCslipsApp {
         if let Some(msg) = self.pdf_state.synctex.status_msg.clone() {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!("SyncTeX: {}", msg)).weak());
-                if ui.small_button("✖").clicked() {
+                if ui.small_button("×").clicked() {
                     self.pdf_state.synctex.status_msg = None;
                 }
             });

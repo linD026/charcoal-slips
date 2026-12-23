@@ -26,8 +26,9 @@ pub struct AgentRequest {
     pub history: Vec<OllamaMessage>,
     /// Fully assembled prompt for the current user turn.
     pub user_prompt: String,
-    /// Optional editor file snapshot and char range enabling the `grep_para` tool.
-    pub selection_context: Option<(String, usize, usize)>,
+    /// Optional active file snapshot, char span, and `is_selection` flag enabling tools.
+    /// When `is_selection` is `false`, `list_paras` marks the caret's paragraph `[CURSOR]`.
+    pub document_context: Option<(String, usize, usize, bool)>,
     /// Name of a tool invoked directly by the user (e.g., `Ctrl+I` / `Grammar` chip),
     /// excluded from Ollama's `tools` array to avoid redundant self-calls during reasoning.
     pub direct_tool_name: Option<String>,
@@ -42,13 +43,13 @@ pub fn run_agent_request(req: AgentRequest) {
         config,
         history,
         user_prompt,
-        selection_context,
+        document_context,
         direct_tool_name,
         tx,
         egui_ctx,
     } = req;
 
-    let max_turns = if selection_context.is_some() {
+    let max_turns = if document_context.is_some() {
         config.max_turns.max(1)
     } else {
         1
@@ -86,13 +87,17 @@ pub fn run_agent_request(req: AgentRequest) {
     // Rough char budget tied to configured `num_ctx` (~3 chars/token conservatively).
     let max_chars = config.num_ctx.saturating_mul(3).max(4096);
     let mut agent_ctx = AgentContext::with_history(
-        build_chat_system_prompt(&config.system_prompt, direct_tool_name.as_deref()),
+        build_chat_system_prompt(
+            &config.system_prompt,
+            direct_tool_name.as_deref(),
+            document_context.is_some(),
+        ),
         &history,
         user_prompt,
         max_chars,
     );
 
-    let tool_list = selection_context
+    let tool_list = document_context
         .as_ref()
         .map(|_| tool_schemas_excluding(direct_tool_name.as_deref()));
     // Index paragraphs once lazily when the first paragraph tool is invoked.
@@ -151,7 +156,7 @@ pub fn run_agent_request(req: AgentRequest) {
         usage.record_turn(turn_num, &resp, elapsed_ms);
 
         let tool_calls = resp.message.tool_calls.clone().unwrap_or_default();
-        let is_final_step = tool_calls.is_empty() || is_last_turn || selection_context.is_none();
+        let is_final_step = tool_calls.is_empty() || is_last_turn || document_context.is_none();
 
         if let Some(thinking) = resp.message.thinking.as_deref()
             && !thinking.trim().is_empty()
@@ -200,7 +205,8 @@ pub fn run_agent_request(req: AgentRequest) {
             final_text = intermediate.trim().to_string();
         }
 
-        let (file_snapshot, start_char, end_char) = selection_context.as_ref().unwrap();
+        let (file_snapshot, start_char, end_char, is_selection) =
+            document_context.as_ref().unwrap();
         agent_ctx.push_assistant(resp.message);
 
         for call in tool_calls {
@@ -208,8 +214,9 @@ pub fn run_agent_request(req: AgentRequest) {
             let args_str = call.function.arguments.to_string();
 
             let tool_start = Instant::now();
-            let paras = cached_paras
-                .get_or_insert_with(|| index_paragraphs(file_snapshot, *start_char, *end_char));
+            let paras = cached_paras.get_or_insert_with(|| {
+                index_paragraphs(file_snapshot, *start_char, *end_char, *is_selection)
+            });
             let (result_text, followup_prompt, previews) =
                 execute_unified_tool(name, &call.function.arguments, paras, &mut agent_ctx);
             let tool_ms = tool_start.elapsed().as_millis() as u64;
@@ -354,7 +361,7 @@ mod tests {
         let doc = "\\section{Intro}\nFirst para.\n\nSecond para.\n\nThird para.\n";
         let start = doc.find("Second").unwrap();
         let end = start + "Second para.".len();
-        let paras = index_paragraphs(doc, start, end);
+        let paras = index_paragraphs(doc, start, end, true);
 
         let (bad, bad_guide, _) = execute_unified_tool("shell", &json!({}), &paras, &mut ctx);
         assert!(bad.contains("not permitted"));

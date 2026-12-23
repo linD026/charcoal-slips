@@ -237,7 +237,7 @@ impl CCslipsApp {
                             ui.label("/");
                             ui.label(egui::RichText::new("Discard").strong().code());
                             ui.label("and a bottom");
-                            ui.label(egui::RichText::new("◀ / ▶").strong().code());
+                            ui.label(egui::RichText::new("< / >").strong().code());
                             ui.label("navigator banner.");
                         });
                         ui.horizontal_wrapped(|ui| {

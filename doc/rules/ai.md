@@ -16,7 +16,8 @@ Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat.rs`, `src/ui/windows/too
    - Each `ToolSpec` must define a compact `guideline` (embedded in `build_chat_system_prompt` via `tool_guidelines_block()`) and a `followup_prompt` (attached after tool output, or in place of execution when `!has_executor`).
    - Only permit registered tools; reject unknown tool calls.
 4. **Global Paragraph Indexing (`list_paras` → `grep_para`) & Comment Rules:**
-   - `list_paras` indexes the active in-memory snapshot top-to-bottom as `[P#] (Section, Lstart-Lend) [SELECTED]` and populates `AgentStep::previews` (120-char hover tooltips in the debug UI).
+   - `list_paras` indexes the active in-memory snapshot top-to-bottom as `[P#] (Section, Lstart-Lend) [SELECTED|CURSOR]` and populates `AgentStep::previews` (120-char hover tooltips in the debug UI).
+   - Tools remain enabled whenever a file is open (passing the cursor span as `ParaFocus::Cursor` when no text is highlighted); omit tool guidelines from `build_chat_system_prompt()` when no file is open.
    - `grep_para` fetches full text by `ids` (`["P4", "P5"]`) and formats `[Paragraph P#]` headers reused by `src/ai/response.rs`.
    - Both strip full-line and unescaped inline `%` comments (reusing `autocomplete::latex_index::is_escaped_byte`), join across full-line comments transparently, and stop at true blank lines and structural commands (`\section`, `\subsection`, `\begin{...}`, `\end{...}`, etc.).
 5. **Bounded Streaming, Step Metrics & UI Rendering:**
