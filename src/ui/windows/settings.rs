@@ -413,6 +413,15 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
             ui.label("Think Mode:");
             ui.checkbox(&mut draft.ai.think, "Enable reasoning");
             ui.end_row();
+
+            ui.label("Max Tokens:");
+            ui.add(
+                egui::DragValue::new(&mut draft.ai.max_tokens)
+                    .clamp_range(128..=131_072)
+                    .speed(128.0),
+            )
+            .on_hover_text("Maximum generated tokens per turn (Ollama options.num_predict).");
+            ui.end_row();
         });
 
     ui.add_space(6.0);
