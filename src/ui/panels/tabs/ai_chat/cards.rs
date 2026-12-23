@@ -426,10 +426,7 @@ impl CCslipsApp {
                                 let header_text = if step.summary.is_empty() {
                                     format!("T{} Step {}", step.turn, step_in_turn)
                                 } else {
-                                    format!(
-                                        "T{} Step {} {}",
-                                        step.turn, step_in_turn, step.summary
-                                    )
+                                    format!("T{} Step {} {}", step.turn, step_in_turn, step.summary)
                                 };
                                 ui.label(
                                     egui::RichText::new(header_text)
@@ -466,12 +463,13 @@ impl CCslipsApp {
                                         // Render each `[P#]` index entry with a hover tooltip showing its first 120 chars.
                                         for line in step.detail.lines() {
                                             let trimmed = line.trim();
-                                            let matched_preview = step.previews.iter().find_map(
-                                                |(id, preview)| {
+                                            let matched_preview =
+                                                step.previews.iter().find_map(|(id, preview)| {
                                                     let tag = format!("[{}]", id);
-                                                    trimmed.starts_with(&tag).then_some(preview.as_str())
-                                                },
-                                            );
+                                                    trimmed
+                                                        .starts_with(&tag)
+                                                        .then_some(preview.as_str())
+                                                });
                                             let resp = ui.add(
                                                 egui::Label::new(
                                                     egui::RichText::new(line)

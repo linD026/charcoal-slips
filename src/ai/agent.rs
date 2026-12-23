@@ -8,7 +8,9 @@
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
 use crate::ai::providers::ollama::{OllamaClient, OllamaMessage};
-use crate::ai::tools::grep_para::{PREVIEW_MAX_CHARS, IndexedParagraph, index_paragraphs, parse_para_ids_arg};
+use crate::ai::tools::grep_para::{
+    IndexedParagraph, PREVIEW_MAX_CHARS, index_paragraphs, parse_para_ids_arg,
+};
 use crate::ai::tools::{find_tool, tool_schemas_excluding};
 use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, TokenUsage};
 use crate::config::AiConfig;
@@ -283,9 +285,16 @@ fn execute_unified_tool(
         }
         agent_ctx.listed_paras = true;
         if paragraphs.is_empty() {
-            return ("(no prose paragraphs found in active file)".to_string(), None, Vec::new());
+            return (
+                "(no prose paragraphs found in active file)".to_string(),
+                None,
+                Vec::new(),
+            );
         }
-        let lines: Vec<String> = paragraphs.iter().map(IndexedParagraph::index_line).collect();
+        let lines: Vec<String> = paragraphs
+            .iter()
+            .map(IndexedParagraph::index_line)
+            .collect();
         let previews: Vec<(String, String)> = paragraphs
             .iter()
             .map(|p| (p.id.clone(), p.preview(PREVIEW_MAX_CHARS)))
@@ -320,7 +329,11 @@ fn execute_unified_tool(
                 ));
             }
         }
-        return (sections.join("\n\n"), Some(spec.followup_prompt), Vec::new());
+        return (
+            sections.join("\n\n"),
+            Some(spec.followup_prompt),
+            Vec::new(),
+        );
     }
 
     (

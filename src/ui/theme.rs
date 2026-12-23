@@ -104,13 +104,7 @@ pub fn pill_badge(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool) 
 }
 
 /// Renders a rounded pill badge with an explanatory hover tooltip.
-pub fn pill_badge_tip(
-    ui: &mut egui::Ui,
-    text: &str,
-    fg: egui::Color32,
-    mono: bool,
-    tooltip: &str,
-) {
+pub fn pill_badge_tip(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool, tooltip: &str) {
     pill_badge(ui, text, fg, mono).on_hover_text(tooltip);
 }
 

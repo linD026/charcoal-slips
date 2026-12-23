@@ -65,11 +65,7 @@ impl IndexedParagraph {
 
     /// Returns the first `max_chars` characters of single-line text for UI hover previews.
     pub fn preview(&self, max_chars: usize) -> String {
-        let single_line = self
-            .text
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let single_line = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
         if single_line.chars().count() <= max_chars {
             single_line
         } else {
@@ -202,11 +198,7 @@ fn parse_section_heading(trimmed: &str) -> Option<String> {
         let Some(after_brace) = rest.strip_prefix('{') else {
             continue;
         };
-        let title = after_brace
-            .split('}')
-            .next()
-            .unwrap_or(after_brace)
-            .trim();
+        let title = after_brace.split('}').next().unwrap_or(after_brace).trim();
         if !title.is_empty() {
             return Some(title.to_string());
         }

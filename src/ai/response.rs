@@ -55,9 +55,12 @@ pub fn parse_assistant_response(summary: &str) -> ParsedResponse<'_> {
 
     // Separate any introductory prose (e.g., greeting/summary) from `Errors found:`.
     let err_split = ERROR_MARKERS.iter().find_map(|m| {
-        before_improved
-            .find(m)
-            .map(|idx| (before_improved[..idx].trim(), before_improved[idx + m.len()..].trim()))
+        before_improved.find(m).map(|idx| {
+            (
+                before_improved[..idx].trim(),
+                before_improved[idx + m.len()..].trim(),
+            )
+        })
     });
     let (intro, errors) = match err_split {
         Some((i, e)) => (i, e),
