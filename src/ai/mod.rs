@@ -81,6 +81,8 @@ pub struct AgentStep {
     pub kind: AgentStepKind,
     pub summary: String,
     pub detail: String,
+    /// Optional `(id, preview)` pairs for UI hover tooltips (e.g., `list_paras` `[P#]` lines).
+    pub previews: Vec<(String, String)>,
     pub duration_ms: u64,
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
@@ -99,10 +101,17 @@ impl AgentStep {
             kind,
             summary: summary.into(),
             detail: detail.into(),
+            previews: Vec::new(),
             duration_ms: 0,
             prompt_tokens: 0,
             completion_tokens: 0,
         }
+    }
+
+    /// Attaches per-item hover previews (used by `list_paras`).
+    pub fn with_previews(mut self, previews: Vec<(String, String)>) -> Self {
+        self.previews = previews;
+        self
     }
 
     /// Attaches wall-clock duration and token counts measured for this step.
@@ -120,7 +129,16 @@ impl AgentStep {
 
     /// Approximate heap bytes owned by this step (for `RightTab::Monitor`).
     pub fn approx_bytes(&self) -> usize {
-        size_of::<Self>() + self.summary.capacity() + self.detail.capacity()
+        let preview_bytes: usize = self
+            .previews
+            .iter()
+            .map(|(id, p)| id.capacity() + p.capacity())
+            .sum();
+        size_of::<Self>()
+            + self.summary.capacity()
+            + self.detail.capacity()
+            + self.previews.capacity() * size_of::<(String, String)>()
+            + preview_bytes
     }
 }
 
@@ -133,8 +151,6 @@ pub struct TokenUsage {
     pub load_duration_ms: u64,
     pub eval_duration_ms: u64,
     pub turns_used: usize,
-    pub fetched_prev: bool,
-    pub fetched_next: bool,
     pub model: String,
     pub endpoint: String,
 }

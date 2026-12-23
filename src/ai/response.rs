@@ -72,13 +72,13 @@ pub fn parse_assistant_response(summary: &str) -> ParsedResponse<'_> {
 }
 
 /// Collects all candidate source passages provided to the AI during this run
-/// (editor selection plus any paragraphs returned by `grep_para`).
-pub fn collect_diff_candidates(entry: &ChatEntry) -> Vec<(&'static str, &str)> {
+/// (editor selection plus any `[Paragraph P#]` blocks returned by `grep_para`).
+pub fn collect_diff_candidates(entry: &ChatEntry) -> Vec<(String, &str)> {
     let mut candidates = Vec::new();
     if let Some(ref sel) = entry.selection
         && !sel.text.trim().is_empty()
     {
-        candidates.push(("Selection", sel.text.as_str()));
+        candidates.push(("Selection".to_string(), sel.text.as_str()));
     }
     for step in &entry.steps {
         if step.kind == AgentStepKind::Tool && step.summary == "grep_para" {
@@ -91,16 +91,16 @@ pub fn collect_diff_candidates(entry: &ChatEntry) -> Vec<(&'static str, &str)> {
 /// Picks the candidate source text with the highest word-set Jaccard overlap with `improved`.
 /// Returns `None` when no candidate reaches [`MIN_DIFF_JACCARD_OVERLAP`].
 pub fn pick_best_diff_source<'a>(
-    candidates: &[(&'static str, &'a str)],
+    candidates: &[(String, &'a str)],
     improved: &str,
-) -> Option<(&'static str, &'a str)> {
+) -> Option<(String, &'a str)> {
     let improved_words = normalized_word_set(improved);
     if improved_words.is_empty() {
         return None;
     }
 
-    let mut best: Option<(f32, &'static str, &'a str)> = None;
-    for &(label, text) in candidates {
+    let mut best: Option<(f32, &str, &'a str)> = None;
+    for (label, text) in candidates {
         let src_words = normalized_word_set(text);
         if src_words.is_empty() {
             continue;
@@ -113,10 +113,10 @@ pub fn pick_best_diff_source<'a>(
             0.0
         };
         if score >= MIN_DIFF_JACCARD_OVERLAP && best.is_none_or(|(b, _, _)| score > b) {
-            best = Some((score, label, text));
+            best = Some((score, label.as_str(), *text));
         }
     }
-    best.map(|(_, label, text)| (label, text))
+    best.map(|(_, label, text)| (label.to_string(), text))
 }
 
 fn normalized_word_set(text: &str) -> HashSet<String> {
@@ -148,21 +148,21 @@ mod tests {
     }
 
     #[test]
-    fn picks_grep_para_previous_paragraph_when_improved_text_matches_it() {
-        let tool_out = "[Previous Paragraph]\nTraditional testing tools often fail to scale across large kernels.\n\n[Next Paragraph]\nOur evaluation measures throughput on real workloads.";
+    fn picks_grep_para_paragraph_id_when_improved_text_matches_it() {
+        let tool_out = "[Paragraph P4]\nTraditional testing tools often fail to scale across large kernels.\n\n[Paragraph P5]\nOur evaluation measures throughput on real workloads.";
         let parsed = parse_grep_para_sections(tool_out);
         assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].0, "Previous Paragraph");
-        assert_eq!(parsed[1].0, "Next Paragraph");
+        assert_eq!(parsed[0].0, "Paragraph P4");
+        assert_eq!(parsed[1].0, "Paragraph P5");
 
         let selection = "Static analysis tools detect semantic bugs using compiler passes.";
-        let mut candidates = vec![("Selection", selection)];
+        let mut candidates = vec![("Selection".to_string(), selection)];
         candidates.extend(parsed);
 
-        let improved_prev =
+        let improved_p4 =
             "Traditional testing tools often fail to scale effectively across large kernels.";
-        let picked = pick_best_diff_source(&candidates, improved_prev).unwrap();
-        assert_eq!(picked.0, "Previous Paragraph");
+        let picked = pick_best_diff_source(&candidates, improved_p4).unwrap();
+        assert_eq!(picked.0, "Paragraph P4");
         assert!(picked.1.contains("Traditional testing"));
 
         let unrelated = "Completely different sentence about weather forecasts tomorrow.";

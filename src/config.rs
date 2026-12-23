@@ -89,7 +89,7 @@ pub struct ThemeConfig {
 
 // --- Existing Configs ---
 fn default_ai_max_turns() -> usize {
-    3
+    5
 }
 
 fn default_ai_num_ctx() -> usize {

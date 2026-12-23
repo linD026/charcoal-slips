@@ -12,11 +12,13 @@ Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat.rs`, `src/ui/windows/too
    - `AgentContext::with_history` must explicitly mark `[Conversation History]` and `[Current Request]` and protect both `system` (index `0`) and `current_user_idx` during `trim_to_budget()`.
    - Combine tool output and `[Next Step Guideline]` into one structured `assistant` message rather than injecting a synthetic `user` role turn.
 3. **Unified Tools Registry (`src/ai/tools/`):**
-   - Represent both executable context tools (`grep_para`, `has_executor: true`) and prompt-only skills (`grammar`, `has_executor: false`) as `ToolSpec` entries under `src/ai/tools/`.
+   - Represent executable context tools (`list_paras`, `grep_para`, `has_executor: true`) and prompt-only skills (`grammar`, `has_executor: false`) as `ToolSpec` entries under `src/ai/tools/`.
    - Each `ToolSpec` must define a compact `guideline` (embedded in `build_chat_system_prompt` via `tool_guidelines_block()`) and a `followup_prompt` (attached after tool output, or in place of execution when `!has_executor`).
    - Only permit registered tools; reject unknown tool calls.
-4. **Exclude LaTeX Comments in `grep_para`:**
-   - `grep_para` must operate on the in-memory snapshot, strip full-line and unescaped inline `%` comments (reusing `autocomplete::latex_index::is_escaped_byte`), and stop at blank lines and structural commands (`\section`, `\subsection`, `\begin{...}`, `\end{...}`, etc.).
+4. **Global Paragraph Indexing (`list_paras` → `grep_para`) & Comment Rules:**
+   - `list_paras` indexes the active in-memory snapshot top-to-bottom as `[P#] (Section, Lstart-Lend) [SELECTED]` and populates `AgentStep::previews` (120-char hover tooltips in the debug UI).
+   - `grep_para` fetches full text by `ids` (`["P4", "P5"]`) and formats `[Paragraph P#]` headers reused by `src/ai/response.rs`.
+   - Both strip full-line and unescaped inline `%` comments (reusing `autocomplete::latex_index::is_escaped_byte`), join across full-line comments transparently, and stop at true blank lines and structural commands (`\section`, `\subsection`, `\begin{...}`, `\end{...}`, etc.).
 5. **Bounded Streaming, Step Metrics & UI Rendering:**
    - Use `OllamaClient::chat_stream` (NDJSON `stream: true`) and emit turn-tagged `AiEvent::Delta`, `AiEvent::Step`, and `AiEvent::Finished` with `egui_ctx.request_repaint()`.
    - Store per-turn outputs in `ChatEntry::turns: Vec<TurnOutput>` and render them grouped inside one `Assistant (<model>)` card separated by dividers and `Step N` pills.

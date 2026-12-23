@@ -462,14 +462,38 @@ impl CCslipsApp {
                                 .id_source(("ai_step_detail", entry.job_id, s_idx))
                                 .default_open(step.kind == AgentStepKind::Error)
                                 .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&step.detail)
-                                                .monospace()
-                                                .color(palette.body),
-                                        )
-                                        .wrap(true),
-                                    );
+                                    if !step.previews.is_empty() {
+                                        // Render each `[P#]` index entry with a hover tooltip showing its first 120 chars.
+                                        for line in step.detail.lines() {
+                                            let trimmed = line.trim();
+                                            let matched_preview = step.previews.iter().find_map(
+                                                |(id, preview)| {
+                                                    let tag = format!("[{}]", id);
+                                                    trimmed.starts_with(&tag).then_some(preview.as_str())
+                                                },
+                                            );
+                                            let resp = ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(line)
+                                                        .monospace()
+                                                        .color(palette.body),
+                                                )
+                                                .wrap(true),
+                                            );
+                                            if let Some(preview) = matched_preview {
+                                                resp.on_hover_text(preview);
+                                            }
+                                        }
+                                    } else {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&step.detail)
+                                                    .monospace()
+                                                    .color(palette.body),
+                                            )
+                                            .wrap(true),
+                                        );
+                                    }
                                 });
                             }
                         });
@@ -566,7 +590,7 @@ impl CCslipsApp {
                 let candidates = collect_diff_candidates(entry);
                 let matched_source = pick_best_diff_source(&candidates, improved);
                 let heading = match matched_source {
-                    Some((label, _)) => format!("Improved Text (Diff vs {}):", label),
+                    Some((ref label, _)) => format!("Improved Text (Diff vs {}):", label),
                     None => "Improved Text:".to_string(),
                 };
                 ui.label(

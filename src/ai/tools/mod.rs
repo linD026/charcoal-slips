@@ -8,6 +8,7 @@
 
 pub mod grammar;
 pub mod grep_para;
+pub mod list_paras;
 
 use serde_json::Value;
 
@@ -46,7 +47,11 @@ impl ToolSpec {
 
 /// Returns all registered unified tools (executable + prompt-only).
 pub fn all_tools() -> &'static [ToolSpec] {
-    &[grep_para::GREP_PARA_TOOL, grammar::GRAMMAR_TOOL]
+    &[
+        list_paras::LIST_PARAS_TOOL,
+        grep_para::GREP_PARA_TOOL,
+        grammar::GRAMMAR_TOOL,
+    ]
 }
 
 /// Returns tools surfaced as quick action chips in the Chat composer.

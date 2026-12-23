@@ -1,7 +1,7 @@
-//! Conversation context, deduplicated `grep_para` tracking, and budget trimming.
+//! Conversation context, deduplicated paragraph-fetch tracking, and budget trimming.
 
 use crate::ai::providers::ollama::OllamaMessage;
-use crate::ai::tools::grep_para::ParaDirection;
+use std::collections::HashSet;
 
 /// Manages message history, char budget, explicit history framing, and tool-fetch deduplication.
 pub struct AgentContext {
@@ -9,8 +9,8 @@ pub struct AgentContext {
     /// Index of the current user request anchor protected alongside `system` (index `0`).
     current_user_idx: usize,
     pub max_chars: usize,
-    pub fetched_prev: bool,
-    pub fetched_next: bool,
+    pub listed_paras: bool,
+    pub fetched_para_ids: HashSet<usize>,
 }
 
 impl AgentContext {
@@ -48,30 +48,19 @@ impl AgentContext {
             messages,
             current_user_idx,
             max_chars: max_chars.max(1024),
-            fetched_prev: false,
-            fetched_next: false,
+            listed_paras: false,
+            fetched_para_ids: HashSet::new(),
         };
         ctx.trim_to_budget();
         ctx
     }
 
-    pub fn already_fetched(&self, dir: ParaDirection) -> bool {
-        match dir {
-            ParaDirection::Prev => self.fetched_prev,
-            ParaDirection::Next => self.fetched_next,
-            ParaDirection::Both => self.fetched_prev && self.fetched_next,
-        }
+    pub fn already_fetched_id(&self, id: usize) -> bool {
+        self.fetched_para_ids.contains(&id)
     }
 
-    pub fn mark_fetched(&mut self, dir: ParaDirection) {
-        match dir {
-            ParaDirection::Prev => self.fetched_prev = true,
-            ParaDirection::Next => self.fetched_next = true,
-            ParaDirection::Both => {
-                self.fetched_prev = true;
-                self.fetched_next = true;
-            }
-        }
+    pub fn mark_fetched_id(&mut self, id: usize) {
+        self.fetched_para_ids.insert(id);
     }
 
     pub fn push_assistant(&mut self, msg: OllamaMessage) {
@@ -159,12 +148,12 @@ mod tests {
                 .contains("[Current Request]")
         );
 
-        assert!(!ctx.already_fetched(ParaDirection::Prev));
-        ctx.mark_fetched(ParaDirection::Prev);
-        assert!(ctx.already_fetched(ParaDirection::Prev));
-        assert!(!ctx.already_fetched(ParaDirection::Both));
-        ctx.mark_fetched(ParaDirection::Next);
-        assert!(ctx.already_fetched(ParaDirection::Both));
+        assert!(!ctx.already_fetched_id(4));
+        ctx.mark_fetched_id(4);
+        assert!(ctx.already_fetched_id(4));
+        assert!(!ctx.already_fetched_id(5));
+        ctx.mark_fetched_id(5);
+        assert!(ctx.already_fetched_id(5));
 
         let pad = "x".repeat(900);
         for i in 0..5 {

@@ -19,8 +19,8 @@ pub fn build_chat_system_prompt(user_system_prompt: &str, direct_tool: Option<&s
     let workflow = "\n\nWorkflow Rules (Always Follow):\n\
 - Decouple every task into explicit sequential steps: **Plan -> Action 1 -> Action 2 -> ... -> Final Response**.\n\
 - Start by briefly stating your plan (which tool(s) or reasoning steps are needed and in what order).\n\
-- Execute one distinct action per step (e.g., first gather context with `grep_para`, then apply a prompt-only tool such as `grammar`, then synthesize the next result).\n\
-- Invoke tools using structured tool/function calls only—never write tool calls such as `grep_para(...)` or `grammar()` as plain text.\n\
+- Execute one distinct action per step (e.g., first call `list_paras`, then fetch picked IDs with `grep_para`, then apply a prompt-only tool such as `grammar`, then synthesize the next result).\n\
+- Invoke tools using structured tool/function calls only—never write tool calls such as `list_paras()`, `grep_para(...)`, or `grammar()` as plain text.\n\
 - Do not repeat greetings, summaries, or outputs you already sent in earlier steps; emit only the new progress or result for the current step.\n\
 - Always finish with a non-empty, user-facing final output/result after all tool calls complete—never stop immediately after invoking a tool or leave the final response empty.\n\
 - Keep actions separate instead of combining unrelated steps into a single leap.\n\

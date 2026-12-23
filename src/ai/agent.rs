@@ -8,7 +8,7 @@
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
 use crate::ai::providers::ollama::{OllamaClient, OllamaMessage};
-use crate::ai::tools::grep_para::{ParaDirection, grep_para};
+use crate::ai::tools::grep_para::{PREVIEW_MAX_CHARS, IndexedParagraph, index_paragraphs, parse_para_ids_arg};
 use crate::ai::tools::{find_tool, tool_schemas_excluding};
 use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, TokenUsage};
 use crate::config::AiConfig;
@@ -93,6 +93,8 @@ pub fn run_agent_request(req: AgentRequest) {
     let tool_list = selection_context
         .as_ref()
         .map(|_| tool_schemas_excluding(direct_tool_name.as_deref()));
+    // Index paragraphs once lazily when the first paragraph tool is invoked.
+    let mut cached_paras: Option<Vec<IndexedParagraph>> = None;
     let mut final_text = String::new();
     let mut status = AiStatus::Done;
 
@@ -204,17 +206,11 @@ pub fn run_agent_request(req: AgentRequest) {
             let args_str = call.function.arguments.to_string();
 
             let tool_start = Instant::now();
-            let (result_text, followup_prompt) = execute_unified_tool(
-                name,
-                &call.function.arguments,
-                file_snapshot,
-                *start_char,
-                *end_char,
-                &mut agent_ctx,
-            );
+            let paras = cached_paras
+                .get_or_insert_with(|| index_paragraphs(file_snapshot, *start_char, *end_char));
+            let (result_text, followup_prompt, previews) =
+                execute_unified_tool(name, &call.function.arguments, paras, &mut agent_ctx);
             let tool_ms = tool_start.elapsed().as_millis() as u64;
-            usage.fetched_prev = agent_ctx.fetched_prev;
-            usage.fetched_next = agent_ctx.fetched_next;
 
             // Record tool call and output together as a single step.
             let combined_detail = if args_str.trim().is_empty() || args_str.trim() == "{}" {
@@ -224,6 +220,7 @@ pub fn run_agent_request(req: AgentRequest) {
             };
             emit_step(
                 AgentStep::new(turn_num, AgentStepKind::Tool, name, combined_detail)
+                    .with_previews(previews)
                     .with_metrics(tool_ms, 0, 0),
                 &usage,
             );
@@ -242,17 +239,17 @@ pub fn run_agent_request(req: AgentRequest) {
 
 /// Dispatches any registered unified tool.
 ///
-/// Executable tools (e.g., `grep_para`) run against the in-memory snapshot and return
-/// `(output, Some(followup_prompt))`. Prompt-only skill tools (e.g., `grammar`) skip
-/// execution and return their `followup_prompt` directly for the next inference turn.
+/// Returns `(output_text, followup_prompt, ui_hover_previews)`.
+/// - `list_paras`: returns compact `[P#] (Section, Lstart-Lend) [SELECTED]` lines plus
+///   per-ID 120-char hover previews for the debug UI.
+/// - `grep_para`: fetches full comment-stripped text for the requested `ids` (deduplicated).
+/// - Prompt-only tools (e.g., `grammar`): skip execution and return `followup_prompt`.
 fn execute_unified_tool(
     name: &str,
     args: &serde_json::Value,
-    snapshot: &str,
-    start_char: usize,
-    end_char: usize,
+    paragraphs: &[IndexedParagraph],
     agent_ctx: &mut AgentContext,
-) -> (String, Option<&'static str>) {
+) -> (String, Option<&'static str>, Vec<(String, String)>) {
     let Some(spec) = find_tool(name) else {
         return (
             format!(
@@ -260,6 +257,7 @@ fn execute_unified_tool(
                 name
             ),
             None,
+            Vec::new(),
         );
     };
 
@@ -270,40 +268,65 @@ fn execute_unified_tool(
                 spec.name
             ),
             Some(spec.followup_prompt),
+            Vec::new(),
         );
     }
 
-    // Executable tool dispatch.
-    if spec.name == "grep_para" {
-        let raw_dir = args
-            .get("direction")
-            .and_then(|v| v.as_str())
-            .unwrap_or("both");
-        let Some(dir) = ParaDirection::parse(raw_dir) else {
+    if spec.name == "list_paras" {
+        if agent_ctx.listed_paras {
             return (
-                format!(
-                    "Invalid direction '{}'. Use 'prev', 'next', or 'both'.",
-                    raw_dir
-                ),
-                None,
-            );
-        };
-
-        if agent_ctx.already_fetched(dir) {
-            return (
-                format!("Adjacent '{}' paragraph was already fetched.", dir.label()),
+                "Paragraph index was already listed above; call `grep_para` with desired `ids`."
+                    .to_string(),
                 Some(spec.followup_prompt),
+                Vec::new(),
             );
         }
+        agent_ctx.listed_paras = true;
+        if paragraphs.is_empty() {
+            return ("(no prose paragraphs found in active file)".to_string(), None, Vec::new());
+        }
+        let lines: Vec<String> = paragraphs.iter().map(IndexedParagraph::index_line).collect();
+        let previews: Vec<(String, String)> = paragraphs
+            .iter()
+            .map(|p| (p.id.clone(), p.preview(PREVIEW_MAX_CHARS)))
+            .collect();
+        return (lines.join("\n"), Some(spec.followup_prompt), previews);
+    }
 
-        let res = grep_para(snapshot, start_char, end_char, dir);
-        agent_ctx.mark_fetched(dir);
-        return (res.format_sections(dir), Some(spec.followup_prompt));
+    if spec.name == "grep_para" {
+        let ids = parse_para_ids_arg(args);
+        if ids.is_empty() {
+            return (
+                "Missing or invalid `ids` array. Call `list_paras` first, then pass e.g. `{\"ids\": [\"P4\", \"P5\"]}`."
+                    .to_string(),
+                None,
+                Vec::new(),
+            );
+        }
+        let mut sections = Vec::new();
+        for id in ids {
+            if agent_ctx.already_fetched_id(id) {
+                sections.push(format!("[Paragraph P{}]\n(already fetched)", id));
+                continue;
+            }
+            if let Some(p) = paragraphs.iter().find(|p| p.number == id) {
+                agent_ctx.mark_fetched_id(id);
+                sections.push(p.format_block());
+            } else {
+                sections.push(format!(
+                    "[Paragraph P{}]\n(not found; valid range P1..P{})",
+                    id,
+                    paragraphs.len()
+                ));
+            }
+        }
+        return (sections.join("\n\n"), Some(spec.followup_prompt), Vec::new());
     }
 
     (
         format!("Tool '{}' has no registered handler.", spec.name),
         Some(spec.followup_prompt),
+        Vec::new(),
     )
 }
 
@@ -313,41 +336,46 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn unified_tool_dispatches_grep_para_grammar_and_rejects_unknown() {
+    fn unified_tool_lists_indexes_fetches_ids_and_rejects_unknown() {
         let mut ctx = AgentContext::with_history("sys".into(), &[], "user".into(), 4096);
-        let doc = "Prev para.\n\nSelected para.\n\nNext para.\n";
-        let start = doc.find("Selected").unwrap();
-        let end = start + "Selected para.".len();
+        let doc = "\\section{Intro}\nFirst para.\n\nSecond para.\n\nThird para.\n";
+        let start = doc.find("Second").unwrap();
+        let end = start + "Second para.".len();
+        let paras = index_paragraphs(doc, start, end);
 
-        let (bad, bad_guide) = execute_unified_tool("shell", &json!({}), doc, start, end, &mut ctx);
+        let (bad, bad_guide, _) = execute_unified_tool("shell", &json!({}), &paras, &mut ctx);
         assert!(bad.contains("not permitted"));
         assert!(bad_guide.is_none());
 
-        let (ok, ok_guide) = execute_unified_tool(
-            "grep_para",
-            &json!({ "direction": "prev" }),
-            doc,
-            start,
-            end,
-            &mut ctx,
-        );
-        assert!(ok.contains("Prev para."));
-        assert!(ok_guide.is_some());
-        assert!(ctx.fetched_prev);
-        assert!(!ctx.fetched_next);
+        let (list_out, list_guide, previews) =
+            execute_unified_tool("list_paras", &json!({}), &paras, &mut ctx);
+        assert!(list_out.contains("[P1] (Intro"));
+        assert!(list_out.contains("[P2] (Intro"));
+        assert!(list_out.contains("[SELECTED]"));
+        assert!(list_guide.is_some());
+        assert_eq!(previews.len(), 3);
+        assert_eq!(previews[0].0, "P1");
+        assert!(previews[0].1.contains("First para."));
 
-        let (dup, _) = execute_unified_tool(
+        let (fetched, ok_guide, _) = execute_unified_tool(
             "grep_para",
-            &json!({ "direction": "prev" }),
-            doc,
-            start,
-            end,
+            &json!({ "ids": ["P1", "P2"] }),
+            &paras,
             &mut ctx,
         );
+        assert!(fetched.contains("[Paragraph P1]\nFirst para."));
+        assert!(fetched.contains("[Paragraph P2]\nSecond para."));
+        assert!(ok_guide.is_some());
+        assert!(ctx.already_fetched_id(1));
+        assert!(ctx.already_fetched_id(2));
+        assert!(!ctx.already_fetched_id(3));
+
+        let (dup, _, _) =
+            execute_unified_tool("grep_para", &json!({ "ids": ["P1"] }), &paras, &mut ctx);
         assert!(dup.contains("already fetched"));
 
-        let (gram_msg, gram_guide) =
-            execute_unified_tool("grammar", &json!({}), doc, start, end, &mut ctx);
+        let (gram_msg, gram_guide, _) =
+            execute_unified_tool("grammar", &json!({}), &paras, &mut ctx);
         assert!(gram_msg.contains("no executor"));
         assert!(gram_guide.unwrap().contains("Improved Text:"));
     }

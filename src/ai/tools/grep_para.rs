@@ -1,129 +1,175 @@
-//! Read-only adjacent paragraph extractor (`grep_para`) for the restricted AI index agent.
+//! Read-only global paragraph indexer and ID-based extractor (`grep_para`).
 //!
 //! Operates strictly on the in-memory editor snapshot, strips all LaTeX `%` comments
-//! (reusing [`crate::autocomplete::latex_index::is_escaped_byte`]), and stops paragraph
-//! boundaries at blank lines as well as LaTeX structural commands (`\section`, `\subsection`,
-//! `\begin{...}`, `\end{...}`, etc.).
+//! (reusing [`crate::autocomplete::latex_index::is_escaped_byte`]), joins across
+//! full-line comments transparently, and splits paragraphs on true blank lines and
+//! LaTeX structural commands (`\section`, `\subsection`, `\begin{...}`, `\end{...}`).
 
 use super::ToolSpec;
 use crate::autocomplete::latex_index::is_escaped_byte;
 use serde_json::{Value, json};
 
 const MAX_PARAGRAPH_CHARS: usize = 2400;
+/// Maximum characters shown in the UI hover preview for each indexed `[P#]` entry.
+pub const PREVIEW_MAX_CHARS: usize = 120;
+/// Canonical prefix used in formatted `grep_para` outputs and parsed by `src/ai/response.rs`.
+pub const PARAGRAPH_HEADER_PREFIX: &str = "[Paragraph ";
 
-/// Canonical section headers shared by `grep_para` formatting and response diff parsing.
-pub const PREV_HEADER: &str = "[Previous Paragraph]";
-pub const NEXT_HEADER: &str = "[Next Paragraph]";
-pub const NONE_SENTINEL: &str = "(none in current section)";
-
-/// Unified [`ToolSpec`] for the read-only executable `grep_para` context tool.
+/// Unified [`ToolSpec`] for fetching full comment-stripped paragraphs by ID (`P1`, `P2`, ...).
 pub const GREP_PARA_TOOL: ToolSpec = ToolSpec {
     name: "grep_para",
-    label: "Paragraph Context",
-    tooltip: "Reads adjacent non-comment paragraphs around the selected LaTeX text.",
-    description: "Retrieve the immediately preceding and/or following non-comment paragraph surrounding the selected LaTeX text.",
-    guideline: "Call when surrounding paragraphs help verify transitions, pronouns, terminology, or logical flow around a selection.",
-    followup_prompt: "Use the retrieved adjacent paragraph(s) to verify transitions, pronoun references, terminology, and logical flow. Do not re-fetch the same direction; proceed to answer the user's request.",
+    label: "Paragraph Fetch",
+    tooltip: "Fetches full non-comment text for specific paragraph IDs returned by list_paras.",
+    description: "Retrieve the full non-comment LaTeX text for one or more paragraph IDs (e.g., [\"P4\", \"P5\"]) listed by `list_paras`.",
+    guideline: "First call `list_paras` to see the numbered paragraph map and `[SELECTED]` marker, then call `grep_para` with the exact `ids` you need (e.g., [\"P4\", \"P5\"] for previous + selected).",
+    followup_prompt: "Use the retrieved paragraph(s) to reason about transitions, pronouns, terminology, grammar, or logical flow. Do not re-fetch the same paragraph IDs; proceed to the next step or final response.",
     has_executor: true,
     stateless_by_default: false,
-    requires_selection: true,
+    requires_selection: false,
     schema_fn: grep_para_tool_schema,
 };
 
-/// Direction requested by the agent when calling `grep_para`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ParaDirection {
-    Prev,
-    Next,
-    Both,
+/// One comment-stripped prose paragraph discovered in top-to-bottom document order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexedParagraph {
+    /// 1-based paragraph number (`1`, `2`, ...).
+    pub number: usize,
+    /// Stable ID string (`"P1"`, `"P2"`, ...).
+    pub id: String,
+    /// Nearest enclosing section/subsection heading title (or `"Document"` if none precedes it).
+    pub section: String,
+    /// 1-indexed inclusive starting line number in the editor snapshot.
+    pub start_line: usize,
+    /// 1-indexed inclusive ending line number in the editor snapshot.
+    pub end_line: usize,
+    /// Cleaned paragraph text with `%` comments stripped and capped at [`MAX_PARAGRAPH_CHARS`].
+    pub text: String,
+    /// `true` when this paragraph overlaps the active editor selection span.
+    pub is_selected: bool,
 }
 
-impl ParaDirection {
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "prev" | "previous" | "before" => Some(Self::Prev),
-            "next" | "after" => Some(Self::Next),
-            "both" => Some(Self::Both),
-            _ => None,
+impl IndexedParagraph {
+    /// Compact index line sent to the model (e.g., `"[P5] (Method, L22-L26) [SELECTED]"`).
+    pub fn index_line(&self) -> String {
+        let range = if self.start_line == self.end_line {
+            format!("L{}", self.start_line)
+        } else {
+            format!("L{}-L{}", self.start_line, self.end_line)
+        };
+        if self.is_selected {
+            format!("[{}] ({}, {}) [SELECTED]", self.id, self.section, range)
+        } else {
+            format!("[{}] ({}, {})", self.id, self.section, range)
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Prev => "prev",
-            Self::Next => "next",
-            Self::Both => "both",
+    /// Returns the first `max_chars` characters of single-line text for UI hover previews.
+    pub fn preview(&self, max_chars: usize) -> String {
+        let single_line = self
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if single_line.chars().count() <= max_chars {
+            single_line
+        } else {
+            let mut out: String = single_line.chars().take(max_chars).collect();
+            out.push('…');
+            out
         }
+    }
+
+    /// Formats this paragraph with the canonical header consumed by [`parse_grep_para_sections`].
+    pub fn format_block(&self) -> String {
+        format!("{}{}]\n{}", PARAGRAPH_HEADER_PREFIX, self.id, self.text)
     }
 }
 
-/// Comment-stripped adjacent paragraphs around a selected span.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GrepParaResult {
-    pub prev: Option<String>,
-    pub next: Option<String>,
-}
-
-impl GrepParaResult {
-    /// Formats retrieved paragraphs using canonical headers consumed by both the model
-    /// and [`parse_grep_para_sections`].
-    pub fn format_sections(&self, direction: ParaDirection) -> String {
-        let mut sections = Vec::new();
-        if matches!(direction, ParaDirection::Prev | ParaDirection::Both) {
-            let body = self.prev.as_deref().unwrap_or(NONE_SENTINEL);
-            sections.push(format!("{}\n{}", PREV_HEADER, body));
-        }
-        if matches!(direction, ParaDirection::Next | ParaDirection::Both) {
-            let body = self.next.as_deref().unwrap_or(NONE_SENTINEL);
-            sections.push(format!("{}\n{}", NEXT_HEADER, body));
-        }
-        sections.join("\n\n")
-    }
-}
-
-/// Extracts non-empty `[Previous Paragraph]` and `[Next Paragraph]` sections from
-/// formatted `grep_para` tool output, skipping [`NONE_SENTINEL`] placeholders.
-pub fn parse_grep_para_sections(detail: &str) -> Vec<(&'static str, &str)> {
-    let mut out = Vec::new();
-    let markers = [
-        (PREV_HEADER, "Previous Paragraph"),
-        (NEXT_HEADER, "Next Paragraph"),
-    ];
-    for (header, label) in markers {
-        if let Some(pos) = detail.find(header) {
-            let after = detail[pos + header.len()..].trim_start_matches(['\r', '\n']);
-            let next_prev = after.find(&format!("\n{}", PREV_HEADER));
-            let next_next = after.find(&format!("\n{}", NEXT_HEADER));
-            let end = next_prev.into_iter().chain(next_next).min().unwrap_or(after.len());
-            let body = after[..end].trim();
-            if !body.is_empty() && !body.starts_with(NONE_SENTINEL) {
-                out.push((label, body));
-            }
-        }
-    }
-    out
-}
-
-/// Ollama tool schema describing `grep_para`.
+/// Ollama tool schema describing ID-based `grep_para`.
 pub fn grep_para_tool_schema() -> Value {
     json!({
         "type": "function",
         "function": {
             "name": "grep_para",
-            "description": "Retrieve the immediately preceding and/or following non-comment paragraph surrounding the selected LaTeX text for reasoning about transitions, pronouns, terminology, and flow.",
+            "description": GREP_PARA_TOOL.description,
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "direction": {
-                        "type": "string",
-                        "enum": ["prev", "next", "both"],
-                        "description": "Which adjacent paragraph(s) to retrieve."
+                    "ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Paragraph IDs from `list_paras` to fetch (e.g., [\"P4\", \"P5\"])."
                     }
                 },
-                "required": ["direction"]
+                "required": ["ids"]
             }
         }
     })
+}
+
+/// Parses a paragraph ID string like `"P4"`, `"p4"`, or `"4"` into its 1-based number.
+pub fn parse_para_id(raw: &str) -> Option<usize> {
+    let trimmed = raw.trim();
+    let digits = trimmed
+        .strip_prefix('P')
+        .or_else(|| trimmed.strip_prefix('p'))
+        .unwrap_or(trimmed);
+    let num: usize = digits.parse().ok()?;
+    (num > 0).then_some(num)
+}
+
+/// Extracts paragraph IDs from a JSON `ids` array (accepting strings like `"P4"` or integers like `4`).
+pub fn parse_para_ids_arg(args: &Value) -> Vec<usize> {
+    let Some(arr) = args.get("ids").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let parsed = if let Some(s) = item.as_str() {
+            parse_para_id(s)
+        } else if let Some(n) = item.as_u64() {
+            usize::try_from(n).ok().filter(|&v| v > 0)
+        } else {
+            None
+        };
+        if let Some(num) = parsed
+            && !out.contains(&num)
+        {
+            out.push(num);
+        }
+    }
+    out
+}
+
+/// Parses `[Paragraph P#]` blocks from formatted `grep_para` output so `src/ai/response.rs`
+/// can match `Improved Text:` diffs against the actual retrieved paragraph(s).
+pub fn parse_grep_para_sections(detail: &str) -> Vec<(String, &str)> {
+    let mut out = Vec::new();
+    let mut search_from = 0usize;
+
+    while let Some(rel) = detail[search_from..].find(PARAGRAPH_HEADER_PREFIX) {
+        let hdr_start = search_from + rel;
+        let id_start = hdr_start + PARAGRAPH_HEADER_PREFIX.len();
+        let Some(rel_close) = detail[id_start..].find(']') else {
+            break;
+        };
+        let id_end = id_start + rel_close;
+        let id = detail[id_start..id_end].trim();
+        let body_start = detail[id_end + 1..]
+            .find('\n')
+            .map(|i| id_end + 1 + i + 1)
+            .unwrap_or(detail.len());
+        let body_end = detail[body_start..]
+            .find(&format!("\n{}", PARAGRAPH_HEADER_PREFIX))
+            .map(|i| body_start + i)
+            .unwrap_or(detail.len());
+        let body = detail[body_start..body_end].trim();
+        if !id.is_empty() && !body.is_empty() {
+            out.push((format!("Paragraph {}", id), body));
+        }
+        search_from = body_end;
+    }
+    out
 }
 
 /// Strips unescaped `% ...` LaTeX comments from a single line.
@@ -135,6 +181,37 @@ fn strip_line_comment(line: &str) -> &str {
         }
     }
     line
+}
+
+/// Returns `Some(title)` when a line starts a sectioning command (`\section{Title}`, etc.).
+fn parse_section_heading(trimmed: &str) -> Option<String> {
+    const HEADINGS: &[&str] = &[
+        "\\part",
+        "\\chapter",
+        "\\section",
+        "\\subsection",
+        "\\subsubsection",
+        "\\paragraph",
+        "\\subparagraph",
+    ];
+    for prefix in HEADINGS {
+        let Some(rest) = trimmed.strip_prefix(prefix) else {
+            continue;
+        };
+        let rest = rest.strip_prefix('*').unwrap_or(rest).trim_start();
+        let Some(after_brace) = rest.strip_prefix('{') else {
+            continue;
+        };
+        let title = after_brace
+            .split('}')
+            .next()
+            .unwrap_or(after_brace)
+            .trim();
+        if !title.is_empty() {
+            return Some(title.to_string());
+        }
+    }
+    None
 }
 
 /// Returns `true` when a comment-stripped line is a LaTeX structural boundary.
@@ -208,30 +285,29 @@ fn extract_paragraph_range(cleaned_lines: &[&str], start: usize, end: usize) -> 
     }
 }
 
-/// Extracts the previous and/or next non-comment paragraph around `[start_char..end_char]`.
+/// Indexes all non-empty, comment-stripped prose paragraphs in `snapshot` from top to bottom.
 ///
-/// Full-line comments (`% this is comment`) and inline trailing comments are excluded,
-/// and paragraph collection stops at blank lines or structural LaTeX commands.
-pub fn grep_para(
+/// Marks any paragraph overlapping `[start_char..end_char]` with `is_selected = true`.
+/// Full-line `%` comments are joined across transparently; structural commands (`\section`,
+/// `\begin{...}`, `\end{...}`) and true blank lines split paragraphs and update `section`.
+pub fn index_paragraphs(
     snapshot: &str,
     start_char: usize,
     end_char: usize,
-    direction: ParaDirection,
-) -> GrepParaResult {
+) -> Vec<IndexedParagraph> {
     if snapshot.is_empty() {
-        return GrepParaResult::default();
+        return Vec::new();
     }
 
     let raw_lines: Vec<&str> = snapshot.split_inclusive('\n').collect();
     if raw_lines.is_empty() {
-        return GrepParaResult::default();
+        return Vec::new();
     }
 
     let cleaned: Vec<&str> = raw_lines
         .iter()
         .map(|l| strip_line_comment(l.trim_end_matches(['\r', '\n'])))
         .collect();
-    // Distinguish full-line `%` comments (ignored/joined across) from true blank lines (paragraph breaks).
     let comment_only: Vec<bool> = raw_lines
         .iter()
         .zip(cleaned.iter())
@@ -244,86 +320,57 @@ pub fn grep_para(
     let sel_end_char = end_char.saturating_sub(1).max(start_char);
     let sel_end_line = char_to_line_index(&raw_lines, sel_end_char);
 
-    let prev = if matches!(direction, ParaDirection::Prev | ParaDirection::Both) {
-        // Expand to the start of the selected paragraph first, stopping at blank/structural lines.
-        let mut cur_para_start = sel_start_line;
-        while cur_para_start > 0
-            && !is_boundary_line(
-                cleaned[cur_para_start - 1],
-                comment_only[cur_para_start - 1],
-            )
-        {
-            cur_para_start -= 1;
-        }
-        // Walk past blank lines and comments; stop immediately if a structural line blocks us.
-        let mut idx = cur_para_start;
-        let mut blocked = false;
-        while idx > 0 {
-            let line = cleaned[idx - 1].trim();
-            if line.is_empty() {
-                idx -= 1;
-                continue;
-            }
-            if is_structural_line(line) {
-                blocked = true;
-            }
-            break;
-        }
-        if blocked || idx == 0 {
-            None
-        } else {
-            let prev_end = idx - 1;
-            let mut prev_start = prev_end;
-            while prev_start > 0
-                && !is_boundary_line(cleaned[prev_start - 1], comment_only[prev_start - 1])
-            {
-                prev_start -= 1;
-            }
-            extract_paragraph_range(&cleaned, prev_start, prev_end)
-        }
-    } else {
-        None
-    };
+    let mut result = Vec::new();
+    let mut current_section = "Document".to_string();
+    let mut idx = 0usize;
 
-    let next = if matches!(direction, ParaDirection::Next | ParaDirection::Both) {
-        // Expand to the end of the selected paragraph first, stopping at blank/structural lines.
-        let mut cur_para_end = sel_end_line;
-        while cur_para_end + 1 < cleaned.len()
-            && !is_boundary_line(cleaned[cur_para_end + 1], comment_only[cur_para_end + 1])
-        {
-            cur_para_end += 1;
+    while idx < cleaned.len() {
+        if comment_only[idx] {
+            idx += 1;
+            continue;
         }
-        // Walk past blank lines and comments; stop immediately if a structural line blocks us.
-        let mut idx = cur_para_end + 1;
-        let mut blocked = false;
-        while idx < cleaned.len() {
-            let line = cleaned[idx].trim();
-            if line.is_empty() {
-                idx += 1;
-                continue;
-            }
-            if is_structural_line(line) {
-                blocked = true;
-            }
-            break;
+        let trimmed = cleaned[idx].trim();
+        if trimmed.is_empty() {
+            idx += 1;
+            continue;
         }
-        if blocked || idx >= cleaned.len() {
-            None
-        } else {
-            let next_start = idx;
-            let mut next_end = next_start;
-            while next_end + 1 < cleaned.len()
-                && !is_boundary_line(cleaned[next_end + 1], comment_only[next_end + 1])
-            {
-                next_end += 1;
+        if is_structural_line(trimmed) {
+            if let Some(title) = parse_section_heading(trimmed) {
+                current_section = title;
             }
-            extract_paragraph_range(&cleaned, next_start, next_end)
+            idx += 1;
+            continue;
         }
-    } else {
-        None
-    };
 
-    GrepParaResult { prev, next }
+        // Collect one contiguous paragraph until the next blank/structural boundary.
+        let p_start = idx;
+        let mut p_end = idx;
+        let mut last_content_line = idx;
+        idx += 1;
+        while idx < cleaned.len() && !is_boundary_line(cleaned[idx], comment_only[idx]) {
+            p_end = idx;
+            if !comment_only[idx] && !cleaned[idx].trim().is_empty() {
+                last_content_line = idx;
+            }
+            idx += 1;
+        }
+
+        if let Some(text) = extract_paragraph_range(&cleaned, p_start, p_end) {
+            let number = result.len() + 1;
+            let overlaps = p_start <= sel_end_line && last_content_line >= sel_start_line;
+            result.push(IndexedParagraph {
+                number,
+                id: format!("P{}", number),
+                section: current_section.clone(),
+                start_line: p_start + 1,
+                end_line: last_content_line + 1,
+                text,
+                is_selected: overlaps,
+            });
+        }
+    }
+
+    result
 }
 
 #[cfg(test)]
@@ -331,72 +378,78 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grep_para_strips_comments_and_stops_at_structural_lines() {
+    fn indexes_paragraphs_top_to_bottom_joining_across_comments() {
         let doc = "\
 \\section{Intro}
 % ignored heading comment
-Previous paragraph line 1 % inline comment
-with 50\\% speedup.
+Line A % inline comment
+% full-line comment inside para 1
+Line C with 50\\% speedup.
 
-% this is comment
-Selected sentence here. % trailing comment
+% comment between paragraphs
+Second paragraph here.
 
-% another comment
-Next paragraph starts here.
 \\subsection{Details}
-Should not cross subsection boundary.
-";
-        let sel_start = doc.find("Selected sentence").unwrap();
-        let sel_end = sel_start + "Selected sentence here.".len();
-        let res = grep_para(doc, sel_start, sel_end, ParaDirection::Both);
-        assert_eq!(
-            res.prev.as_deref(),
-            Some("Previous paragraph line 1\nwith 50\\% speedup.")
-        );
-        assert_eq!(res.next.as_deref(), Some("Next paragraph starts here."));
-
-        // Selecting in the next paragraph must stop at `\subsection{Details}` going forward.
-        let next_start = doc.find("Next paragraph").unwrap();
-        let next_end = next_start + "Next paragraph starts here.".len();
-        let res_next = grep_para(doc, next_start, next_end, ParaDirection::Next);
-        assert_eq!(res_next.next, None);
-    }
-
-    #[test]
-    fn grep_para_stops_at_begin_and_end_environments() {
-        let doc = "\
+Third paragraph.
 \\begin{figure}
 caption inside figure
 \\end{figure}
-Main text paragraph.
-\\begin{table}
-inside table
-\\end{table}
+Fourth paragraph.
 ";
-        let start = doc.find("Main text").unwrap();
-        let end = start + "Main text paragraph.".len();
-        let res = grep_para(doc, start, end, ParaDirection::Both);
-        assert_eq!(res.prev, None);
-        assert_eq!(res.next, None);
+        let sel_start = doc.find("Second paragraph").unwrap();
+        let sel_end = sel_start + "Second paragraph here.".len();
+        let paras = index_paragraphs(doc, sel_start, sel_end);
+
+        // Paragraphs: P1 (Intro), P2 (Intro, selected), P3 (Details), P4 (figure body), P5 (Details).
+        assert!(paras.len() >= 4);
+        assert_eq!(paras[0].id, "P1");
+        assert_eq!(paras[0].section, "Intro");
+        assert_eq!(paras[0].text, "Line A\nLine C with 50\\% speedup.");
+        assert!(!paras[0].is_selected);
+
+        assert_eq!(paras[1].id, "P2");
+        assert!(paras[1].is_selected);
+        assert!(paras[1].index_line().contains("[SELECTED]"));
+        assert_eq!(paras[2].section, "Details");
     }
 
     #[test]
-    fn grep_para_joins_across_full_line_comments() {
-        let doc = "Line A\n% Comment B\nLine C\n\nSelected line.\n";
-        let start = doc.find("Selected").unwrap();
-        let end = start + "Selected line.".len();
-        let res = grep_para(doc, start, end, ParaDirection::Prev);
-        assert_eq!(res.prev.as_deref(), Some("Line A\nLine C"));
-    }
+    fn parses_para_ids_and_round_trips_formatted_sections() {
+        assert_eq!(parse_para_id("P4"), Some(4));
+        assert_eq!(parse_para_id("p12"), Some(12));
+        assert_eq!(parse_para_id("7"), Some(7));
+        assert_eq!(parse_para_id("0"), None);
+        assert_eq!(parse_para_id("bad"), None);
 
-    #[test]
-    fn format_and_parse_sections_round_trip_and_skip_sentinel() {
-        let res = GrepParaResult {
-            prev: Some("Prev text.".into()),
-            next: None,
+        let args = json!({ "ids": ["P4", "p5", 4, 6] });
+        assert_eq!(parse_para_ids_arg(&args), vec![4, 5, 6]);
+
+        let p4 = IndexedParagraph {
+            number: 4,
+            id: "P4".into(),
+            section: "Intro".into(),
+            start_line: 10,
+            end_line: 12,
+            text: "Fourth paragraph text.".into(),
+            is_selected: false,
         };
-        let formatted = res.format_sections(ParaDirection::Both);
+        let p5 = IndexedParagraph {
+            number: 5,
+            id: "P5".into(),
+            section: "Intro".into(),
+            start_line: 14,
+            end_line: 16,
+            text: "Fifth paragraph text.".into(),
+            is_selected: true,
+        };
+        let formatted = format!("{}\n\n{}", p4.format_block(), p5.format_block());
         let parsed = parse_grep_para_sections(&formatted);
-        assert_eq!(parsed, vec![("Previous Paragraph", "Prev text.")]);
+        assert_eq!(
+            parsed,
+            vec![
+                ("Paragraph P4".to_string(), "Fourth paragraph text."),
+                ("Paragraph P5".to_string(), "Fifth paragraph text."),
+            ]
+        );
     }
 }

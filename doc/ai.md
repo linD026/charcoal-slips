@@ -24,8 +24,9 @@ flowchart LR
 | `src/ai/chat.rs` | `ChatEntry` (holding `turns: Vec<TurnOutput>`, `tool_name`, `in_memory`, `steps`, `usage`), `ChatState`, `handle_event()`, `rebuild_memory()`, `send_chat_message()`, `run_tool()`, `rerun_entry()` (in-place replace in Chat & PMM), `refresh_models()`, and `approx_bytes()`. |
 | `src/ai/agent.rs` | Shared streaming `run_agent_request()` loop with bounded `max_turns`, unified `ToolSpec` dispatch (skipping execution when `!has_executor`), single-turn duration/token reporting (no duplicate metrics across `Reasoning` and `Response`), and live `AiEvent` streaming. |
 | `src/ai/providers/ollama.rs` | Direct blocking Ollama client modeled on Sashiko's `./ollama.rs`. Adds `ThinkMode` (`Off`, `Auto`, `Low`, `Medium`, `High` serialized as `bool` or effort string), NDJSON `chat_stream()`, `origin_from_endpoint()`, and `list_models()` (`GET {origin}/api/tags`). Never rewrites `AiConfig::url`. |
-| `src/ai/tools/mod.rs` | Unified `ToolSpec` registry combining executable context tools and prompt-only skills. Provides `all_tools()`, `chip_tools()`, `find_tool()`, `tool_schemas()`, and `tool_guidelines_block()`. |
-| `src/ai/tools/grep_para.rs` | Executable tool (`GREP_PARA_TOOL`, `has_executor: true`). Reads adjacent non-comment paragraphs (`prev`/`next`/`both`) from the in-memory snapshot, stopping at blank lines and structural LaTeX commands. |
+| `src/ai/tools/mod.rs` | Unified `ToolSpec` registry combining executable context tools (`list_paras`, `grep_para`) and prompt-only skills (`grammar`). Provides `all_tools()`, `chip_tools()`, `find_tool()`, `tool_schemas_excluding()`, and `tool_guidelines_block()`. |
+| `src/ai/tools/list_paras.rs` | Executable global paragraph indexer (`LIST_PARAS_TOOL`). Scans the active snapshot top-to-bottom and returns `[P1] (Section, Lstart-Lend) [SELECTED]` lines plus 120-char UI hover previews. |
+| `src/ai/tools/grep_para.rs` | Executable ID-based paragraph extractor (`GREP_PARA_TOOL`). Fetches full comment-stripped `[Paragraph P#]` blocks for IDs picked from `list_paras`, joining across full-line `%` comments. |
 | `src/ai/tools/grammar.rs` | Prompt-only skill tool (`GRAMMAR_TOOL`, `has_executor: false`, `stateless_by_default: true`). Skips code execution and attaches its `followup_prompt` for the next inference turn (works for both `Ctrl+I`/chip and LLM tool-calling). |
 | `src/ai/pmm/memory.rs` | Session-scoped `ConversationMemory` (PMM) bounded by `max_messages` and `max_chars`, with `clear()`, `push_turn()`, and `approx_bytes()`. |
 | `src/ai/pmm/prompts.rs` | `build_chat_system_prompt()` combining the base prompt, explicit `Workflow Rules` (`Plan -> Action 1 -> Action 2 -> ... -> Final Response`, no repeating earlier steps), and `tool_guidelines_block()`. |
@@ -61,7 +62,7 @@ flowchart LR
 | `system_prompt` | Agentic LaTeX assistant prompt | Base system prompt combined with Workflow Rules and tool guidelines. |
 | `think` | `false` | Enables reasoning mode in `OllamaRequest::think`. |
 | `think_effort` | `"off"` | `"off" | "auto" | "low" | "medium" | "high"`. |
-| `max_turns` | `3` | Maximum model turns per selection-scoped run (tools disabled on final turn). |
+| `max_turns` | `5` | Maximum model turns per selection-scoped run (tools disabled on final turn). |
 | `num_ctx` | `32768` | Passed to `options.num_ctx` and used to size `AgentContext`. |
 | `max_tokens` | `16384` | Passed to `options.num_predict`. |
 | `temperature` | `Some(0.2)` | Passed to `options.temperature`. |
