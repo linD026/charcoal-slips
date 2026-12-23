@@ -380,9 +380,7 @@ impl CCslipsApp {
             for (s_idx, step) in entry.steps.iter().enumerate() {
                 let badge_color = match step.kind {
                     AgentStepKind::Reasoning => palette.info,
-                    AgentStepKind::ToolCall => palette.warn,
-                    AgentStepKind::ToolResult => palette.succ,
-                    AgentStepKind::Response => palette.succ,
+                    AgentStepKind::Tool => palette.warn,
                     AgentStepKind::Error => palette.err,
                 };
                 ui.push_id(s_idx, |ui| {

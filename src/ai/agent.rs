@@ -148,40 +148,13 @@ pub fn run_agent_request(req: AgentRequest) {
 
         let tool_calls = resp.message.tool_calls.clone().unwrap_or_default();
         let is_final_step = tool_calls.is_empty() || is_last_turn || selection_context.is_none();
-        let has_intermediate_output = !is_final_step
-            && resp
-                .message
-                .content
-                .as_deref()
-                .is_some_and(|c| !c.trim().is_empty());
-        // Report per-turn duration/tokens once per turn (avoid double-counting across Reasoning + Response).
-        let response_carries_metrics = is_final_step || has_intermediate_output;
 
         if let Some(thinking) = resp.message.thinking.as_deref()
             && !thinking.trim().is_empty()
         {
             emit_step(
-                AgentStep {
-                    turn: turn_num,
-                    kind: AgentStepKind::Reasoning,
-                    summary: String::new(),
-                    detail: thinking.trim().to_string(),
-                    duration_ms: if response_carries_metrics {
-                        0
-                    } else {
-                        elapsed_ms
-                    },
-                    prompt_tokens: if response_carries_metrics {
-                        0
-                    } else {
-                        resp.prompt_eval_count
-                    },
-                    completion_tokens: if response_carries_metrics {
-                        0
-                    } else {
-                        resp.eval_count
-                    },
-                },
+                AgentStep::new(turn_num, AgentStepKind::Reasoning, "", thinking.trim())
+                    .with_metrics(elapsed_ms, resp.prompt_eval_count, resp.eval_count),
                 &usage,
             );
         }
@@ -192,28 +165,6 @@ pub fn run_agent_request(req: AgentRequest) {
             if !content.trim().is_empty() {
                 final_text = content.trim().to_string();
             }
-            emit_step(
-                AgentStep {
-                    turn: turn_num,
-                    kind: AgentStepKind::Response,
-                    summary: "Final".to_string(),
-                    detail: format!(
-                        "in={} out={} tokens ({} ms){}",
-                        resp.prompt_eval_count,
-                        resp.eval_count,
-                        elapsed_ms,
-                        if hit_length_limit {
-                            " [truncated: length]"
-                        } else {
-                            ""
-                        }
-                    ),
-                    duration_ms: elapsed_ms,
-                    prompt_tokens: resp.prompt_eval_count,
-                    completion_tokens: resp.eval_count,
-                },
-                &usage,
-            );
             if hit_length_limit {
                 let reason = if content.trim().is_empty() {
                     format!(
@@ -242,20 +193,7 @@ pub fn run_agent_request(req: AgentRequest) {
         if let Some(intermediate) = resp.message.content.as_deref()
             && !intermediate.trim().is_empty()
         {
-            let trimmed = intermediate.trim().to_string();
-            final_text = trimmed.clone();
-            emit_step(
-                AgentStep {
-                    turn: turn_num,
-                    kind: AgentStepKind::Response,
-                    summary: "Output".to_string(),
-                    detail: trimmed,
-                    duration_ms: elapsed_ms,
-                    prompt_tokens: resp.prompt_eval_count,
-                    completion_tokens: resp.eval_count,
-                },
-                &usage,
-            );
+            final_text = intermediate.trim().to_string();
         }
 
         let (file_snapshot, start_char, end_char) = selection_context.as_ref().unwrap();
@@ -264,10 +202,6 @@ pub fn run_agent_request(req: AgentRequest) {
         for call in tool_calls {
             let name = call.function.name.trim();
             let args_str = call.function.arguments.to_string();
-            emit_step(
-                AgentStep::new(turn_num, AgentStepKind::ToolCall, name, args_str),
-                &usage,
-            );
 
             let tool_start = Instant::now();
             let (result_text, followup_prompt) = execute_unified_tool(
@@ -282,8 +216,14 @@ pub fn run_agent_request(req: AgentRequest) {
             usage.fetched_prev = agent_ctx.fetched_prev;
             usage.fetched_next = agent_ctx.fetched_next;
 
+            // Record tool call and output together as a single step.
+            let combined_detail = if args_str.trim().is_empty() || args_str.trim() == "{}" {
+                format!("Output:\n{}", result_text)
+            } else {
+                format!("Args: {}\n\nOutput:\n{}", args_str, result_text)
+            };
             emit_step(
-                AgentStep::new(turn_num, AgentStepKind::ToolResult, name, result_text.clone())
+                AgentStep::new(turn_num, AgentStepKind::Tool, name, combined_detail)
                     .with_metrics(tool_ms, 0, 0),
                 &usage,
             );

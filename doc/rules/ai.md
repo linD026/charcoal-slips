@@ -20,7 +20,7 @@ Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat.rs`, `src/ui/windows/too
 5. **Bounded Streaming, Step Metrics & UI Rendering:**
    - Use `OllamaClient::chat_stream` (NDJSON `stream: true`) and emit turn-tagged `AiEvent::Delta`, `AiEvent::Step`, and `AiEvent::Finished` with `egui_ctx.request_repaint()`.
    - Store per-turn outputs in `ChatEntry::turns: Vec<TurnOutput>` and render them grouped inside one `Assistant (<model>)` card separated by dividers and `Step N` pills.
-   - Avoid duplicating turn duration/tokens across `Reasoning` and `Response`, use plain-English `AgentStepKind::label()` + `description()` hover tooltips, and keep per-step `Context / Details` folded by default (open only on errors).
+   - Do not log `Response` as a debug step; combine tool call + output into one `AgentStepKind::Tool` step, keep `AgentStepKind` to `Reasoning` / `Tool` / `Error`, and keep per-step `Context / Details` folded by default (open only on errors).
    - Match `Improved Text:` diffs against all run candidates (`Selection`, `Previous Paragraph`, `Next Paragraph`) rather than blindly assuming the selection.
    - Render Markdown outputs via the shared `src/ui/markdown.rs` helper.
    - Respect `AiConfig::max_turns`, disable `tools` on the final turn, and serialize `ThinkMode` (`false` / `true` / `"low" | "medium" | "high"`) cleanly.

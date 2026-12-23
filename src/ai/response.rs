@@ -81,7 +81,7 @@ pub fn collect_diff_candidates(entry: &ChatEntry) -> Vec<(&'static str, &str)> {
         candidates.push(("Selection", sel.text.as_str()));
     }
     for step in &entry.steps {
-        if step.kind == AgentStepKind::ToolResult && step.summary == "grep_para" {
+        if step.kind == AgentStepKind::Tool && step.summary == "grep_para" {
             candidates.extend(parse_grep_para_sections(&step.detail));
         }
     }

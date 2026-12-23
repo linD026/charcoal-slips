@@ -20,7 +20,7 @@ flowchart LR
 
 | File | Responsibility |
 | --- | --- |
-| `src/ai/mod.rs` | Shared types: `AiStatus` (`Running`/`Done`/`Failed`), `AgentStep`, `AgentStepKind` (`Reasoning`, `Tool Call`, `Tool Output`, `Response`, `Error` + hover `description()`), `TurnOutput`, `TokenUsage`, `SelectionContext`, and `AiEvent`. |
+| `src/ai/mod.rs` | Shared types: `AiStatus` (`Running`/`Done`/`Failed`), `AgentStep`, `AgentStepKind` (`Reasoning`, `Tool`, `Error` + hover `description()`), `TurnOutput`, `TokenUsage`, `SelectionContext`, and `AiEvent`. |
 | `src/ai/chat.rs` | `ChatEntry` (holding `turns: Vec<TurnOutput>`, `tool_name`, `in_memory`, `steps`, `usage`), `ChatState`, `handle_event()`, `rebuild_memory()`, `send_chat_message()`, `run_tool()`, `rerun_entry()` (in-place replace in Chat & PMM), `refresh_models()`, and `approx_bytes()`. |
 | `src/ai/agent.rs` | Shared streaming `run_agent_request()` loop with bounded `max_turns`, unified `ToolSpec` dispatch (skipping execution when `!has_executor`), single-turn duration/token reporting (no duplicate metrics across `Reasoning` and `Response`), and live `AiEvent` streaming. |
 | `src/ai/providers/ollama.rs` | Direct blocking Ollama client modeled on Sashiko's `./ollama.rs`. Adds `ThinkMode` (`Off`, `Auto`, `Low`, `Medium`, `High` serialized as `bool` or effort string), NDJSON `chat_stream()`, `origin_from_endpoint()`, and `list_models()` (`GET {origin}/api/tags`). Never rewrites `AiConfig::url`. |
