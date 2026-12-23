@@ -176,8 +176,8 @@ impl CCslipsApp {
                 // or oscillate the bottom composer / selection bar against `ScrollArea`.
                 ui.set_max_width((panel_max_w - 16.0).max(100.0));
                 // Keep outer row strictly height-bounded (`horizontal` + explicit left width)
-                // so `TopBottomPanel::bottom` never expands to fill the tab when a spinner shows.
-                let send_w = 56.0;
+                // so `TopBottomPanel::bottom` never expands or oscillates while typing or reloading.
+                let send_w = 52.0;
                 let left_w = (ui.available_width() - send_w - ui.spacing().item_spacing.x)
                     .max(120.0);
 
@@ -187,17 +187,21 @@ impl CCslipsApp {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             // Row 1: Provider pill + Model dropdown + Refresh/Spinner + Think selector.
-                            ui.horizontal_wrapped(|ui| {
+                            // Use deterministic `horizontal` (no `horizontal_wrapped`) so controls
+                            // never flicker between 1 and 2 lines when typing triggers repaints.
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 pill_badge(ui, "Ollama", palette.info, false);
 
+                                let model_w = (left_w - 176.0).clamp(64.0, 140.0);
                                 let current_model = self.config.ai.model.clone();
                                 egui::ComboBox::from_id_source("ai_chat_model_select")
                                     .selected_text(if current_model.is_empty() {
-                                        "Select model..."
+                                        "Model..."
                                     } else {
                                         &current_model
                                     })
-                                    .width(130.0)
+                                    .width(model_w)
                                     .show_ui(ui, |ui| {
                                         if self.chat.available_models.is_empty() {
                                             ui.label(
@@ -222,12 +226,12 @@ impl CCslipsApp {
 
                                 if self.chat.models_loading {
                                     ui.add_sized(
-                                        egui::vec2(26.0, 20.0),
-                                        egui::Spinner::new().size(16.0),
+                                        egui::vec2(24.0, 20.0),
+                                        egui::Spinner::new().size(15.0),
                                     )
                                     .on_hover_text("Loading models from Ollama (/api/tags)...");
                                 } else if ui
-                                    .add_sized(egui::vec2(26.0, 20.0), egui::Button::new("🔄"))
+                                    .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("🔄"))
                                     .on_hover_text(
                                         "Refresh available models from Ollama (/api/tags)",
                                     )
@@ -251,7 +255,7 @@ impl CCslipsApp {
                                     );
                                 egui::ComboBox::from_id_source("ai_chat_think_mode")
                                     .selected_text(mode.label())
-                                    .width(68.0)
+                                    .width(58.0)
                                     .show_ui(ui, |ui| {
                                         for opt in ThinkMode::ALL {
                                             if ui
@@ -270,7 +274,8 @@ impl CCslipsApp {
                             ui.add_space(4.0);
 
                             // Row 2: PMM pill + Clear / Tools.
-                            ui.horizontal_wrapped(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 let pmm_fg = if self.chat.memory.is_empty() {
                                     palette.muted
                                 } else {
@@ -418,17 +423,27 @@ impl CCslipsApp {
 
         ui.add_space(4.0);
 
-        let input_resp = ui.add(
-            egui::TextEdit::multiline(&mut self.chat.input)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text(if attached_sel.is_some() {
-                    "Ask about the selected text... (Enter to send, Shift+Enter for newline)"
-                } else {
-                    "Ask a question... (Enter to send, Shift+Enter for newline)"
-                }),
-        );
-        input_resp.has_focus()
-            && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift)
+        let mut enter_send = false;
+        egui::ScrollArea::vertical()
+            .id_source("ai_chat_input_scroll")
+            .max_height(72.0)
+            .show(ui, |ui| {
+                let input_resp = ui.add(
+                    egui::TextEdit::multiline(&mut self.chat.input)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text(if attached_sel.is_some() {
+                            "Ask about selection... (Enter to send)"
+                        } else {
+                            "Ask a question... (Enter to send)"
+                        }),
+                );
+                if input_resp.has_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift)
+                {
+                    enter_send = true;
+                }
+            });
+        enter_send
     }
 }
