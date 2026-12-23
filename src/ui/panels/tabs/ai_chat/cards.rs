@@ -29,7 +29,7 @@ impl CCslipsApp {
             || entry.selection.is_some()
             || entry.action_label.is_some()
         {
-            self.render_user_bubble(ui, entry, palette, msg_font_size, full_width);
+            self.render_user_bubble(ui, entry, palette, msg_font_size, full_width, actions);
             ui.add_space(6.0);
         }
 
@@ -43,6 +43,7 @@ impl CCslipsApp {
         palette: &UiPalette,
         msg_font_size: f32,
         full_width: f32,
+        actions: &mut CardActions,
     ) {
         let bubble_max_w = (full_width * 0.90).max(160.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
@@ -56,12 +57,9 @@ impl CCslipsApp {
                         .rounding(10.0)
                         .inner_margin(egui::Margin::symmetric(10.0, 8.0))
                         .show(ui, |ui| {
+                            // Single timestamp for the turn lives on the `You` bubble.
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    egui::RichText::new("You")
-                                        .strong()
-                                        .color(palette.info),
-                                );
+                                ui.label(egui::RichText::new("You").strong().color(palette.info));
                                 if let Some(ref label) = entry.action_label {
                                     pill_badge_tip(
                                         ui,
@@ -109,14 +107,29 @@ impl CCslipsApp {
                                     .rounding(6.0)
                                     .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                                     .show(ui, |ui| {
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "📎 Selection ({})",
-                                                sel.line_label()
-                                            ))
-                                            .strong()
-                                            .color(palette.info),
-                                        );
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "📎 Selection ({})",
+                                                    sel.line_label()
+                                                ))
+                                                .strong()
+                                                .color(palette.info),
+                                            );
+                                            if ui
+                                                .small_button("⮐ Jump")
+                                                .on_hover_text(
+                                                    "Scroll and highlight this selection in the editor",
+                                                )
+                                                .clicked()
+                                            {
+                                                actions.trigger_jump = Some((
+                                                    sel.file_path.clone(),
+                                                    sel.start_idx,
+                                                    sel.end_idx,
+                                                ));
+                                            }
+                                        });
                                         ui.add(
                                             egui::Label::new(
                                                 egui::RichText::new(preview)
@@ -143,7 +156,9 @@ impl CCslipsApp {
     ) {
         let visible_turns = entry.visible_turns();
         let multi = visible_turns.len() > 1;
-        let streaming_thinking = entry.joined_thinking();
+        let live_thinking = (entry.status == AiStatus::Running)
+            .then(|| entry.active_turn_thinking())
+            .flatten();
 
         egui::Frame::none()
             .fill(palette.assistant_bg)
@@ -153,15 +168,44 @@ impl CCslipsApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
-                // 1. Header row: Assistant (model) + Status + Stateless + Timestamp.
-                self.render_assistant_header(ui, entry, palette);
+                // 1. Header row: Assistant (model) + Status + Stateless / + Add to Memory.
+                self.render_assistant_header(ui, entry, palette, actions);
                 ui.add_space(6.0);
 
-                // 2. Grouped per-turn step outputs inside one Assistant card.
+                // 2. Inline live reasoning for the active turn only (moves into Debug Details when done).
+                if let Some((turn_num, think_text)) = live_thinking {
+                    pill_badge_tip(
+                        ui,
+                        &format!("T{} Reasoning (live)", turn_num),
+                        palette.info,
+                        false,
+                        AgentStepKind::Reasoning.description(),
+                    );
+                    ui.add_space(2.0);
+                    egui::Frame::none()
+                        .fill(palette.subtle_bg)
+                        .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+                        .rounding(6.0)
+                        .inner_margin(6.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(think_text)
+                                        .monospace()
+                                        .color(palette.muted),
+                                )
+                                .wrap(true),
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
+
+                // 3. Grouped per-turn step outputs inside one Assistant card.
                 let mut copy_text: Option<String> = None;
                 let mut copy_is_improved = false;
                 if visible_turns.is_empty() {
-                    if entry.status == AiStatus::Running {
+                    if entry.status == AiStatus::Running && live_thinking.is_none() {
                         ui.label(
                             egui::RichText::new("Generating response...")
                                 .size(msg_font_size)
@@ -201,17 +245,23 @@ impl CCslipsApp {
                     }
                 }
 
-                // 3. Single-line summary bar & collapsible step trace.
+                // 4. Single-line summary bar & collapsible step trace.
                 ui.add_space(8.0);
                 self.render_summary_bar(ui, entry, palette);
-                self.render_debug_details(ui, entry, &streaming_thinking, palette);
+                self.render_debug_details(ui, entry, palette);
 
-                // 4. Footer action row.
+                // 5. Footer action row (`Rerun` and `Copy` only).
                 self.render_card_footer(ui, entry, copy_text, copy_is_improved, actions);
             });
     }
 
-    fn render_assistant_header(&self, ui: &mut egui::Ui, entry: &ChatEntry, palette: &UiPalette) {
+    fn render_assistant_header(
+        &self,
+        ui: &mut egui::Ui,
+        entry: &ChatEntry,
+        palette: &UiPalette,
+        actions: &mut CardActions,
+    ) {
         ui.horizontal_wrapped(|ui| {
             let header = if entry.usage.model.trim().is_empty() {
                 "Assistant".to_string()
@@ -255,21 +305,24 @@ impl CCslipsApp {
                     "Stateless",
                     palette.muted,
                     true,
-                    "Not stored in PMM chat memory. Click '+ Add to Memory' below to include it in follow-up chats.",
+                    "Not stored in PMM chat memory.",
                 );
+                if entry.status == AiStatus::Done
+                    && ui
+                        .small_button("+ Add to Memory")
+                        .on_hover_text(
+                            "Insert this prompt and final response into PMM chat history",
+                        )
+                        .clicked()
+                {
+                    actions.add_to_memory_id = Some(entry.job_id);
+                }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    egui::RichText::new(entry.timestamp.format("%H:%M:%S").to_string())
-                        .color(palette.muted),
-                );
-            });
         });
     }
 
-    /// Renders the single-line summary bar: `Turns:X Steps:Y | Tokens In:A Out:B | ctx:<tag> | Z.Z s`.
+    /// Renders the single-line summary bar: `Turns:X Steps:Y | Token In:A Out:B | Z.Z s`.
     fn render_summary_bar(&self, ui: &mut egui::Ui, entry: &ChatEntry, palette: &UiPalette) {
-        let ctx_tag = entry.usage.context_tag();
         let duration_secs = format!("{:.1} s", entry.usage.total_duration_ms as f64 / 1000.0);
 
         egui::Frame::none()
@@ -296,21 +349,11 @@ impl CCslipsApp {
                     sep(ui);
                     ui.label(
                         egui::RichText::new(format!(
-                            "Tokens In:{} Out:{}",
+                            "Token In:{} Out:{}",
                             entry.usage.prompt_tokens, entry.usage.completion_tokens
                         ))
                         .monospace()
                         .color(palette.body),
-                    );
-                    sep(ui);
-                    ui.label(
-                        egui::RichText::new(format!("ctx:{}", ctx_tag))
-                            .monospace()
-                            .color(if ctx_tag == "none" {
-                                palette.muted
-                            } else {
-                                palette.succ
-                            }),
                     );
                     sep(ui);
                     ui.label(
@@ -322,23 +365,16 @@ impl CCslipsApp {
             });
     }
 
-    /// Renders collapsible `Steps & Debug Details` with per-step context folded by default.
-    fn render_debug_details(
-        &self,
-        ui: &mut egui::Ui,
-        entry: &ChatEntry,
-        streaming_thinking: &str,
-        palette: &UiPalette,
-    ) {
-        let has_debug = !entry.steps.is_empty() || !streaming_thinking.is_empty();
-        if !has_debug && entry.status != AiStatus::Running {
+    /// Renders collapsible `Steps & Debug Details` with per-turn `T<n> Step <k>` numbering
+    /// and per-step context folded by default.
+    fn render_debug_details(&self, ui: &mut egui::Ui, entry: &ChatEntry, palette: &UiPalette) {
+        if entry.steps.is_empty() {
             return;
         }
 
         ui.add_space(4.0);
         egui::CollapsingHeader::new(
-            egui::RichText::new(format!("Steps & Debug Details ({})", entry.steps.len()))
-                .color(palette.muted),
+            egui::RichText::new("Steps & Debug Details").color(palette.muted),
         )
         .id_source(("ai_chat_steps", entry.job_id))
         .default_open(entry.status == AiStatus::Failed)
@@ -353,31 +389,19 @@ impl CCslipsApp {
                 .monospace()
                 .color(palette.muted),
             );
-            if !streaming_thinking.is_empty() && entry.status == AiStatus::Running {
-                ui.add_space(4.0);
-                pill_badge_tip(
-                    ui,
-                    "Reasoning (live)",
-                    palette.info,
-                    false,
-                    AgentStepKind::Reasoning.description(),
-                );
-                egui::Frame::none()
-                    .fill(palette.subtle_bg)
-                    .rounding(6.0)
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(streaming_thinking)
-                                    .monospace()
-                                    .color(palette.body),
-                            )
-                            .wrap(true),
-                        );
-                    });
-            }
+
+            // Track 1-indexed step number within each turn (`T1 Step 1`, `T1 Step 2`, `T2 Step 1`).
+            let mut last_turn = 0usize;
+            let mut step_in_turn = 0usize;
+
             for (s_idx, step) in entry.steps.iter().enumerate() {
+                if step.turn != last_turn {
+                    last_turn = step.turn;
+                    step_in_turn = 1;
+                } else {
+                    step_in_turn += 1;
+                }
+
                 let badge_color = match step.kind {
                     AgentStepKind::Reasoning => palette.info,
                     AgentStepKind::Tool => palette.warn,
@@ -400,9 +424,12 @@ impl CCslipsApp {
                                     step.kind.description(),
                                 );
                                 let header_text = if step.summary.is_empty() {
-                                    format!("T{}", step.turn)
+                                    format!("T{} Step {}", step.turn, step_in_turn)
                                 } else {
-                                    format!("T{} {}", step.turn, step.summary)
+                                    format!(
+                                        "T{} Step {} {}",
+                                        step.turn, step_in_turn, step.summary
+                                    )
                                 };
                                 ui.label(
                                     egui::RichText::new(header_text)
@@ -419,7 +446,7 @@ impl CCslipsApp {
                                 if step.prompt_tokens > 0 || step.completion_tokens > 0 {
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "{} → {} tok",
+                                            "In: {}, Out: {} Token",
                                             step.prompt_tokens, step.completion_tokens
                                         ))
                                         .monospace()
@@ -460,10 +487,8 @@ impl CCslipsApp {
         actions: &mut CardActions,
     ) {
         let show_rerun = entry.status != AiStatus::Running;
-        let show_add_mem = !entry.in_memory && entry.status == AiStatus::Done;
-        let show_jump = entry.selection.is_some();
         let show_copy = copy_text.is_some();
-        if !(show_rerun || show_add_mem || show_jump || show_copy) {
+        if !(show_rerun || show_copy) {
             return;
         }
 
@@ -479,23 +504,6 @@ impl CCslipsApp {
                     .clicked()
             {
                 actions.rerun_id = Some(entry.job_id);
-            }
-            if show_add_mem
-                && ui
-                    .button("+ Add to Memory")
-                    .on_hover_text("Insert this prompt and final response into PMM chat history")
-                    .clicked()
-            {
-                actions.add_to_memory_id = Some(entry.job_id);
-            }
-            if show_jump
-                && let Some(ref sel) = entry.selection
-                && ui
-                    .button("⮐ Jump to Selection")
-                    .on_hover_text("Scroll and highlight the linked text in the editor")
-                    .clicked()
-            {
-                actions.trigger_jump = Some((sel.file_path.clone(), sel.start_idx, sel.end_idx));
             }
             if let Some(text) = copy_text {
                 let label = if copy_is_improved {

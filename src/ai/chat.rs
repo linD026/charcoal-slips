@@ -80,14 +80,23 @@ impl ChatEntry {
             .collect()
     }
 
-    /// Concatenates any non-empty live streaming thinking text across turns.
-    pub fn joined_thinking(&self) -> String {
-        self.turns
+    /// Returns the active turn's live thinking text only if that turn has not yet
+    /// recorded a completed `Reasoning` step (preventing duplicate display across turns).
+    pub fn active_turn_thinking(&self) -> Option<(usize, &str)> {
+        let turn_out = self
+            .turns
             .iter()
-            .filter(|t| !t.thinking.trim().is_empty())
-            .map(|t| t.thinking.trim())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+            .rev()
+            .find(|t| !t.thinking.trim().is_empty())?;
+        let already_logged = self
+            .steps
+            .iter()
+            .any(|s| s.kind == crate::ai::AgentStepKind::Reasoning && s.turn == turn_out.turn);
+        if already_logged {
+            None
+        } else {
+            Some((turn_out.turn, turn_out.thinking.trim()))
+        }
     }
 
     /// Approximate heap bytes owned by this entry (for `RightTab::Monitor`).
@@ -270,14 +279,6 @@ impl ChatState {
         self.entries.shrink_to(0);
         self.memory.clear();
         self.is_generating = false;
-    }
-
-    /// Clears only PMM conversation memory (keeping visible cards, marking them stateless).
-    pub fn clear_memory(&mut self) {
-        self.memory.clear();
-        for entry in &mut self.entries {
-            entry.in_memory = false;
-        }
     }
 
     /// Rebuilds PMM history in chronological order from completed `in_memory` entries.

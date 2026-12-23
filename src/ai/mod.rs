@@ -169,16 +169,6 @@ impl TokenUsage {
             .saturating_add(resp.eval_duration / 1_000_000);
     }
 
-    /// Short tag describing which adjacent paragraphs `grep_para` retrieved.
-    pub fn context_tag(&self) -> &'static str {
-        match (self.fetched_prev, self.fetched_next) {
-            (true, true) => "prev+next",
-            (true, false) => "prev",
-            (false, true) => "next",
-            (false, false) => "none",
-        }
-    }
-
     /// Approximate heap bytes owned by metadata strings.
     pub fn approx_bytes(&self) -> usize {
         self.model.capacity() + self.endpoint.capacity()

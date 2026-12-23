@@ -42,12 +42,12 @@ flowchart LR
 
 ## UI Components & Rendering
 
-- **Chat Panel (`src/ui/panels/tabs/ai_chat.rs`):**
-  - **Bottom Composer & Two-Line Controls Bar:** Auto-attached dismissible selection pill (`📎 L#–L#`), quick `chip_tools()` buttons, multi-line input (`Enter` sends, `Shift+Enter` newline). Directly below sits the two-line controls bar (`Ollama` | model dropdown | refresh | `Think:`, and `PMM: X msg` | `Clear PMM` | `Clear` | `Tools`) with a right-aligned `Send` button.
-  - **Chat Bubbles:** Right-aligned `You` bubble (with nested selection preview) and left-aligned `Assistant (<model>)` card grouping all non-empty `TurnOutput` steps (separated by thin dividers and `Step N` pills when multi-turn).
-  - **Single-Line Summary Bar:** `Turns:X Steps:Y | Tokens In:A Out:B | ctx:<tag> | Z.Z s`.
-  - **Collapsible `Steps & Debug Details`:** Displays `endpoint`, `load`, and `eval` timings, live streaming reasoning, and per-step cards with plain-English badges + hover tooltips. Each step's `Context / Details` text is **folded by default** (auto-open only on `Error`).
-  - **Footer Actions:** `↻ Rerun`, `+ Add to Memory` (for stateless `Done` cards), `⮐ Jump to Selection`, and `📋 Copy` / `📋 Copy Improved`.
+- **Chat Panel (`src/ui/panels/tabs/ai_chat/{mod,cards}.rs`):**
+  - **Bottom Composer & Two-Line Controls Bar:** Auto-attached dismissible selection pill (`📎 L#–L#`), quick `chip_tools()` buttons, multi-line input (`Enter` sends, `Shift+Enter` newline). Directly below sits the two-line controls bar (`Ollama` | model dropdown | refresh/spinner | `Think:`, and `PMM: X msg` | `Clear` | `Tools`) with a right-aligned `Send` button.
+  - **Chat Bubbles:** Right-aligned `You` bubble (single timestamp + Selection box containing `⮐ Jump` and quoted preview) and left-aligned `Assistant (<model>)` card (header with status + `Stateless` / `+ Add to Memory`, inline active-turn `Reasoning (live)` while streaming, grouped step outputs separated by thin dividers and `Step N` pills).
+  - **Single-Line Summary Bar:** `Turns:X Steps:Y | Token In:A Out:B | Z.Z s`.
+  - **Collapsible `Steps & Debug Details`:** Displays `endpoint`, `load`, and `eval` timings, and per-step cards numbered per turn (`T1 Step 1`, `T1 Step 2`, `T2 Step 1`) with `In: X, Out: Y Token` and plain-English badges (`Reasoning`, `Tool`, `Error`) + hover tooltips. Each step's `Context / Details` text is **folded by default** (auto-open only on `Error`).
+  - **Footer Actions:** `↻ Rerun` and `📋 Copy` / `📋 Copy Improved`.
   - **Smart Grammar Diff Target:** Collects `Selection` plus any `[Previous Paragraph]` / `[Next Paragraph]` blocks from `grep_para` steps, selects the closest match via word-set Jaccard overlap (`>= 0.15`), labels the heading `Improved Text (Diff vs <source>):`, and falls back to plain Markdown if no candidate matches.
 - **Shared Markdown Renderer (`src/ui/markdown.rs`):** Renders headings (`#`–`####`), fenced code blocks, blockquotes, unordered/ordered lists, horizontal rules, and inline `**bold**`, `*italic*`, `` `code` ``, and `~~strikethrough~~` spans across all assistant outputs and `Errors Found:` blocks.
 - **Tools Inspector Window (`src/ui/windows/tools.rs`):** Movable floating window (reusing `floating_window`) opened from the `Tools` button, listing every registered `ToolSpec`, type (`Executable` / `Prompt-only`), compact guideline, follow-up system prompt, JSON schema, and compiled guidelines block.
@@ -62,8 +62,8 @@ flowchart LR
 | `think` | `false` | Enables reasoning mode in `OllamaRequest::think`. |
 | `think_effort` | `"off"` | `"off" | "auto" | "low" | "medium" | "high"`. |
 | `max_turns` | `3` | Maximum model turns per selection-scoped run (tools disabled on final turn). |
-| `num_ctx` | `16384` | Passed to `options.num_ctx` and used to size `AgentContext`. |
-| `max_tokens` | `2048` | Passed to `options.num_predict`. |
+| `num_ctx` | `32768` | Passed to `options.num_ctx` and used to size `AgentContext`. |
+| `max_tokens` | `16384` | Passed to `options.num_predict`. |
 | `temperature` | `Some(0.2)` | Passed to `options.temperature`. |
 | `timeout_secs` | `300` | HTTP request timeout for `reqwest::blocking::Client`. |
 | `pmm_max_messages` | `24` | Maximum retained messages in session `ConversationMemory`. |

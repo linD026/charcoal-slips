@@ -93,11 +93,11 @@ fn default_ai_max_turns() -> usize {
 }
 
 fn default_ai_num_ctx() -> usize {
-    16_384
+    32_768
 }
 
 fn default_ai_max_tokens() -> u32 {
-    8192
+    16_384
 }
 
 fn default_ai_temperature() -> Option<f32> {

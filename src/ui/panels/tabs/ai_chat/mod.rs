@@ -269,7 +269,7 @@ impl CCslipsApp {
 
                             ui.add_space(4.0);
 
-                            // Row 2: PMM pill + Clear PMM / Clear / Tools.
+                            // Row 2: PMM pill + Clear / Tools.
                             ui.horizontal_wrapped(|ui| {
                                 let pmm_fg = if self.chat.memory.is_empty() {
                                     palette.muted
@@ -284,18 +284,10 @@ impl CCslipsApp {
                                     "Session conversation memory attached to Chat requests (bypassed by stateless tools like Grammar).",
                                 );
                                 if ui
-                                    .button("Clear PMM")
-                                    .on_hover_text(
-                                        "Reset conversation memory without clearing visible cards",
-                                    )
-                                    .clicked()
-                                {
-                                    self.chat.clear_memory();
-                                    self.append_log("[AI] 🧹 Cleared PMM conversation memory");
-                                }
-                                if ui
                                     .button("Clear")
-                                    .on_hover_text("Clear chat timeline and PMM memory")
+                                    .on_hover_text(
+                                        "Clear chat timeline and reset PMM conversation memory",
+                                    )
                                     .clicked()
                                 {
                                     self.chat.clear_all();
