@@ -325,12 +325,14 @@ fn build_memory_from_entries(
 }
 
 /// Spawns [`run_agent_request`] on a dedicated background worker thread.
+#[allow(clippy::too_many_arguments)]
 fn spawn_agent_job(
     job_id: u64,
     config: AiConfig,
     history: Vec<OllamaMessage>,
     user_prompt: String,
     selection_context: Option<(String, usize, usize)>,
+    direct_tool_name: Option<String>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
@@ -341,6 +343,7 @@ fn spawn_agent_job(
             history,
             user_prompt,
             selection_context,
+            direct_tool_name,
             tx,
             egui_ctx,
         });
@@ -448,7 +451,7 @@ pub fn rerun_entry(
         new_job_id,
         old.user_message,
         old.action_label,
-        old.tool_name,
+        old.tool_name.clone(),
         old.selection,
         old.memory_user_prompt.clone(),
         old.in_memory,
@@ -464,6 +467,7 @@ pub fn rerun_entry(
         history,
         old.memory_user_prompt,
         tool_snapshot,
+        old.tool_name,
         tx,
         egui_ctx,
     );
@@ -494,11 +498,12 @@ fn dispatch_request(
     let tool_prompt = tool.map(|t| t.followup_prompt);
     let memory_user_prompt = build_user_prompt(sel_text, &user_message, tool_prompt);
 
+    let tool_name = tool.map(|t| t.name.to_string());
     let initial = ChatEntry::new_running(
         job_id,
         user_message,
         tool.map(|t| t.label.to_string()),
-        tool.map(|t| t.name.to_string()),
+        tool_name.clone(),
         sel_meta,
         memory_user_prompt.clone(),
         in_memory,
@@ -513,6 +518,7 @@ fn dispatch_request(
         history,
         memory_user_prompt,
         tool_snapshot,
+        tool_name,
         tx,
         egui_ctx,
     );

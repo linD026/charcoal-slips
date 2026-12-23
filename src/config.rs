@@ -97,7 +97,7 @@ fn default_ai_num_ctx() -> usize {
 }
 
 fn default_ai_max_tokens() -> u32 {
-    2048
+    8192
 }
 
 fn default_ai_temperature() -> Option<f32> {

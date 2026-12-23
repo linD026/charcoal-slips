@@ -9,7 +9,7 @@ use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
 use crate::ai::providers::ollama::{OllamaClient, OllamaMessage};
 use crate::ai::tools::grep_para::{ParaDirection, grep_para};
-use crate::ai::tools::{find_tool, tool_schemas};
+use crate::ai::tools::{find_tool, tool_schemas_excluding};
 use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, TokenUsage};
 use crate::config::AiConfig;
 use eframe::egui;
@@ -26,6 +26,9 @@ pub struct AgentRequest {
     pub user_prompt: String,
     /// Optional editor file snapshot and char range enabling the `grep_para` tool.
     pub selection_context: Option<(String, usize, usize)>,
+    /// Name of a tool invoked directly by the user (e.g., `Ctrl+I` / `Grammar` chip),
+    /// excluded from Ollama's `tools` array to avoid redundant self-calls during reasoning.
+    pub direct_tool_name: Option<String>,
     pub tx: Sender<AiEvent>,
     pub egui_ctx: egui::Context,
 }
@@ -38,6 +41,7 @@ pub fn run_agent_request(req: AgentRequest) {
         history,
         user_prompt,
         selection_context,
+        direct_tool_name,
         tx,
         egui_ctx,
     } = req;
@@ -80,13 +84,15 @@ pub fn run_agent_request(req: AgentRequest) {
     // Rough char budget tied to configured `num_ctx` (~3 chars/token conservatively).
     let max_chars = config.num_ctx.saturating_mul(3).max(4096);
     let mut agent_ctx = AgentContext::with_history(
-        build_chat_system_prompt(&config.system_prompt),
+        build_chat_system_prompt(&config.system_prompt, direct_tool_name.as_deref()),
         &history,
         user_prompt,
         max_chars,
     );
 
-    let tool_list = selection_context.as_ref().map(|_| tool_schemas());
+    let tool_list = selection_context
+        .as_ref()
+        .map(|_| tool_schemas_excluding(direct_tool_name.as_deref()));
     let mut final_text = String::new();
     let mut status = AiStatus::Done;
 
@@ -182,6 +188,7 @@ pub fn run_agent_request(req: AgentRequest) {
 
         if is_final_step {
             let content = resp.message.content.clone().unwrap_or_default();
+            let hit_length_limit = resp.done_reason.as_deref() == Some("length");
             if !content.trim().is_empty() {
                 final_text = content.trim().to_string();
             }
@@ -191,8 +198,15 @@ pub fn run_agent_request(req: AgentRequest) {
                     kind: AgentStepKind::Response,
                     summary: "Final".to_string(),
                     detail: format!(
-                        "in={} out={} tokens ({} ms)",
-                        resp.prompt_eval_count, resp.eval_count, elapsed_ms
+                        "in={} out={} tokens ({} ms){}",
+                        resp.prompt_eval_count,
+                        resp.eval_count,
+                        elapsed_ms,
+                        if hit_length_limit {
+                            " [truncated: length]"
+                        } else {
+                            ""
+                        }
                     ),
                     duration_ms: elapsed_ms,
                     prompt_tokens: resp.prompt_eval_count,
@@ -200,6 +214,27 @@ pub fn run_agent_request(req: AgentRequest) {
                 },
                 &usage,
             );
+            if hit_length_limit {
+                let reason = if content.trim().is_empty() {
+                    format!(
+                        "Output truncated at max_tokens ({}) while thinking — no final answer was produced. Increase `ai.max_tokens` in Settings/config or lower Think effort.",
+                        config.max_tokens
+                    )
+                } else {
+                    format!(
+                        "Output hit max_tokens ({}) and may be incomplete. Increase `ai.max_tokens` in Settings/config or lower Think effort.",
+                        config.max_tokens
+                    )
+                };
+                emit_step(
+                    AgentStep::new(turn_num, AgentStepKind::Error, "Truncated", reason.clone()),
+                    &usage,
+                );
+                if content.trim().is_empty() {
+                    final_text = reason;
+                    status = AiStatus::Failed;
+                }
+            }
             break;
         }
 

@@ -60,9 +60,14 @@ pub fn find_tool(name: &str) -> Option<&'static ToolSpec> {
     all_tools().iter().find(|t| t.name == key)
 }
 
-/// Returns Ollama function-calling JSON schemas for all registered tools.
-pub fn tool_schemas() -> Vec<Value> {
-    all_tools().iter().map(ToolSpec::schema).collect()
+/// Returns Ollama function-calling JSON schemas for all registered tools, optionally
+/// excluding one tool name (e.g., skipping `grammar` when the user invoked it directly).
+pub fn tool_schemas_excluding(exclude: Option<&str>) -> Vec<Value> {
+    all_tools()
+        .iter()
+        .filter(|t| exclude.is_none_or(|ex| t.name != ex))
+        .map(ToolSpec::schema)
+        .collect()
 }
 
 /// Formats the compact tool list and guidelines block appended to the general system prompt.

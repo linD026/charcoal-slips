@@ -149,6 +149,9 @@ pub struct OllamaResponse {
     pub eval_count: u32,
     #[serde(default)]
     pub eval_duration: u64,
+    /// Ollama termination reason (e.g., `"stop"`, `"length"` when `num_predict` is hit).
+    #[serde(default)]
+    pub done_reason: Option<String>,
 }
 
 impl Default for OllamaMessage {
@@ -218,6 +221,8 @@ struct OllamaStreamChunk {
     eval_count: u32,
     #[serde(default)]
     eval_duration: u64,
+    #[serde(default)]
+    done_reason: Option<String>,
 }
 
 /// Extracts `scheme://host[:port]` from an endpoint URL for sibling endpoints like `/api/tags`.
@@ -416,6 +421,7 @@ impl OllamaClient {
                 assembled.prompt_eval_duration = chunk.prompt_eval_duration;
                 assembled.eval_count = chunk.eval_count;
                 assembled.eval_duration = chunk.eval_duration;
+                assembled.done_reason = chunk.done_reason;
                 break;
             }
         }

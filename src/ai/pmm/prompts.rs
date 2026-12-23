@@ -5,7 +5,11 @@ use crate::ai::tools::tool_guidelines_block;
 /// Builds the agentic workflow system prompt by combining the user's base prompt,
 /// the decoupled `plan -> action 1 -> action 2 -> ...` execution rule, and the
 /// compacted tool list & guidelines generated from `src/ai/tools/`.
-pub fn build_chat_system_prompt(user_system_prompt: &str) -> String {
+///
+/// When `direct_tool` is `Some(name)` (e.g., user clicked `Grammar` / pressed `Ctrl+I`),
+/// appends a short note so the model doesn't waste thinking tokens debating whether to
+/// invoke that already-active prompt-only tool.
+pub fn build_chat_system_prompt(user_system_prompt: &str, direct_tool: Option<&str>) -> String {
     let base = user_system_prompt.trim();
     let header = if base.is_empty() {
         "You are an expert academic LaTeX writing and research assistant."
@@ -22,7 +26,14 @@ pub fn build_chat_system_prompt(user_system_prompt: &str) -> String {
 - Keep actions separate instead of combining unrelated steps into a single leap.\n\
 - For simple direct questions that need no tools, keep the plan to one brief line and answer directly.";
     let guidelines = tool_guidelines_block();
-    format!("{}{}{}", header, workflow, guidelines)
+    let active_note = match direct_tool.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => format!(
+            "\n\n[Active Tool: {}]\nIts instructions are already included in the user request; execute them directly without invoking `{}` again.",
+            name, name
+        ),
+        None => String::new(),
+    };
+    format!("{}{}{}{}", header, workflow, guidelines, active_note)
 }
 
 /// Formats a user message for General Chat, Contextual Chat, or a tool invocation with selection.
@@ -56,12 +67,15 @@ mod tests {
 
     #[test]
     fn system_prompt_enforces_decoupled_workflow_and_includes_tools() {
-        let prompt = build_chat_system_prompt("Custom base.");
+        let prompt = build_chat_system_prompt("Custom base.", None);
         assert!(prompt.contains("Custom base."));
         assert!(prompt.contains("Plan -> Action 1 -> Action 2"));
         assert!(prompt.contains("non-empty, user-facing final output/result"));
         assert!(prompt.contains("structured tool/function calls only"));
         assert!(prompt.contains("grep_para"));
         assert!(prompt.contains("grammar"));
+
+        let direct = build_chat_system_prompt("Custom base.", Some("grammar"));
+        assert!(direct.contains("[Active Tool: grammar]"));
     }
 }
