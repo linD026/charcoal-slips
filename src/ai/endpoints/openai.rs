@@ -161,12 +161,19 @@ pub fn models_url_from_endpoint(endpoint: &str) -> Option<String> {
     }
 }
 
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
 /// Borrowed wire payload for zero-clone serialization inside `OpenAiClient::chat_stream`.
 #[derive(Serialize)]
 struct OpenAiChatBody<'a> {
     model: &'a str,
     messages: Vec<OpenAiMessageRef<'a>>,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<&'a [Value]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -304,9 +311,9 @@ fn to_ollama_response(resp: OpenAiResponse) -> Result<OllamaResponse, OllamaErro
     })
 }
 
-/// Detects whether a 400/422 response explicitly rejected the `temperature` parameter
+/// Detects whether a 400/422 response explicitly rejected `param_name`
 /// (adapted from Sashiko's `openai_common.rs`).
-pub fn rejects_temperature_parameter(status: StatusCode, body: &str) -> bool {
+fn rejects_parameter(status: StatusCode, body: &str, param_name: &str) -> bool {
     if !matches!(
         status,
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
@@ -318,7 +325,7 @@ pub fn rejects_temperature_parameter(status: StatusCode, body: &str) -> bool {
     let param = detail.and_then(|v| v["param"].as_str());
     let kind = detail.and_then(|v| v["type"].as_str());
     let code = detail.and_then(|v| v["code"].as_str());
-    if param == Some("temperature")
+    if param == Some(param_name)
         && (kind == Some("invalid_request_error") || code == Some("unsupported_parameter"))
     {
         return true;
@@ -327,12 +334,27 @@ pub fn rejects_temperature_parameter(status: StatusCode, body: &str) -> bool {
         .and_then(|v| v["message"].as_str())
         .unwrap_or(body)
         .to_ascii_lowercase();
-    msg.contains("unsupported parameter: 'temperature'")
-        || msg.contains("unsupported parameter: \"temperature\"")
-        || msg.contains("unsupported parameter: temperature")
-        || msg.contains("temperature is not supported")
-        || msg.contains("'temperature' is not supported")
-        || msg.contains("does not support temperature")
+    let needles = [
+        format!("unsupported parameter: '{param_name}'"),
+        format!("unsupported parameter: \"{param_name}\""),
+        format!("unsupported parameter: {param_name}"),
+        format!("{param_name} is not supported"),
+        format!("'{param_name}' is not supported"),
+        format!("does not support {param_name}"),
+        format!("unknown field '{param_name}'"),
+        format!("unrecognized request argument supplied: {param_name}"),
+    ];
+    needles.iter().any(|n| msg.contains(n.as_str()))
+}
+
+/// Detects whether a 400/422 response explicitly rejected the `temperature` parameter.
+pub fn rejects_temperature_parameter(status: StatusCode, body: &str) -> bool {
+    rejects_parameter(status, body, "temperature")
+}
+
+/// Detects whether a 400/422 response explicitly rejected `stream_options`.
+pub fn rejects_stream_options_parameter(status: StatusCode, body: &str) -> bool {
+    rejects_parameter(status, body, "stream_options")
 }
 
 #[derive(Debug, Default)]
@@ -592,6 +614,7 @@ pub struct OpenAiClient {
     pub think_mode: ThinkMode,
     pub timeout_secs: u64,
     temperature_unsupported: AtomicBool,
+    stream_options_unsupported: AtomicBool,
     client: Client,
 }
 
@@ -613,6 +636,7 @@ impl OpenAiClient {
             think_mode: ThinkMode::from_config(config.think, &config.think_effort),
             timeout_secs,
             temperature_unsupported: AtomicBool::new(false),
+            stream_options_unsupported: AtomicBool::new(false),
             client,
         })
     }
@@ -634,10 +658,15 @@ impl OpenAiClient {
         } else {
             None
         };
+        let stream_options = (stream && !self.stream_options_unsupported.load(Ordering::Relaxed))
+            .then_some(StreamOptions {
+                include_usage: true,
+            });
         OpenAiChatBody {
             model: &self.model,
             messages: to_openai_messages_ref(messages),
             stream,
+            stream_options,
             tools,
             temperature,
             max_tokens: self.max_tokens,
@@ -679,33 +708,38 @@ impl OpenAiClient {
         F: FnMut(&str, &str),
     {
         let mut req = self.build_chat_body(messages, tools, true);
-        let res = apply_auth(
-            self.client.post(&self.endpoint).json(&req),
-            self.api_key.as_deref(),
-        )
-        .send()
-        .map_err(|e| map_send_error(e, &self.endpoint, &self.model, self.timeout_secs, ""))?;
+        // At most one retry per optional parameter (`temperature`, `stream_options`).
+        for _ in 0..3 {
+            let res = apply_auth(
+                self.client.post(&self.endpoint).json(&req),
+                self.api_key.as_deref(),
+            )
+            .send()
+            .map_err(|e| map_send_error(e, &self.endpoint, &self.model, self.timeout_secs, ""))?;
 
-        if !res.status().is_success() {
+            if res.status().is_success() {
+                return self.read_chat_response(res, &mut on_delta);
+            }
             let status = res.status();
             let error_text = res.text().unwrap_or_default();
             if req.temperature.is_some() && rejects_temperature_parameter(status, &error_text) {
                 self.temperature_unsupported.store(true, Ordering::Relaxed);
                 req.temperature = None;
-                let retry_res = apply_auth(
-                    self.client.post(&self.endpoint).json(&req),
-                    self.api_key.as_deref(),
-                )
-                .send()
-                .map_err(|e| {
-                    map_send_error(e, &self.endpoint, &self.model, self.timeout_secs, "")
-                })?;
-                return self.read_chat_response(retry_res, &mut on_delta);
+                continue;
+            }
+            if req.stream_options.is_some()
+                && rejects_stream_options_parameter(status, &error_text)
+            {
+                self.stream_options_unsupported
+                    .store(true, Ordering::Relaxed);
+                req.stream_options = None;
+                continue;
             }
             return Err(classify_http_error(status, error_text));
         }
-
-        self.read_chat_response(res, &mut on_delta)
+        Err(OllamaError::BadRequest(
+            "Request failed after stripping unsupported optional parameters".to_string(),
+        ))
     }
 
     fn read_chat_response<F>(
@@ -856,6 +890,9 @@ mod tests {
             model: "test-model",
             messages: to_openai_messages_ref(&msgs),
             stream: true,
+            stream_options: Some(StreamOptions {
+                include_usage: true,
+            }),
             tools: None,
             temperature: Some(0.2),
             max_tokens: 1024,
@@ -864,6 +901,7 @@ mod tests {
         let val = serde_json::to_value(&req).unwrap();
         assert!(val.get("options").is_none());
         assert!(val.get("think").is_none());
+        assert_eq!(val["stream_options"]["include_usage"], true);
         assert_eq!(val["max_tokens"], 1024);
         assert_eq!(val["reasoning_effort"], "medium");
         assert_eq!(val["messages"][0]["content"], "");
@@ -992,6 +1030,10 @@ mod tests {
         assert!(!rejects_temperature_parameter(
             StatusCode::BAD_REQUEST,
             r#"{"error":{"param":"max_tokens","type":"invalid_request_error"}}"#
+        ));
+        assert!(rejects_stream_options_parameter(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"Unrecognized request argument supplied: stream_options"}}"#
         ));
     }
 }
