@@ -198,10 +198,13 @@ impl CCslipsApp {
             .memory
             .update_limits(app.config.ai.pmm_max_messages, app.config.ai.pmm_max_chars);
         match ai::pmm::db::load_pmm(Path::new(DB_PATH), &mut app.chat.memory) {
-            Ok(n) if n > 0 => app.append_log(&format!(
-                "[AI] Loaded {} PMM message(s) from {}",
-                n, DB_PATH
-            )),
+            Ok(n) if n > 0 => {
+                app.chat.restore_entries_from_memory();
+                app.append_log(&format!(
+                    "[AI] Loaded {} PMM message(s) from {}",
+                    n, DB_PATH
+                ));
+            }
             Ok(_) => {}
             Err(err) => app.append_log(&format!("[AI] Failed to load PMM DB: {}", err)),
         }

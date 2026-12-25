@@ -245,9 +245,13 @@ impl CCslipsApp {
                     }
                 }
 
-                // 4. Single-line summary bar & collapsible step trace.
-                ui.add_space(8.0);
-                self.render_summary_bar(ui, entry, palette);
+                // 4. Single-line summary bar & collapsible step trace (omitted on DB-restored cards without run metrics).
+                if !entry.usage.endpoint.is_empty() || entry.usage.turns_used > 0 {
+                    ui.add_space(8.0);
+                    self.render_summary_bar(ui, entry, palette);
+                } else {
+                    ui.add_space(4.0);
+                }
                 self.render_debug_details(ui, entry, palette);
 
                 // 5. Footer action row (`Rerun` and `Copy` only).

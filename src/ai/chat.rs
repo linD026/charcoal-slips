@@ -144,6 +144,61 @@ impl ChatState {
         Self::default()
     }
 
+    /// Reconstructs visible `ChatEntry` timeline cards from `self.memory` after loading from DB.
+    ///
+    /// Pairs consecutive `user`/`assistant` messages (while also preserving an orphan leading
+    /// `assistant` or trailing `user` message if trimming split a turn).
+    pub fn restore_entries_from_memory(&mut self) {
+        self.entries.clear();
+        let msgs = self.memory.messages();
+        let mut i = 0;
+        while i < msgs.len() {
+            let msg = &msgs[i];
+            let (user_text, assistant_msg) = if msg.role == "user" {
+                let next_asst = msgs.get(i + 1).filter(|m| m.role == "assistant");
+                i += if next_asst.is_some() { 2 } else { 1 };
+                (msg.content.clone().unwrap_or_default(), next_asst)
+            } else {
+                i += 1;
+                (String::new(), Some(msg))
+            };
+
+            let (response_text, thinking) = match assistant_msg {
+                Some(a) => (
+                    a.content.clone().unwrap_or_default(),
+                    a.thinking.clone().unwrap_or_default(),
+                ),
+                None => (String::new(), String::new()),
+            };
+
+            let job_id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
+            let turns = if response_text.trim().is_empty() && thinking.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![TurnOutput {
+                    turn: 1,
+                    thinking,
+                    content: response_text.clone(),
+                }]
+            };
+            self.entries.push(ChatEntry {
+                job_id,
+                user_message: user_text.clone(),
+                action_label: None,
+                tool_name: None,
+                selection: None,
+                memory_user_prompt: user_text,
+                turns,
+                response_text,
+                status: AiStatus::Done,
+                in_memory: true,
+                steps: Vec::new(),
+                usage: TokenUsage::default(),
+                timestamp: chrono::Local::now(),
+            });
+        }
+    }
+
     /// Applies an [`AiEvent`] emitted by a background AI worker or model-listing request.
     ///
     /// Returns an optional `(is_error, log_message)` tuple for the Terminal tab.
@@ -536,4 +591,36 @@ pub fn refresh_models(
         let _ = tx.send(AiEvent::ModelsLoaded { models: result });
         egui_ctx.request_repaint();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_entries_from_memory_pairs_turns_and_handles_orphan_assistant() {
+        let mut chat = ChatState::new();
+        chat.memory
+            .push_message(OllamaMessage::with_role_and_content("assistant", "orphan"));
+        chat.memory.push_turn("q1".into(), "a1".into());
+        chat.memory.push_turn("q2".into(), "a2".into());
+
+        chat.restore_entries_from_memory();
+        assert_eq!(chat.entries.len(), 3);
+        assert_eq!(chat.entries[0].user_message, "");
+        assert_eq!(chat.entries[0].response_text, "orphan");
+        assert_eq!(chat.entries[1].user_message, "q1");
+        assert_eq!(chat.entries[1].response_text, "a1");
+        assert_eq!(chat.entries[2].user_message, "q2");
+        assert_eq!(chat.entries[2].response_text, "a2");
+        assert!(
+            chat.entries
+                .iter()
+                .all(|e| e.in_memory && e.status == AiStatus::Done)
+        );
+        assert!(chat.entries[1].visible_turns().count() == 1);
+
+        chat.rebuild_memory();
+        assert_eq!(chat.memory.len(), 5);
+    }
 }
