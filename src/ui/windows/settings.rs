@@ -561,41 +561,32 @@ fn render_editor_tab(
         });
 }
 
+/// Renders a bold section heading with a short wrapped explanation inside Settings tabs.
+fn setting_section_header(ui: &mut egui::Ui, title: &str, note: &str) {
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(title).strong());
+    ui.add(egui::Label::new(egui::RichText::new(note).weak().small()).wrap(true));
+    ui.add_space(2.0);
+}
+
 fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut String, body_w: f32) {
     let col_spacing = 12.0;
-    let field_w = grid_field_width(
+    let conn_field_w = grid_field_width(
         ui,
         body_w,
-        &[
-            "API Format:",
-            "Endpoint URL:",
-            "API Key:",
-            "Model:",
-            "Think Mode:",
-            "Token Limits:",
-            "Agent Limits:",
-            "Multi-Agent:",
-            "Retry Policy:",
-            "Temperature:",
-            "PMM Memory:",
-        ],
+        &["API Format:", "Endpoint URL:", "API Key:", "Model:"],
         col_spacing,
     );
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(
-                "Choose Ollama (/api/chat NDJSON) or OpenAI-compatible (/chat/completions SSE/JSON). URL is sent verbatim.",
-            )
-            .weak()
-            .small(),
-        )
-        .wrap(true),
-    );
-    ui.add_space(6.0);
 
-    egui::Grid::new("settings_ai_grid")
+    // 1. Connection
+    setting_section_header(
+        ui,
+        "Connection",
+        "Choose where requests are sent. URLs are used verbatim without rewriting.",
+    );
+    egui::Grid::new("settings_ai_conn_grid")
         .num_columns(2)
-        .spacing([col_spacing, 8.0])
+        .spacing([col_spacing, 6.0])
         .show(ui, |ui| {
             let api_format = draft.ai.api_format;
             ui.label("API Format:")
@@ -615,19 +606,19 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
             ui.end_row();
 
             ui.label("Endpoint URL:").on_hover_text(format!(
-                "Exact chat endpoint URL (e.g. {}). Sent verbatim without rewriting.",
+                "Exact chat endpoint URL (e.g. {}). Sent verbatim.",
                 draft.ai.api_format.endpoint_hint()
             ));
             ui.add(
                 egui::TextEdit::singleline(&mut draft.ai.url)
                     .hint_text(draft.ai.api_format.endpoint_hint())
-                    .desired_width(field_w),
+                    .desired_width(conn_field_w),
             );
             ui.end_row();
 
             let env_hint = draft.ai.api_format.env_key_hint();
             ui.label("API Key:").on_hover_text(format!(
-                "Optional Bearer token sent as Authorization: Bearer <key>. Leave empty to use {} env var (or no auth for local endpoints).",
+                "Optional Bearer token. Leave empty to use {} env var (or no auth for local endpoints).",
                 env_hint
             ));
             ui.horizontal(|ui| {
@@ -637,7 +628,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
                     .data_mut(|d| d.get_temp::<bool>(reveal_id))
                     .unwrap_or(false);
                 let btn_w = 48.0;
-                let key_input_w = (field_w - btn_w - ui.spacing().item_spacing.x).max(100.0);
+                let key_input_w = (conn_field_w - btn_w - ui.spacing().item_spacing.x).max(100.0);
                 if ui
                     .add(
                         egui::TextEdit::singleline(key_buf)
@@ -650,7 +641,10 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
                     set_optional_trimmed(&mut draft.ai.api_key, key_buf);
                 }
                 if ui
-                    .add_sized([btn_w, 20.0], egui::Button::new(if reveal { "Hide" } else { "Show" }))
+                    .add_sized(
+                        [btn_w, 20.0],
+                        egui::Button::new(if reveal { "Hide" } else { "Show" }),
+                    )
                     .on_hover_text("Toggle API key visibility")
                     .clicked()
                 {
@@ -661,14 +655,25 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
             ui.end_row();
 
             ui.label("Model:")
-                .on_hover_text("Ollama model identifier (also selectable directly in the Chat panel).");
-            ui.add(egui::TextEdit::singleline(&mut draft.ai.model).desired_width(field_w));
+                .on_hover_text("Model ID used for requests (also selectable in the Chat panel).");
+            ui.add(egui::TextEdit::singleline(&mut draft.ai.model).desired_width(conn_field_w));
             ui.end_row();
+        });
 
-            ui.label("Think Mode:");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut draft.ai.think, "Enable reasoning")
-                    .on_hover_text("Enables thinking/reasoning traces on models that support it.");
+    // 2. Generation
+    setting_section_header(
+        ui,
+        "Generation",
+        "Controls response length, reasoning effort, and creativity. Raise Max Output if replies truncate while thinking.",
+    );
+    egui::Grid::new("settings_ai_gen_grid")
+        .num_columns(2)
+        .spacing([col_spacing, 6.0])
+        .show(ui, |ui| {
+            ui.label("Reasoning:");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut draft.ai.think, "Enable")
+                    .on_hover_text("Enables thinking traces on models that support reasoning.");
                 ui.add_space(8.0);
                 ui.label("Effort:");
                 egui::ComboBox::from_id_source("settings_ai_think_effort")
@@ -682,86 +687,34 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
             });
             ui.end_row();
 
-            ui.label("Token Limits:");
-            ui.horizontal(|ui| {
-                ui.label("Max Out:");
+            ui.label("Output / Context:");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Max Output (token):");
                 ui.add(
                     egui::DragValue::new(&mut draft.ai.max_tokens)
                         .clamp_range(128..=131_072)
                         .speed(128.0),
                 )
-                .on_hover_text("Maximum generated tokens per turn (Ollama options.num_predict).");
+                .on_hover_text("Maximum generated tokens per turn.");
                 ui.add_space(8.0);
-                ui.label("Context:");
+                ui.label("Context (token):");
                 ui.add(
                     egui::DragValue::new(&mut draft.ai.num_ctx)
                         .clamp_range(1_024..=131_072)
                         .speed(512.0),
                 )
-                .on_hover_text("Ollama context window size (options.num_ctx).");
-            });
-            ui.end_row();
-
-            ui.label("Agent Limits:");
-            ui.horizontal(|ui| {
-                ui.label("Max Turns:");
-                ui.add(egui::DragValue::new(&mut draft.ai.max_turns).clamp_range(1..=12))
-                    .on_hover_text("Maximum model turns per run when a document is open (tools disabled on final turn).");
-                ui.add_space(8.0);
-                ui.label("Timeout (s):");
-                ui.add(
-                    egui::DragValue::new(&mut draft.ai.timeout_secs)
-                        .clamp_range(10..=1_800)
-                        .speed(10.0),
-                )
-                .on_hover_text("HTTP timeout in seconds per request.");
-            });
-            ui.end_row();
-
-            ui.label("Multi-Agent:");
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Max Sub:");
-                ui.add(egui::DragValue::new(&mut draft.ai.max_subagents).clamp_range(1..=16))
-                    .on_hover_text("Maximum sub-agents allowed in a single fork_subagents call.");
-                ui.add_space(6.0);
-                ui.label("Conc:");
-                ui.add(
-                    egui::DragValue::new(&mut draft.ai.max_concurrent_subagents).clamp_range(1..=8),
-                )
-                .on_hover_text("Maximum sub-agents executing concurrently.");
-                ui.add_space(6.0);
-                ui.label("Sub Turns:");
-                ui.add(egui::DragValue::new(&mut draft.ai.subagent_max_turns).clamp_range(1..=12))
-                    .on_hover_text("Maximum turns per sub-agent run.");
-                ui.add_space(6.0);
-                ui.label("Post-Join:");
-                ui.add(egui::DragValue::new(&mut draft.ai.post_join_max_turns).clamp_range(1..=8))
-                    .on_hover_text("Minimum main-agent turns guaranteed after sub-agents join.");
-            });
-            ui.end_row();
-
-            ui.label("Retry Policy:");
-            ui.horizontal(|ui| {
-                ui.label("Attempts:");
-                ui.add(egui::DragValue::new(&mut draft.ai.retry_max_attempts).clamp_range(1..=10))
-                    .on_hover_text("Maximum attempts per reasoning step on transient failures (429, 5xx, timeout, JSON null).");
-                ui.add_space(8.0);
-                ui.label("Wait (s):");
-                ui.add(
-                    egui::DragValue::new(&mut draft.ai.retry_wait_secs)
-                        .clamp_range(0..=600)
-                        .speed(5.0),
-                )
-                .on_hover_text("Fallback wait time in seconds when the response does not specify Retry-After.");
+                .on_hover_text(
+                    "Context window size (Ollama options.num_ctx and compression threshold).",
+                );
             });
             ui.end_row();
 
             ui.label("Temperature:");
             let mut use_temp = draft.ai.temperature.is_some();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .checkbox(&mut use_temp, "Override")
-                    .on_hover_text("When unchecked, uses the model's default temperature.")
+                    .on_hover_text("Uncheck to use the model's default temperature.")
                     .changed()
                 {
                     draft.ai.temperature = use_temp.then_some(0.2);
@@ -769,22 +722,111 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
                 if let Some(ref mut temp) = draft.ai.temperature {
                     ui.add(egui::Slider::new(temp, 0.0..=2.0).step_by(0.05));
                 }
+                ui.label(
+                    egui::RichText::new("Low = steadier, High = creative")
+                        .weak()
+                        .small(),
+                );
+            });
+            ui.end_row();
+        });
+
+    // 3. Agent, Multi-Agent & Retry
+    setting_section_header(
+        ui,
+        "Agent, Multi-Agent & Retry",
+        "Controls step limits, parallel workers, and retries. Post-Join Turns guarantees the main agent enough turns after workers finish to write the final summary.",
+    );
+    egui::Grid::new("settings_ai_agent_grid")
+        .num_columns(2)
+        .spacing([col_spacing, 6.0])
+        .show(ui, |ui| {
+            ui.label("Main Agent:");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Max Turns:");
+                ui.add(egui::DragValue::new(&mut draft.ai.max_turns).clamp_range(1..=12))
+                    .on_hover_text("Max reasoning/tool steps per run when a file is open.");
+                ui.add_space(8.0);
+                ui.label("Request Timeout (s):");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.timeout_secs)
+                        .clamp_range(10..=1_800)
+                        .speed(10.0),
+                )
+                .on_hover_text("Seconds to wait for a single HTTP response before timing out.");
             });
             ui.end_row();
 
-            ui.label("PMM Memory:");
-            ui.horizontal(|ui| {
-                ui.label("Max Msgs:");
+            ui.label("Sub-Agents:");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Max Workers:");
+                ui.add(egui::DragValue::new(&mut draft.ai.max_subagents).clamp_range(1..=16))
+                    .on_hover_text("Max sub-agents allowed in a single fork_subagents call.");
+                ui.add_space(8.0);
+                ui.label("Parallel:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.max_concurrent_subagents).clamp_range(1..=8),
+                )
+                .on_hover_text("Max sub-agents running HTTP requests at the same time.");
+            });
+            ui.end_row();
+
+            ui.label("Worker Turns:");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Sub-Agent Turns:");
+                ui.add(egui::DragValue::new(&mut draft.ai.subagent_max_turns).clamp_range(1..=12))
+                    .on_hover_text("Max turns each forked worker can run before returning.");
+                ui.add_space(8.0);
+                ui.label("Post-Join Turns:");
+                ui.add(egui::DragValue::new(&mut draft.ai.post_join_max_turns).clamp_range(1..=8))
+                    .on_hover_text(
+                        "Minimum turns guaranteed to the main agent after all workers finish (e.g. if fork runs on turn 4 of 5 with Post-Join = 2, max turns extends to 6).",
+                    );
+            });
+            ui.end_row();
+
+            ui.label("Retries:");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Attempts:");
+                ui.add(egui::DragValue::new(&mut draft.ai.retry_max_attempts).clamp_range(1..=10))
+                    .on_hover_text("Total tries per step on temporary errors (429, 5xx, timeout, JSON null).");
+                ui.add_space(8.0);
+                ui.label("Default Wait (s):");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.retry_wait_secs)
+                        .clamp_range(0..=600)
+                        .speed(5.0),
+                )
+                .on_hover_text("Wait time when the server sends no Retry-After hint. Shared across concurrent workers.");
+            });
+            ui.end_row();
+        });
+
+    // 4. Conversation Memory (PMM)
+    setting_section_header(
+        ui,
+        "Conversation Memory (PMM)",
+        "Limits kept main-agent chat history (saved on exit and auto-compressed at 80% context). Sub-agents never enter PMM.",
+    );
+    egui::Grid::new("settings_ai_pmm_grid")
+        .num_columns(2)
+        .spacing([col_spacing, 6.0])
+        .show(ui, |ui| {
+            ui.label("History Limits:");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Max Messages:");
                 ui.add(egui::DragValue::new(&mut draft.ai.pmm_max_messages).clamp_range(2..=200))
                     .on_hover_text("Maximum messages retained in session conversation history.");
                 ui.add_space(8.0);
-                ui.label("Max Chars:");
+                ui.label("Max Characters:");
                 ui.add(
                     egui::DragValue::new(&mut draft.ai.pmm_max_chars)
                         .clamp_range(1_024..=200_000)
                         .speed(512.0),
                 )
-                .on_hover_text("Maximum total characters retained in session conversation history.");
+                .on_hover_text(
+                    "Maximum total characters retained in session conversation history.",
+                );
             });
             ui.end_row();
         });
