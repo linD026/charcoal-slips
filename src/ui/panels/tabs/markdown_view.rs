@@ -105,11 +105,7 @@ pub fn render_markdown_tab(
 
     ui.horizontal(|ui| {
         let source_label = if is_live { "Live buffer" } else { "From disk" };
-        ui.label(
-            egui::RichText::new(format!("{} ({})", tab.path.display(), source_label))
-                .color(palette.muted)
-                .small(),
-        );
+        let header = format!("{} ({})", tab.path.display(), source_label);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .small_button("Edit")
@@ -126,6 +122,11 @@ pub fn render_markdown_tab(
             {
                 action = MarkdownTabAction::Refresh;
             }
+            ui.add(
+                egui::Label::new(egui::RichText::new(&header).color(palette.muted).small())
+                    .truncate(true),
+            )
+            .on_hover_text(&header);
         });
     });
     ui.separator();

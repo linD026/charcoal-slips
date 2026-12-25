@@ -309,7 +309,7 @@ impl CCslipsApp {
                 ui.set_width(inner_w);
                 ui.set_max_width(inner_w);
                 let send_w = 52.0;
-                let left_w = (inner_w - send_w - ui.spacing().item_spacing.x).max(120.0);
+                let left_w = (inner_w - send_w - ui.spacing().item_spacing.x).max(60.0);
 
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
@@ -454,9 +454,11 @@ impl CCslipsApp {
                             let mut open_memory_path: Option<std::path::PathBuf> = None;
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
+                                let has_ws = !self.config.build.working_directory.trim().is_empty();
                                 let usage = self.chat.context_usage(
                                     &self.config.ai,
                                     self.focused_editor_refs().0.is_some(),
+                                    has_ws,
                                 );
                                 let pmm_fg = if self.chat.is_compressing {
                                     palette.info

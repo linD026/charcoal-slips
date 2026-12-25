@@ -1240,10 +1240,22 @@ impl CCslipsApp {
 
                         // Endpoint + format badge kept on a single truncated line so long URLs
                         // never bloat the card or widen the panel; hover to view, click to copy.
+                        let meta_col0_w = ui.fonts(|f| {
+                            let fid = egui::TextStyle::Body.resolve(ui.style());
+                            ["Endpoint", "Mode", "Config", "Timing", "Tokens"]
+                                .iter()
+                                .map(|l| {
+                                    f.layout_no_wrap((*l).to_string(), fid.clone(), palette.muted)
+                                        .size()
+                                        .x
+                                })
+                                .fold(0.0_f32, f32::max)
+                        });
+                        let val_max_w = (card_w - meta_col0_w - 18.0).max(60.0);
                         key(ui, "Endpoint");
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
-                            ui.set_max_width((card_w - 72.0).max(90.0));
+                            ui.set_max_width(val_max_w);
                             pill_badge_tip(
                                 ui,
                                 u.api_format.label(),
@@ -1480,7 +1492,7 @@ impl CCslipsApp {
                     .on_hover_text("Copy the final response text to the clipboard")
                     .clicked()
                 {
-                    ui.output_mut(|o| o.copied_text = text);
+                    ui.ctx().copy_text(text);
                 }
             }
         });

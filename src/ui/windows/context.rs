@@ -31,9 +31,12 @@ impl CCslipsApp {
         }
         let mut is_open = self.chat.show_context_window;
         let palette = UiPalette::from_app(self);
-        let usage = self
-            .chat
-            .context_usage(&self.config.ai, self.focused_editor_refs().0.is_some());
+        let has_ws = !self.config.build.working_directory.trim().is_empty();
+        let usage = self.chat.context_usage(
+            &self.config.ai,
+            self.focused_editor_refs().0.is_some(),
+            has_ws,
+        );
         let auto_threshold = usage.limit_tokens.saturating_mul(AUTO_COMPRESS_PCT) / 100;
 
         let categories = [

@@ -194,12 +194,7 @@ impl CCslipsApp {
             self.active_right_tab = RightTab::Chat;
 
             let clean_str = selected_str.replace('\n', " ");
-            let preview = if clean_str.chars().count() > 50 {
-                let head: String = clean_str.chars().take(50).collect();
-                format!("{}...", head)
-            } else {
-                clean_str
-            };
+            let preview = crate::text_diff::truncate_chars(&clean_str, 50);
             self.append_log(&format!(
                 "[AI] 📡 Running Grammar action (stateless): \"{}\"",
                 preview

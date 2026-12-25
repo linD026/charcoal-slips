@@ -46,51 +46,58 @@ impl CCslipsApp {
 
         ui.horizontal(|ui| {
             ui.label("🔍");
-            let edit_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.pdf_state.search_query)
-                    .hint_text("Find in PDF...")
-                    .desired_width((ui.available_width() - 150.0).max(90.0)),
-            );
-            if self.pdf_state.focus_search_input {
-                edit_resp.request_focus();
-                self.pdf_state.focus_search_input = false;
-            }
-            self.general_panel.pdf_search_has_focus = edit_resp.has_focus();
-
-            if self.pdf_state.search_query != self.pdf_state.last_searched_query {
-                self.pdf_state.trigger_search();
-            }
-            if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                if !self.pdf_state.metadata_cache.search_matches.is_empty() {
-                    let next = cycle_match_index(
-                        self.pdf_state.metadata_cache.active_match_idx,
-                        self.pdf_state.metadata_cache.search_matches.len(),
-                        true,
-                    );
-                    self.pdf_state.jump_to_match(next);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("×")
+                    .on_hover_text("Close PDF Search (Esc)")
+                    .clicked()
+                {
+                    self.pdf_state.search_open = false;
+                    self.pdf_state.metadata_cache.search_matches.clear();
+                    self.pdf_state.last_searched_query.clear();
+                    self.pdf_state.metadata_cache.active_match_idx = 0;
                 }
-                edit_resp.request_focus();
-            }
+                let nav_target = ui
+                    .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        render_match_navigator(
+                            ui,
+                            self.pdf_state.metadata_cache.active_match_idx,
+                            self.pdf_state.metadata_cache.search_matches.len(),
+                            true,
+                            false,
+                        )
+                    })
+                    .inner;
+                if let Some(target_idx) = nav_target {
+                    self.pdf_state.jump_to_match(target_idx);
+                }
+                let edit_w = ui.available_width().max(40.0);
+                let edit_resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.pdf_state.search_query)
+                        .hint_text("Find in PDF...")
+                        .desired_width(edit_w),
+                );
+                if self.pdf_state.focus_search_input {
+                    edit_resp.request_focus();
+                    self.pdf_state.focus_search_input = false;
+                }
+                self.general_panel.pdf_search_has_focus = edit_resp.has_focus();
 
-            if let Some(target_idx) = render_match_navigator(
-                ui,
-                self.pdf_state.metadata_cache.active_match_idx,
-                self.pdf_state.metadata_cache.search_matches.len(),
-                true,
-                false,
-            ) {
-                self.pdf_state.jump_to_match(target_idx);
-            }
-            if ui
-                .button("×")
-                .on_hover_text("Close PDF Search (Esc)")
-                .clicked()
-            {
-                self.pdf_state.search_open = false;
-                self.pdf_state.metadata_cache.search_matches.clear();
-                self.pdf_state.last_searched_query.clear();
-                self.pdf_state.metadata_cache.active_match_idx = 0;
-            }
+                if self.pdf_state.search_query != self.pdf_state.last_searched_query {
+                    self.pdf_state.trigger_search();
+                }
+                if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if !self.pdf_state.metadata_cache.search_matches.is_empty() {
+                        let next = cycle_match_index(
+                            self.pdf_state.metadata_cache.active_match_idx,
+                            self.pdf_state.metadata_cache.search_matches.len(),
+                            true,
+                        );
+                        self.pdf_state.jump_to_match(next);
+                    }
+                    edit_resp.request_focus();
+                }
+            });
         });
         ui.separator();
     }

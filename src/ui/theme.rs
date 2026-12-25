@@ -155,31 +155,64 @@ fn read_candidate_font(path: &std::path::Path) -> Option<Vec<u8>> {
 fn load_system_fallback_font() -> Option<(String, Vec<u8>)> {
     #[cfg(target_os = "linux")]
     {
-        for pattern in [
-            ":charset=2192",
-            "DejaVu Sans",
-            "Noto Sans Math",
-            "Noto Sans Symbols",
-        ] {
-            let output = std::process::Command::new("fc-match")
+        let try_load = |path_str: &str| -> Option<(String, Vec<u8>)> {
+            let path = std::path::PathBuf::from(path_str.trim());
+            let bytes = read_candidate_font(&path)?;
+            let label = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("system font")
+                .to_string();
+            Some((label, bytes))
+        };
+
+        // Prefer a font explicitly verified by fontconfig to contain U+2192 (→).
+        match std::process::Command::new("fc-list")
+            .args([":charset=2192", "file"])
+            .output()
+        {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let mut fallback_line: Option<&str> = None;
+                for raw_line in text.lines() {
+                    let path_part = raw_line.split(':').next().unwrap_or("").trim();
+                    if path_part.is_empty() {
+                        continue;
+                    }
+                    if path_part.contains("DejaVuSans.ttf")
+                        && let Some(found) = try_load(path_part)
+                    {
+                        return Some(found);
+                    }
+                    if fallback_line.is_none() {
+                        fallback_line = Some(path_part);
+                    }
+                }
+                if let Some(first) = fallback_line
+                    && let Some(found) = try_load(first)
+                {
+                    return Some(found);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            _ => {}
+        }
+
+        for pattern in ["DejaVu Sans", "Noto Sans Math", "Noto Sans Symbols"] {
+            let output = match std::process::Command::new("fc-match")
                 .args(["-f", "%{file}\n", pattern])
                 .output()
-                .ok()?;
+            {
+                Ok(out) => out,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+                Err(_) => continue,
+            };
             if !output.status.success() {
                 continue;
             }
-            let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if path_str.is_empty() {
-                continue;
-            }
-            let path = std::path::PathBuf::from(path_str);
-            if let Some(bytes) = read_candidate_font(&path) {
-                let label = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("system font")
-                    .to_string();
-                return Some((label, bytes));
+            let path_str = String::from_utf8_lossy(&output.stdout);
+            if let Some(found) = try_load(&path_str) {
+                return Some(found);
             }
         }
         None
@@ -187,7 +220,6 @@ fn load_system_fallback_font() -> Option<(String, Vec<u8>)> {
     #[cfg(target_os = "macos")]
     {
         for candidate in [
-            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
             "/System/Library/Fonts/Supplemental/STIXTwoMath.otf",
             "/System/Library/Fonts/Apple Symbols.ttf",
         ] {

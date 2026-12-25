@@ -310,7 +310,7 @@ pub fn render_monitor_view(
                         .show(ui, |ui| {
                             for idx in indices {
                                 let res = &mut resources[idx];
-                                let m = res.metrics();
+                                let m = &snapshots[idx];
                                 let clearable = res.is_clearable();
 
                                 ui.label(res.resource_name());

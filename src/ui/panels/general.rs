@@ -112,7 +112,10 @@ impl GeneralPanelState {
     /// Returns `true` if `path` is already open in any General Editor tab.
     pub fn find_editor_tab(&self, path: &Path) -> Option<usize> {
         self.tabs.iter().position(|t| match t {
-            GeneralTabItem::Editor(pane) => pane.file.as_deref() == Some(path),
+            GeneralTabItem::Editor(pane) => pane
+                .file
+                .as_deref()
+                .is_some_and(|p| paths_match_tab(p, path)),
             _ => false,
         })
     }
@@ -120,9 +123,20 @@ impl GeneralPanelState {
     /// Returns `true` if `path` is already open in any Markdown preview tab.
     pub fn find_markdown_tab(&self, path: &Path) -> Option<usize> {
         self.tabs.iter().position(|t| match t {
-            GeneralTabItem::Markdown(md) => md.path == path,
+            GeneralTabItem::Markdown(md) => paths_match_tab(&md.path, path),
             _ => false,
         })
+    }
+}
+
+/// Fast path equality with canonical fallback so equivalent `./` vs absolute paths share one tab.
+fn paths_match_tab(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
     }
 }
 
