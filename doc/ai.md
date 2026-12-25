@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    UI["Chat Composer / Toolbar / Ctrl+I\n(src/ui/panels/tabs/ai_chat.rs, toolbar.rs)"] --> Dispatch["send_chat_message / run_tool / rerun_entry\n(src/ai/chat.rs)"]
+    UI["Chat Composer / Toolbar / Ctrl+I\n(src/ui/panels/tabs/ai_chat/, toolbar.rs)"] --> Dispatch["send_chat_message / run_tool / rerun_entry\n(src/ai/chat.rs)"]
     Dispatch -->|"ChatState + PMM boundary"| Agent["run_agent_request\n(src/ai/agent.rs)"]
     Agent --> PMM["prompts.rs & context.rs\n(src/ai/pmm/)"]
     Agent <-->|"NDJSON stream: true"| Ollama["OllamaClient::chat_stream\n(src/ai/providers/ollama.rs)"]
@@ -69,6 +69,21 @@ flowchart LR
 | `timeout_secs` | `300` | HTTP request timeout for `reqwest::blocking::Client`. |
 | `pmm_max_messages` | `24` | Maximum retained messages in session `ConversationMemory`. |
 | `pmm_max_chars` | `32768` | Maximum retained characters in session `ConversationMemory`. |
+
+## Pane Routing & Metadata Lifecycle
+
+- **Focused Editor Pane (`FocusedEditor`):** `GeneralPanelState::focused_editor` (`Central` | `General`) in `src/ui/panels/general.rs` tracks the last focused, clicked, or dragged editor pane. `focused_editor_refs()` / `focused_editor_mut()` in `src/ui/panels/tabs/ai_chat/mod.rs` resolves `General` + `active_editor_tab_idx()` to that tab's `DocumentPane`, falling back to Central whenever the PDF or Markdown tab is active.
+  - Selections, `document_context`, cursor-paragraph fallback (`Grammar` without selection), toolbar `Grammar Check (Ctrl+I)`, quick-tool `can_run`, and `↻ Rerun` all read from the focused editor pane.
+  - Card `Jump` (`actions.trigger_jump`) matches `SelectionContext::file_path` against open General Editor tabs and Central, preferring the focused pane if the same file is open in split view.
+- **Input Metadata:**
+  - `SelectionContext` (`src/ai/mod.rs`): `file_path`, `start_idx`, `end_idx`, `start_line`, `end_line`, and `text`. Stored on `ChatEntry::selection` for display (`line_label()`) and `Jump`. Note: it does not record the originating pane (`Central` vs `General`).
+  - `document_context` (`AgentRequest` in `src/ai/agent.rs`): Ephemeral `(snapshot, start_idx, end_idx, is_selection)` tuple (`true` → `[SELECTED]`, `false` → `[CURSOR]`). Not persisted on `ChatEntry`; `↻ Rerun` rebuilds it from the currently focused pane.
+- **Output & Telemetry Metadata (`ChatEntry` in `src/ai/chat.rs`):**
+  - Replay/routing: `job_id`, `user_message`, `action_label`, `tool_name`, `selection`, `memory_user_prompt`, `in_memory`, `status`, `timestamp`.
+  - Outputs & trace: `turns: Vec<TurnOutput>` (`turn`, `thinking`, `content`), `response_text`, `steps: Vec<AgentStep>` (`turn`, `kind`, `summary`, `detail`, `previews`, `duration_ms`, `prompt_tokens`, `completion_tokens`), and `usage: TokenUsage` (`prompt_tokens`, `completion_tokens`, `total_duration_ms`, `load_duration_ms`, `eval_duration_ms`, `turns_used`, `model`, `endpoint`).
+- **Persistence & Known Gaps:**
+  - All `ChatEntry`, `SelectionContext`, `TokenUsage`, `AgentStep`, PMM history, and open General Panel tabs (`tabs`, `active_idx`, `focused_editor`) are **session-only (in-memory)**. Only `config.ui.general_panel_width`, `config.ui.show_general_panel`, and `config.editor.last_opened_file` persist to disk.
+  - Split-view save snapshot sync is currently one-way: `save_general_editor_at` updates both panes' `OpenFileSyncState`, while `save_current_file` in `src/fileops/mod.rs` updates only Central's `file_sync`.
 
 ## Memory Monitor (`src/monitor.rs`)
 
