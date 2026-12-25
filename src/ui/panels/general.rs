@@ -49,6 +49,9 @@ pub struct GeneralPanelState {
     pub pdf_search_has_focus: bool,
     /// Tracks which editor pane last held keyboard focus.
     pub focused_editor: FocusedEditor,
+    /// `true` when focus/selection is inside the General Panel (including PDF/Markdown tabs),
+    /// so `Ctrl+PageUp` / `Ctrl+PageDown` cycles cleanly through every slot.
+    pub focus_on_general_panel: bool,
 }
 
 impl Default for GeneralPanelState {
@@ -67,6 +70,7 @@ impl GeneralPanelState {
             panel_hovered: false,
             pdf_search_has_focus: false,
             focused_editor: FocusedEditor::Central,
+            focus_on_general_panel: false,
         }
     }
 
@@ -146,6 +150,7 @@ impl CCslipsApp {
         self.config.ui.show_general_panel = true;
         if let Some(idx) = self.general_panel.find_markdown_tab(&path) {
             self.general_panel.active_idx = idx;
+            self.general_panel.focus_on_general_panel = true;
             return;
         }
         let id = self.general_panel.alloc_id();
@@ -153,6 +158,7 @@ impl CCslipsApp {
             .tabs
             .push(GeneralTabItem::Markdown(MarkdownTabState::new(id, path)));
         self.general_panel.active_idx = self.general_panel.tabs.len() - 1;
+        self.general_panel.focus_on_general_panel = true;
     }
 
     /// Opens (or focuses) an editable `Editor` tab for `path` in the General Panel.
@@ -164,6 +170,7 @@ impl CCslipsApp {
         if let Some(idx) = self.general_panel.find_editor_tab(&path) {
             self.general_panel.active_idx = idx;
             self.general_panel.focused_editor = FocusedEditor::General;
+            self.general_panel.focus_on_general_panel = true;
             return true;
         }
 
@@ -199,6 +206,7 @@ impl CCslipsApp {
         self.general_panel.tabs.push(GeneralTabItem::Editor(pane));
         self.general_panel.active_idx = self.general_panel.tabs.len() - 1;
         self.general_panel.focused_editor = FocusedEditor::General;
+        self.general_panel.focus_on_general_panel = true;
         true
     }
 
@@ -265,6 +273,50 @@ impl CCslipsApp {
             self.general_panel.focused_editor = FocusedEditor::Central;
         }
         true
+    }
+
+    /// Cycles focus across `[Central, General[0] (PDF), General[1], ...]` for
+    /// `Ctrl+PageUp` (`forward = false`) and `Ctrl+PageDown` (`forward = true`).
+    /// Automatically expands the General Panel when landing on one of its tabs.
+    pub fn cycle_pane_tab(
+        &mut self,
+        ctx: &egui::Context,
+        central_editor_id: egui::Id,
+        forward: bool,
+    ) {
+        self.general_panel.clamp_indices();
+        let total_slots = 1 + self.general_panel.tabs.len();
+        let cur_slot = if self.general_panel.focus_on_general_panel {
+            1 + self.general_panel.active_idx
+        } else {
+            0
+        };
+        let next_slot = crate::ui::panels::cycle_match_index(cur_slot, total_slots, forward);
+
+        if next_slot == 0 {
+            self.general_panel.focus_on_general_panel = false;
+            self.general_panel.focused_editor = FocusedEditor::Central;
+            ctx.memory_mut(|m| m.request_focus(central_editor_id));
+            return;
+        }
+
+        let tab_idx = next_slot - 1;
+        if !self.config.ui.show_general_panel {
+            self.config.ui.show_general_panel = true;
+            self.editor.center_on_cursor();
+            self.save_config();
+        }
+        self.general_panel.focus_on_general_panel = true;
+        self.general_panel.active_idx = tab_idx;
+
+        if let Some(GeneralTabItem::Editor(pane)) = self.general_panel.tabs.get(tab_idx) {
+            let target_id = pane.editor_id();
+            self.general_panel.focused_editor = FocusedEditor::General;
+            ctx.memory_mut(|m| m.request_focus(target_id));
+        } else {
+            // Release editor focus when landing on PDF or Markdown so keys stay out of Central.
+            ctx.memory_mut(|m| m.surrender_focus(central_editor_id));
+        }
     }
 
     /// Swaps the Central panel's open file/buffer with the active General Editor tab.
@@ -600,6 +652,7 @@ impl CCslipsApp {
         }
         if let Some(idx) = select_tab {
             self.general_panel.active_idx = idx;
+            self.general_panel.focus_on_general_panel = true;
             if matches!(
                 self.general_panel.tabs.get(idx),
                 Some(GeneralTabItem::Editor(_))
@@ -748,6 +801,7 @@ impl CCslipsApp {
             || frame_res.output.response.drag_started()
         {
             self.general_panel.focused_editor = FocusedEditor::General;
+            self.general_panel.focus_on_general_panel = true;
         }
 
         let mut alt_log = apply_alt_drag_update_for(
@@ -803,5 +857,36 @@ impl CCslipsApp {
         if changed_for_search && self.search_state.is_active {
             self.perform_search(false, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_tab_slot_cycling_wraps_central_and_all_general_tabs() {
+        let mut gp = GeneralPanelState::new();
+        let md_id = gp.alloc_id();
+        let ed_id = gp.alloc_id();
+        gp.tabs
+            .push(GeneralTabItem::Markdown(MarkdownTabState::new(
+                md_id,
+                PathBuf::from("notes.md"),
+            )));
+        gp.tabs
+            .push(GeneralTabItem::Editor(DocumentPane::new(ed_id)));
+        let total_slots = 1 + gp.tabs.len();
+
+        // Central(0) -> PDF(1) -> Markdown(2) -> Editor(3) -> Central(0)
+        assert_eq!(crate::ui::panels::cycle_match_index(0, total_slots, true), 1);
+        assert_eq!(crate::ui::panels::cycle_match_index(1, total_slots, true), 2);
+        assert_eq!(crate::ui::panels::cycle_match_index(2, total_slots, true), 3);
+        assert_eq!(crate::ui::panels::cycle_match_index(3, total_slots, true), 0);
+        // Central(0) backward -> Editor(3)
+        assert_eq!(
+            crate::ui::panels::cycle_match_index(0, total_slots, false),
+            3
+        );
     }
 }

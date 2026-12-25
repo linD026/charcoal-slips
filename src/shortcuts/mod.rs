@@ -19,6 +19,8 @@ pub enum AppAction {
     ZoomIn,
     ZoomOut,
     ToggleSearch,
+    PrevPaneTab,
+    NextPaneTab,
 
     // Editor / Panel Specific Actions
     SendToAi,
@@ -127,6 +129,18 @@ impl ShortcutRegistry {
                     secondary_trigger: None,
                     action: AppAction::ToggleSearch,
                     help: "Open Find/Replace panel",
+                },
+                ShortcutDef {
+                    trigger: egui::KeyboardShortcut::new(cmd, egui::Key::PageUp),
+                    secondary_trigger: None,
+                    action: AppAction::PrevPaneTab,
+                    help: "Switch to previous pane/tab (Central & General Panel)",
+                },
+                ShortcutDef {
+                    trigger: egui::KeyboardShortcut::new(cmd, egui::Key::PageDown),
+                    secondary_trigger: None,
+                    action: AppAction::NextPaneTab,
+                    help: "Switch to next pane/tab (Central & General Panel)",
                 },
             ],
             editor: vec![

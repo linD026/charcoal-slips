@@ -55,6 +55,12 @@ impl CCslipsApp {
             AppAction::ToggleSearch => {
                 self.handle_toggle_search_shortcut();
             }
+            AppAction::PrevPaneTab => {
+                self.cycle_pane_tab(ctx, editor_id, false);
+            }
+            AppAction::NextPaneTab => {
+                self.cycle_pane_tab(ctx, editor_id, true);
+            }
             _ => {}
         }
     }

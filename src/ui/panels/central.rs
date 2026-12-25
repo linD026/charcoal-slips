@@ -179,6 +179,7 @@ impl CCslipsApp {
             }
             if output.has_focus || output.response.clicked() || output.response.drag_started() {
                 self.general_panel.focused_editor = FocusedEditor::Central;
+                self.general_panel.focus_on_general_panel = false;
             }
             if let Some(id) = frame_res.apply_conflict_id {
                 self.apply_conflict_block(id, ctx);
