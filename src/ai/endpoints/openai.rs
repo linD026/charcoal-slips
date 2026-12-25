@@ -1,5 +1,4 @@
-//! Blocking OpenAI-compatible `/chat/completions` client modeled on Sashiko's
-//! `openai.rs` and `openai_common.rs`.
+//! Blocking OpenAI-compatible `/chat/completions` client.
 //!
 //! Treats `config.url` as the exact chat-completions endpoint URL (no legacy URL rewriting),
 //! supports both Server-Sent Events (`data: {...}`) streaming and single-JSON responses,
@@ -279,7 +278,7 @@ fn to_ollama_response(resp: OpenAiResponse) -> Result<OllamaResponse, OllamaErro
                         Value::Object(serde_json::Map::new())
                     } else {
                         serde_json::from_str::<Value>(&tc.function.arguments)
-                            .unwrap_or_else(|_| Value::String(tc.function.arguments))
+                            .unwrap_or(Value::String(tc.function.arguments))
                     };
                     OllamaToolCall {
                         id: (!tc.id.is_empty()).then_some(tc.id),
@@ -312,8 +311,7 @@ fn to_ollama_response(resp: OpenAiResponse) -> Result<OllamaResponse, OllamaErro
     })
 }
 
-/// Detects whether a 400/422 response explicitly rejected `param_name`
-/// (adapted from Sashiko's `openai_common.rs`).
+/// Detects whether a 400/422 response explicitly rejected `param_name`.
 fn rejects_parameter(status: StatusCode, body: &str, param_name: &str) -> bool {
     if !matches!(
         status,
@@ -366,7 +364,7 @@ struct ToolCallDelta {
 }
 
 /// Accumulates SSE tool-call fragments by wire `index`, tolerating servers that omit `index`
-/// or reuse `index: 0` with distinct `id`s (modeled on Sashiko's `openai.rs`).
+/// or reuse `index: 0` with distinct `id`s.
 #[derive(Debug, Default)]
 struct ToolCallsAccumulator {
     calls: Vec<ToolCallDelta>,

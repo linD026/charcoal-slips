@@ -102,9 +102,7 @@ impl CCslipsApp {
         attached_sel: Option<&SelectionContext>,
     ) -> Option<(String, usize, usize, bool)> {
         let (path, editor) = self.focused_editor_mut();
-        if path.is_none() {
-            return None;
-        }
+        path?;
         let snapshot = editor.flat_text().to_string();
         if let Some(sel) = attached_sel {
             Some((snapshot, sel.start_idx, sel.end_idx, true))
@@ -425,7 +423,10 @@ impl CCslipsApp {
                             // Row 2: Clickable PMM/Context pill + Clear menu + Tools.
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                let usage = self.chat.context_usage(&self.config.ai);
+                                let usage = self.chat.context_usage(
+                                    &self.config.ai,
+                                    self.focused_editor_refs().0.is_some(),
+                                );
                                 let pmm_fg = if self.chat.is_compressing {
                                     palette.info
                                 } else if usage.usage_pct >= AUTO_COMPRESS_PCT as f32 {
@@ -493,19 +494,7 @@ impl CCslipsApp {
                                             )
                                             .clicked()
                                         {
-                                            match crate::ai::pmm::db::clear_pmm(std::path::Path::new(
-                                                crate::DB_PATH,
-                                            )) {
-                                                Ok(deleted) => self.append_log(&format!(
-                                                    "[AI] Deleted {} saved PMM message(s) from {}",
-                                                    deleted,
-                                                    crate::DB_PATH
-                                                )),
-                                                Err(err) => self.append_log(&format!(
-                                                    "[AI] Failed to clear PMM DB: {}",
-                                                    err
-                                                )),
-                                            }
+                                            self.clear_pmm_db_logged(false);
                                             ui.close_menu();
                                         }
                                         ui.separator();
@@ -516,20 +505,7 @@ impl CCslipsApp {
                                             )
                                             .clicked()
                                         {
-                                            self.chat.clear_all();
-                                            match crate::ai::pmm::db::clear_pmm(std::path::Path::new(
-                                                crate::DB_PATH,
-                                            )) {
-                                                Ok(deleted) => self.append_log(&format!(
-                                                    "[AI] Cleared chat and deleted {} PMM message(s) from {}",
-                                                    deleted,
-                                                    crate::DB_PATH
-                                                )),
-                                                Err(err) => self.append_log(&format!(
-                                                    "[AI] Cleared chat, but failed to clear PMM DB: {}",
-                                                    err
-                                                )),
-                                            }
+                                            self.clear_pmm_db_logged(true);
                                             ui.close_menu();
                                         }
                                     })
@@ -595,6 +571,30 @@ impl CCslipsApp {
             self.save_config();
         }
         send_clicked
+    }
+
+    /// Deletes saved PMM rows from `.ccslips/ccslips.db`, optionally clearing session chat too.
+    fn clear_pmm_db_logged(&mut self, clear_session: bool) {
+        if clear_session {
+            self.chat.clear_all();
+        }
+        match crate::ai::pmm::db::clear_pmm(std::path::Path::new(crate::DB_PATH)) {
+            Ok(deleted) if clear_session => self.append_log(&format!(
+                "[AI] Cleared chat and deleted {} PMM message(s) from {}",
+                deleted,
+                crate::DB_PATH
+            )),
+            Ok(deleted) => self.append_log(&format!(
+                "[AI] Deleted {} saved PMM message(s) from {}",
+                deleted,
+                crate::DB_PATH
+            )),
+            Err(err) if clear_session => self.append_log(&format!(
+                "[AI] Cleared chat, but failed to clear PMM DB: {}",
+                err
+            )),
+            Err(err) => self.append_log(&format!("[AI] Failed to clear PMM DB: {}", err)),
+        }
     }
 
     /// Renders the dismissible selection pill, quick unified tool chips, and input box.

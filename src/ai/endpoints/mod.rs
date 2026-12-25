@@ -62,6 +62,7 @@ pub(crate) fn ensure_success(res: Response) -> Result<Response, OllamaError> {
 }
 
 /// Sends a Bearer-authenticated `GET` request and returns its body text on `2xx`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn get_text_checked(
     client: &Client,
     url: &str,

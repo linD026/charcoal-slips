@@ -184,13 +184,14 @@ impl CCslipsApp {
 
         if let Some(last_file) = &app.config.editor.last_opened_file.clone() {
             let path = PathBuf::from(last_file);
-            if path.exists() && path.is_file() {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    app.editor.set_text(&content);
-                    app.current_file = Some(path.clone());
-                    app.record_open_file_snapshot(&path, &content);
-                    app.append_log(&format!("[SYSTEM] 📂 Restored session: {}", path.display()));
-                }
+            if path.exists()
+                && path.is_file()
+                && let Ok(content) = fs::read_to_string(&path)
+            {
+                app.editor.set_text(&content);
+                app.current_file = Some(path.clone());
+                app.record_open_file_snapshot(&path, &content);
+                app.append_log(&format!("[SYSTEM] 📂 Restored session: {}", path.display()));
             }
         }
 
@@ -325,7 +326,8 @@ impl eframe::App for CCslipsApp {
                 }
             }
             if is_done && !self.chat.is_compressing {
-                let usage = self.chat.context_usage(&self.config.ai);
+                let has_doc = self.focused_editor_refs().0.is_some();
+                let usage = self.chat.context_usage(&self.config.ai, has_doc);
                 let has_uncompressed = !self.chat.memory.uncompressed_messages().is_empty();
                 if usage.should_auto_compress(has_uncompressed) {
                     ai::chat::compress_pmm_memory(

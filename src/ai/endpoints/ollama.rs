@@ -1,4 +1,4 @@
-//! Direct Ollama `/api/chat` client modeled on Sashiko's `ollama.rs`.
+//! Direct Ollama `/api/chat` client.
 //!
 //! Keeps the request/response structs and HTTP error classification close to the Ollama API
 //! without introducing a normalized cross-provider trait layer. The configured `url` is

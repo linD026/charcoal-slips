@@ -13,6 +13,9 @@ use crate::ai::tools::{ToolSpec, tool_guidelines_block};
 use crate::ai::{AgentStep, AiEvent, AiStatus, SelectionContext, TokenUsage, TurnOutput};
 use crate::config::AiConfig;
 use eframe::egui;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -143,6 +146,20 @@ pub struct ChatState {
     pub is_compressing: bool,
     pub compression_error: Option<String>,
     pub show_context_window: bool,
+    /// Cached estimated token usage so per-frame UI bars avoid re-scanning PMM every frame.
+    usage_cache: RefCell<Option<(ContextUsageKey, ContextUsageBreakdown)>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ContextUsageKey {
+    mem_len: usize,
+    compressed_count: usize,
+    summary_len: usize,
+    last_msg_len: usize,
+    num_ctx: usize,
+    has_document: bool,
+    sys_prompt_hash: u64,
+    active_tool_bytes: usize,
 }
 
 impl ChatState {
@@ -344,13 +361,49 @@ impl ChatState {
         }
     }
 
-    /// Computes estimated per-category context usage against `config.num_ctx`.
+    /// Computes estimated per-category context usage against `config.num_ctx`, reusing the
+    /// cached result when PMM history, compression state, prompt, and active tool steps match.
     ///
     /// Only counts `Tool` step tokens from currently `Running` entries because completed
     /// prior turns' tool outputs are kept only in debug UI and never re-sent in PMM.
-    pub fn context_usage(&self, config: &AiConfig) -> ContextUsageBreakdown {
+    pub fn context_usage(&self, config: &AiConfig, has_document: bool) -> ContextUsageBreakdown {
+        let active_tool_bytes: usize = self
+            .entries
+            .iter()
+            .filter(|e| e.status == AiStatus::Running)
+            .flat_map(|e| e.steps.iter())
+            .filter(|s| s.kind == crate::ai::AgentStepKind::Tool)
+            .map(|s| s.detail.len())
+            .sum();
+        let mut hasher = DefaultHasher::new();
+        config.system_prompt.hash(&mut hasher);
+        let key = ContextUsageKey {
+            mem_len: self.memory.len(),
+            compressed_count: self.memory.compressed_count(),
+            summary_len: self.memory.compressed_summary().map_or(0, str::len),
+            last_msg_len: self
+                .memory
+                .messages()
+                .last()
+                .and_then(|m| m.content.as_deref())
+                .map_or(0, str::len),
+            num_ctx: config.num_ctx,
+            has_document,
+            sys_prompt_hash: hasher.finish(),
+            active_tool_bytes,
+        };
+        if let Some((cached_key, cached)) = *self.usage_cache.borrow()
+            && cached_key == key
+        {
+            return cached;
+        }
+
         let sys_prompt = build_chat_system_prompt(&config.system_prompt, None, false);
-        let sys_tools = tool_guidelines_block();
+        let sys_tools = if has_document {
+            tool_guidelines_block()
+        } else {
+            String::new()
+        };
         let tool_tokens: usize = self
             .entries
             .iter()
@@ -359,24 +412,31 @@ impl ChatState {
             .filter(|s| s.kind == crate::ai::AgentStepKind::Tool)
             .map(|s| estimate_tokens(&s.detail))
             .sum();
-        ContextUsageBreakdown::compute(
+        let computed = ContextUsageBreakdown::compute(
             &self.memory,
             &sys_prompt,
             &sys_tools,
             tool_tokens,
             config.num_ctx,
-        )
+        );
+        *self.usage_cache.borrow_mut() = Some((key, computed));
+        computed
     }
 
     /// Manually inserts a completed stateless entry's prompt and response into PMM history.
     pub fn add_entry_to_memory(&mut self, job_id: u64) -> bool {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.job_id == job_id) else {
+        let Some(idx) = self.entries.iter().position(|e| e.job_id == job_id) else {
             return false;
         };
-        if entry.in_memory || entry.status != AiStatus::Done {
+        if self.entries[idx].in_memory || self.entries[idx].status != AiStatus::Done {
             return false;
         }
-        entry.in_memory = true;
+        let prior_msgs = count_memory_messages(&self.entries[..idx]);
+        // Inserting an older turn inside the compressed prefix invalidates its message offset.
+        if prior_msgs < self.memory.compressed_count() {
+            self.memory.reset_compression();
+        }
+        self.entries[idx].in_memory = true;
         self.rebuild_memory();
         true
     }
@@ -388,6 +448,7 @@ impl ChatState {
         self.memory.clear();
         self.is_generating = false;
         self.compression_error = None;
+        *self.usage_cache.borrow_mut() = None;
     }
 
     /// Rebuilds PMM history in chronological order from completed `in_memory` entries,
@@ -412,12 +473,14 @@ impl ChatState {
                 prior_strategy.as_deref().unwrap_or("hybrid-llm"),
             );
         }
+        *self.usage_cache.borrow_mut() = None;
     }
 
     /// Approximate heap bytes for `RightTab::Monitor` (entries + PMM + model list).
     pub fn approx_bytes(&self) -> usize {
         let mut bytes = self.memory.approx_bytes()
             + self.input.capacity()
+            + self.compression_error.as_ref().map_or(0, String::capacity)
             + self.entries.capacity() * size_of::<ChatEntry>()
             + self.available_models.capacity() * size_of::<String>();
         for model in &self.available_models {
@@ -428,6 +491,22 @@ impl ChatState {
         }
         bytes
     }
+}
+
+/// Counts how many PMM messages completed `in_memory` entries contribute.
+fn count_memory_messages(entries: &[ChatEntry]) -> usize {
+    let mut count = 0usize;
+    for entry in entries {
+        if entry.in_memory && entry.status == AiStatus::Done {
+            if !entry.memory_user_prompt.trim().is_empty() {
+                count += 1;
+            }
+            if !entry.response_text.trim().is_empty() {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 /// Builds a bounded [`ConversationMemory`] from a slice of completed `in_memory` entries.
@@ -559,14 +638,29 @@ pub fn rerun_entry(
     chat.memory
         .update_limits(config.pmm_max_messages, config.pmm_max_chars);
 
+    let prior_msgs = count_memory_messages(&chat.entries[..idx]);
+    // Rerunning a turn inside the compressed prefix invalidates that checkpoint.
+    if old.in_memory && prior_msgs < chat.memory.compressed_count() {
+        chat.memory.reset_compression();
+    }
+
     let history = if old.in_memory {
-        build_memory_from_entries(
+        let mut prior_mem = build_memory_from_entries(
             &chat.entries[..idx],
             config.pmm_max_messages,
             config.pmm_max_chars,
-        )
-        .messages()
-        .to_vec()
+        );
+        if let Some(summary) = chat.memory.compressed_summary()
+            && chat.memory.compressed_count() > 0
+            && chat.memory.compressed_count() <= prior_mem.len()
+        {
+            prior_mem.set_compression(
+                summary.to_string(),
+                chat.memory.compressed_count(),
+                chat.memory.compression_strategy().unwrap_or("hybrid-llm"),
+            );
+        }
+        prior_mem.effective_history()
     } else {
         Vec::new()
     };

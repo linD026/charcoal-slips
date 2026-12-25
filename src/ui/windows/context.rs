@@ -31,7 +31,9 @@ impl CCslipsApp {
         }
         let mut is_open = self.chat.show_context_window;
         let palette = UiPalette::from_app(self);
-        let usage = self.chat.context_usage(&self.config.ai);
+        let usage = self
+            .chat
+            .context_usage(&self.config.ai, self.focused_editor_refs().0.is_some());
         let auto_threshold = usage.limit_tokens.saturating_mul(AUTO_COMPRESS_PCT) / 100;
 
         let categories = [
@@ -80,7 +82,8 @@ impl CCslipsApp {
         ];
 
         // Allocate grid cells proportionally to each filled category; remainder is free space.
-        let mut cell_colors: Vec<Option<egui::Color32>> = Vec::with_capacity(TOTAL_CELLS);
+        let mut cell_colors: [Option<egui::Color32>; TOTAL_CELLS] = [None; TOTAL_CELLS];
+        let mut cell_idx = 0usize;
         for cat in categories.iter().filter(|c| c.filled) {
             if cat.tokens == 0 {
                 continue;
@@ -88,13 +91,13 @@ impl CCslipsApp {
             let frac = cat.tokens as f64 / usage.limit_tokens as f64;
             let count = ((frac * TOTAL_CELLS as f64).round() as usize).max(1);
             for _ in 0..count {
-                if cell_colors.len() >= TOTAL_CELLS {
+                if cell_idx >= TOTAL_CELLS {
                     break;
                 }
-                cell_colors.push(Some(cat.color));
+                cell_colors[cell_idx] = Some(cat.color);
+                cell_idx += 1;
             }
         }
-        cell_colors.resize(TOTAL_CELLS, None);
 
         let mut compress_clicked = false;
         let mut reset_clicked = false;

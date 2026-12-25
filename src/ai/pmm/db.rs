@@ -161,17 +161,17 @@ mod tests {
         let db_path = tmp.path().join(".ccslips").join("ccslips.db");
 
         let empty = ConversationMemory::default();
-        assert_eq!(save_pmm_if_non_empty(&db_path, &empty).unwrap(), false);
+        assert!(!save_pmm_if_non_empty(&db_path, &empty).unwrap());
         assert!(!db_path.exists());
 
         let mut mem = ConversationMemory::new(10, 4096);
         mem.push_turn("Hello".into(), "Hi there!".into());
         mem.set_compression("User greeted assistant.".into(), 2, "hybrid-llm");
-        assert_eq!(save_pmm_if_non_empty(&db_path, &mem).unwrap(), true);
+        assert!(save_pmm_if_non_empty(&db_path, &mem).unwrap());
         assert!(db_path.exists());
 
         // Saving an empty memory afterward must not wipe previously stored messages.
-        assert_eq!(save_pmm_if_non_empty(&db_path, &empty).unwrap(), false);
+        assert!(!save_pmm_if_non_empty(&db_path, &empty).unwrap());
 
         let mut restored = ConversationMemory::new(10, 4096);
         let loaded = load_pmm(&db_path, &mut restored).unwrap();
