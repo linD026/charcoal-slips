@@ -89,6 +89,7 @@ pub fn tool_guidelines_block() -> String {
     }
     out.push_str(
         "- Comments (`% ...`) are stripped automatically by `grep_para`.\n\
+         - Paragraph entries from `list_paras`/`grep_para` may include figure/table contents and LaTeX commands/comments (e.g., `\\includegraphics`, `\\centering`, `\\label`, `\\ref`, tabular markup, or inline review/comment macros). Do not treat those non-prose commands or figure/table markup as words when checking grammar or transitions; skip figure/table markup unless specifically asked.\n\
          - Be concise, accurate, and grounded in the provided LaTeX context.",
     );
     out

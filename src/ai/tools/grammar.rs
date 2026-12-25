@@ -16,6 +16,7 @@ pub const GRAMMAR_TOOL: ToolSpec = ToolSpec {
     followup_prompt: "Please complete these two steps in order for the target text requested by the user (selected text or retrieved paragraph):\n\
 1. Error and Transition List: Briefly list grammar, spelling, or punctuation mistakes, plus abrupt shifts or logical gaps.\n\
 2. Improved Text: Rewrite the target text to fix all errors and improve clarity while preserving meaning and LaTeX commands.\n\n\
+Ignore figure/table LaTeX markup, layout/reference commands (e.g., \\includegraphics, \\centering, \\label, tabular syntax), and inline review/comment macros—do not treat them as prose or flag them as grammar errors; keep them unchanged.\n\
 Do not repeat earlier greetings or summaries from prior steps. Output the revised text directly as plain LaTeX (do not wrap it in markdown code fences such as ```latex ... ```). Use this exact output format:\n\
 Errors found:\n\
 - <type>: <issue>\n\n\
