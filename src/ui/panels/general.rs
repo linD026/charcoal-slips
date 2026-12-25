@@ -35,7 +35,7 @@ pub enum FocusedEditor {
 pub enum GeneralTabItem {
     Pdf,
     Markdown(MarkdownTabState),
-    Editor(DocumentPane),
+    Editor(Box<DocumentPane>),
 }
 
 /// Runtime state for the collapsible, dynamically tabbed General Panel.
@@ -331,7 +331,9 @@ impl CCslipsApp {
                 .record_snapshot(&path, &content, pane.editor.text_generation());
         }
 
-        self.general_panel.tabs.push(GeneralTabItem::Editor(pane));
+        self.general_panel
+            .tabs
+            .push(GeneralTabItem::Editor(Box::new(pane)));
         self.general_panel.active_idx = self.general_panel.tabs.len() - 1;
         self.general_panel.focused_editor = FocusedEditor::General;
         self.general_panel.focus_on_general_panel = true;
@@ -1001,7 +1003,7 @@ mod tests {
             PathBuf::from("notes.md"),
         )));
         gp.tabs
-            .push(GeneralTabItem::Editor(DocumentPane::new(ed_id)));
+            .push(GeneralTabItem::Editor(Box::new(DocumentPane::new(ed_id))));
         let total_slots = 1 + gp.tabs.len();
 
         // Central(0) -> PDF(1) -> Markdown(2) -> Editor(3) -> Central(0)
