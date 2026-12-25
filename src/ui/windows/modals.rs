@@ -317,7 +317,15 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("Grammar").strong().code());
                             ui.label(") for stateless grammar/transition checks. Regular Chat includes session PMM history and supports in-place");
                             ui.label(egui::RichText::new("Rerun").strong().code());
-                            ui.label(".");
+                            ui.label("; use");
+                            ui.label(egui::RichText::new("Clear").strong().code());
+                            ui.label("in the Chat bar for");
+                            ui.label(egui::RichText::new("Clear Chat Only").strong().code());
+                            ui.label(",");
+                            ui.label(egui::RichText::new("Clear DB Only").strong().code());
+                            ui.label(", or");
+                            ui.label(egui::RichText::new("Clear All").strong().code());
+                            ui.label("(.ccslips/ccslips.db).");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("2.").strong());

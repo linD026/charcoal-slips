@@ -102,6 +102,19 @@ pub fn load_pmm(db_path: &Path, memory: &mut ConversationMemory) -> Result<usize
     Ok(count)
 }
 
+/// Permanently deletes all saved PMM rows from `db_path`.
+///
+/// Returns `Ok(0)` when `db_path` does not yet exist (never creates an empty DB file).
+pub fn clear_pmm(db_path: &Path) -> Result<usize, String> {
+    if !db_path.exists() {
+        return Ok(0);
+    }
+
+    let conn = open_db(db_path)?;
+    conn.execute("DELETE FROM pmm_messages", [])
+        .map_err(|e| format!("Failed to clear PMM rows: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +144,14 @@ mod tests {
         assert_eq!(restored.messages()[0].content.as_deref(), Some("Hello"));
         assert_eq!(restored.messages()[1].role, "assistant");
         assert_eq!(restored.messages()[1].content.as_deref(), Some("Hi there!"));
+
+        assert_eq!(clear_pmm(&db_path).unwrap(), 2);
+        let mut after_clear = ConversationMemory::new(10, 4096);
+        assert_eq!(load_pmm(&db_path, &mut after_clear).unwrap(), 0);
+        assert!(after_clear.is_empty());
+
+        let missing = tmp.path().join("missing.db");
+        assert_eq!(clear_pmm(&missing).unwrap(), 0);
+        assert!(!missing.exists());
     }
 }

@@ -434,18 +434,74 @@ impl CCslipsApp {
                                     true,
                                     "Session conversation memory attached to Chat requests (bypassed by stateless tools like Grammar).",
                                 );
-                                if ui
-                                    .button("Clear")
+                                egui::ComboBox::from_id_source("ai_chat_clear_menu")
+                                    .selected_text("Clear")
+                                    .width(58.0)
+                                    .show_ui(ui, |ui| {
+                                        if ui
+                                            .button("Clear Chat Only")
+                                            .on_hover_text(
+                                                "Clear the current chat timeline and in-memory PMM (keeps saved rows in .ccslips/ccslips.db).",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.chat.clear_all();
+                                            self.append_log(
+                                                "[AI] Cleared chat timeline and session PMM memory",
+                                            );
+                                            ui.close_menu();
+                                        }
+                                        if ui
+                                            .button("Clear DB Only")
+                                            .on_hover_text(
+                                                "Delete saved PMM rows from .ccslips/ccslips.db (keeps current chat; closing with non-empty PMM saves it again).",
+                                            )
+                                            .clicked()
+                                        {
+                                            match crate::ai::pmm::db::clear_pmm(std::path::Path::new(
+                                                crate::DB_PATH,
+                                            )) {
+                                                Ok(deleted) => self.append_log(&format!(
+                                                    "[AI] Deleted {} saved PMM message(s) from {}",
+                                                    deleted,
+                                                    crate::DB_PATH
+                                                )),
+                                                Err(err) => self.append_log(&format!(
+                                                    "[AI] Failed to clear PMM DB: {}",
+                                                    err
+                                                )),
+                                            }
+                                            ui.close_menu();
+                                        }
+                                        ui.separator();
+                                        if ui
+                                            .button("Clear All")
+                                            .on_hover_text(
+                                                "Clear the chat timeline, in-memory PMM, and saved rows in .ccslips/ccslips.db.",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.chat.clear_all();
+                                            match crate::ai::pmm::db::clear_pmm(std::path::Path::new(
+                                                crate::DB_PATH,
+                                            )) {
+                                                Ok(deleted) => self.append_log(&format!(
+                                                    "[AI] Cleared chat and deleted {} PMM message(s) from {}",
+                                                    deleted,
+                                                    crate::DB_PATH
+                                                )),
+                                                Err(err) => self.append_log(&format!(
+                                                    "[AI] Cleared chat, but failed to clear PMM DB: {}",
+                                                    err
+                                                )),
+                                            }
+                                            ui.close_menu();
+                                        }
+                                    })
+                                    .response
                                     .on_hover_text(
-                                        "Clear chat timeline and reset PMM conversation memory",
-                                    )
-                                    .clicked()
-                                {
-                                    self.chat.clear_all();
-                                    self.append_log(
-                                        "[AI] 🧹 Cleared chat timeline and PMM memory",
+                                        "Clear session chat, persisted .ccslips/ccslips.db, or both",
                                     );
-                                }
                                 if ui
                                     .button("Tools")
                                     .on_hover_text(
