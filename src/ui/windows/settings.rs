@@ -574,6 +574,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
             "Think Mode:",
             "Token Limits:",
             "Agent Limits:",
+            "Multi-Agent:",
             "Retry Policy:",
             "Temperature:",
             "PMM Memory:",
@@ -714,6 +715,28 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
                         .speed(10.0),
                 )
                 .on_hover_text("HTTP timeout in seconds per request.");
+            });
+            ui.end_row();
+
+            ui.label("Multi-Agent:");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Max Sub:");
+                ui.add(egui::DragValue::new(&mut draft.ai.max_subagents).clamp_range(1..=16))
+                    .on_hover_text("Maximum sub-agents allowed in a single fork_subagents call.");
+                ui.add_space(6.0);
+                ui.label("Conc:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.max_concurrent_subagents).clamp_range(1..=8),
+                )
+                .on_hover_text("Maximum sub-agents executing concurrently.");
+                ui.add_space(6.0);
+                ui.label("Sub Turns:");
+                ui.add(egui::DragValue::new(&mut draft.ai.subagent_max_turns).clamp_range(1..=12))
+                    .on_hover_text("Maximum turns per sub-agent run.");
+                ui.add_space(6.0);
+                ui.label("Post-Join:");
+                ui.add(egui::DragValue::new(&mut draft.ai.post_join_max_turns).clamp_range(1..=8))
+                    .on_hover_text("Minimum main-agent turns guaranteed after sub-agents join.");
             });
             ui.end_row();
 

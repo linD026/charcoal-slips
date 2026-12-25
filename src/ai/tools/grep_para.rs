@@ -26,6 +26,7 @@ pub const GREP_PARA_TOOL: ToolSpec = ToolSpec {
     has_executor: true,
     stateless_by_default: false,
     requires_selection: false,
+    scope: super::ToolScope::Both,
     schema_fn: grep_para_tool_schema,
 };
 

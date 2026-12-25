@@ -13,9 +13,10 @@ pub mod chat;
 pub mod endpoints;
 pub mod pmm;
 pub mod response;
+pub mod subagent;
 pub mod tools;
 
-use crate::ai::endpoints::ollama::{OllamaResponse, ThinkMode};
+use crate::ai::endpoints::ollama::{OllamaMessage, OllamaResponse, ThinkMode};
 use crate::config::{AiApiFormat, AiConfig};
 use std::mem::size_of;
 use std::path::PathBuf;
@@ -279,6 +280,52 @@ impl RetryNotice {
     }
 }
 
+/// Ephemeral runtime state for one forked sub-agent rendered inside its parent chat card.
+///
+/// Sub-agents never read from or write to `ConversationMemory` (PMM) or `.ccslips/ccslips.db`.
+#[derive(Clone, Debug)]
+pub struct SubagentState {
+    pub id: usize,
+    pub name: String,
+    pub role: Option<String>,
+    pub task_prompt: String,
+    /// Main-agent turn index after which this sub-agent group forked (for chronological UI layout).
+    pub after_turn: usize,
+    pub status: AiStatus,
+    pub status_text: String,
+    pub active_retry: Option<RetryNotice>,
+    pub output: String,
+    pub steps: Vec<AgentStep>,
+    pub usage: TokenUsage,
+    /// Retained strictly for in-card inspection (`Raw Messages`); never merged into PMM.
+    pub raw_messages: Vec<OllamaMessage>,
+}
+
+impl SubagentState {
+    /// Approximate heap bytes owned by this sub-agent state (for `RightTab::Monitor`).
+    pub fn approx_bytes(&self) -> usize {
+        let mut bytes = self.name.capacity()
+            + self.role.as_ref().map_or(0, String::capacity)
+            + self.task_prompt.capacity()
+            + self.status_text.capacity()
+            + self
+                .active_retry
+                .as_ref()
+                .map_or(0, RetryNotice::approx_bytes)
+            + self.output.capacity()
+            + self.usage.approx_bytes()
+            + self.steps.capacity() * size_of::<AgentStep>()
+            + self.raw_messages.capacity() * size_of::<OllamaMessage>();
+        for step in &self.steps {
+            bytes += step.approx_bytes();
+        }
+        for msg in &self.raw_messages {
+            bytes += msg.approx_bytes();
+        }
+        bytes
+    }
+}
+
 /// Live events streamed from background AI threads to `CCslipsApp::update`.
 #[derive(Clone, Debug)]
 pub enum AiEvent {
@@ -301,6 +348,30 @@ pub enum AiEvent {
         job_id: u64,
         step: AgentStep,
         usage: TokenUsage,
+    },
+    SubagentStarted {
+        job_id: u64,
+        state: Box<SubagentState>,
+    },
+    SubagentStatus {
+        job_id: u64,
+        sub_id: usize,
+        status_text: String,
+        retry: Option<RetryNotice>,
+    },
+    SubagentStep {
+        job_id: u64,
+        sub_id: usize,
+        step: Box<AgentStep>,
+        usage: Box<TokenUsage>,
+    },
+    SubagentFinished {
+        job_id: u64,
+        sub_id: usize,
+        status: AiStatus,
+        output: String,
+        usage: Box<TokenUsage>,
+        raw_messages: Vec<OllamaMessage>,
     },
     Finished {
         job_id: u64,

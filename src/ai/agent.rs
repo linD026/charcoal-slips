@@ -1,23 +1,64 @@
-//! Shared streaming turn and step controller for Chat and unified AI tools.
+//! Shared streaming turn and step controller for single-agent and multi-agent fork-join runs.
 //!
-//! Dispatches registered tools from `src/ai/tools/` (executable tools such as `grep_para`
-//! when a file snapshot and selection span are attached, and prompt-only tools such as
-//! `grammar`). On the final turn (`max_turns - 1`), tools are disabled so the model must
-//! emit its final answer.
+//! Dispatches registered tools from `src/ai/tools/` with strict [`ToolScope`] enforcement
+//! (`MainOnly`, `SubagentOnly`, `Both`). During `AgentPhase::Plan`, the main agent decides
+//! whether to answer directly or invoke `fork_subagents`, after which the host runs bounded
+//! parallel sub-agents via `src/ai/subagent.rs`, swaps `messages[0]` to `join_phase_prompt`,
+//! removes `fork_subagents`, and continues multi-turn execution in `AgentPhase::Join`.
 
 use crate::ai::endpoints::ollama::OllamaMessage;
-use crate::ai::endpoints::{ActiveClient, RetryPolicy};
+use crate::ai::endpoints::{ActiveClient, EndpointCooldown, RetryPolicy};
 use crate::ai::pmm::context::AgentContext;
-use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
+use crate::ai::pmm::prompts::{final_turn_nudge, join_phase_prompt, plan_phase_prompt};
+use crate::ai::subagent::{SubagentForkCtx, format_joined_results, run_subagents_fork};
+use crate::ai::tools::fork_subagents::{FORK_SUBAGENTS_TOOL, parse_fork_subagents_arg};
 use crate::ai::tools::grep_para::{
     IndexedParagraph, PREVIEW_MAX_CHARS, index_paragraphs, parse_para_ids_arg,
 };
-use crate::ai::tools::{find_tool, tool_schemas_excluding};
+use crate::ai::tools::{ToolCaller, find_tool, tool_schemas_for};
 use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, RetryNotice, TokenUsage};
 use crate::config::{AiApiFormat, AiConfig};
 use eframe::egui;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
+
+/// Execution phase of the main agent run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentPhase {
+    /// Decides between direct single-agent execution and calling `fork_subagents`.
+    Plan,
+    /// Synthesizes joined sub-agent results across one or more post-join turns (no re-forking).
+    Join,
+}
+
+/// Lazily computes and shares the read-only paragraph index across main and all sub-agents.
+pub struct SharedDocIndex {
+    doc: Option<(String, usize, usize, bool)>,
+    cached: OnceLock<Vec<IndexedParagraph>>,
+}
+
+impl SharedDocIndex {
+    pub fn new(doc: Option<(String, usize, usize, bool)>) -> Self {
+        Self {
+            doc,
+            cached: OnceLock::new(),
+        }
+    }
+
+    pub fn has_document(&self) -> bool {
+        self.doc.is_some()
+    }
+
+    pub fn paragraphs(&self) -> &[IndexedParagraph] {
+        let Some((ref snap, start_char, end_char, is_sel)) = self.doc else {
+            return &[];
+        };
+        self.cached
+            .get_or_init(|| index_paragraphs(snap, start_char, end_char, is_sel))
+            .as_slice()
+    }
+}
 
 /// Parameters for one background streaming AI run (Chat or unified tool).
 pub struct AgentRequest {
@@ -31,10 +72,185 @@ pub struct AgentRequest {
     /// When `is_selection` is `false`, `list_paras` marks the caret's paragraph `[CURSOR]`.
     pub document_context: Option<(String, usize, usize, bool)>,
     /// Name of a tool invoked directly by the user (e.g., `Ctrl+I` / `Grammar` chip),
-    /// excluded from Ollama's `tools` array to avoid redundant self-calls during reasoning.
+    /// excluded from the `tools` array to avoid redundant self-calls during reasoning.
     pub direct_tool_name: Option<String>,
     pub tx: Sender<AiEvent>,
     pub egui_ctx: egui::Context,
+}
+
+/// Outcome of one inference turn produced by [`run_inference_turn`].
+pub(crate) struct TurnOutcome {
+    pub assistant_msg: OllamaMessage,
+    pub text_output: Option<String>,
+    pub finished: bool,
+    pub failed: bool,
+}
+
+/// Shared single-turn streaming + retry + reasoning/truncation handler reused by both the
+/// main agent (`src/ai/agent.rs`) and worker sub-agents (`src/ai/subagent.rs`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_inference_turn<FD, FR, FS>(
+    client: &ActiveClient,
+    retry_policy: &RetryPolicy,
+    cooldown: Option<&EndpointCooldown>,
+    max_tokens: u32,
+    messages: &[OllamaMessage],
+    tools: Option<&[serde_json::Value]>,
+    turn_num: usize,
+    force_final: bool,
+    usage: &mut TokenUsage,
+    mut on_delta: FD,
+    mut on_retry: FR,
+    mut on_step: FS,
+) -> Result<TurnOutcome, String>
+where
+    FD: FnMut(&str, &str),
+    FR: FnMut(RetryNotice),
+    FS: FnMut(AgentStep, &TokenUsage),
+{
+    let turn_start = Instant::now();
+    let resp = match client.chat_stream_with_retry(
+        retry_policy,
+        cooldown,
+        messages,
+        tools,
+        |thinking_delta, content_delta| on_delta(thinking_delta, content_delta),
+        |attempt, max_attempts, wait, server_indicated, err| {
+            let reason = err.to_string();
+            let notice = RetryNotice {
+                attempt,
+                max_attempts,
+                resume_at: Instant::now() + wait,
+                server_indicated,
+                reason: reason.clone(),
+            };
+            let source = notice.wait_source_label();
+            on_retry(notice);
+            let wait_label = crate::ui::theme::format_duration_ms(wait.as_millis() as u64);
+            let detail = format!(
+                "Attempt {}/{} failed: {}\nWaiting {} ({}) before retrying.",
+                attempt, max_attempts, reason, wait_label, source
+            );
+            on_step(
+                AgentStep::new(
+                    turn_num,
+                    AgentStepKind::Error,
+                    format!("retry {}/{}", attempt, max_attempts),
+                    detail,
+                ),
+                usage,
+            );
+        },
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            let elapsed_ms = turn_start.elapsed().as_millis() as u64;
+            let msg = format!("Error: {}", err);
+            on_step(
+                AgentStep::new(
+                    turn_num,
+                    AgentStepKind::Error,
+                    format!("Turn {} failed", turn_num),
+                    msg.clone(),
+                )
+                .with_metrics(elapsed_ms, 0, 0),
+                usage,
+            );
+            return Err(msg);
+        }
+    };
+
+    let elapsed_ms = turn_start.elapsed().as_millis() as u64;
+    usage.record_turn(turn_num, &resp, elapsed_ms);
+
+    let has_tool_calls = resp
+        .message
+        .tool_calls
+        .as_ref()
+        .is_some_and(|c| !c.is_empty());
+    let is_final_step = !has_tool_calls || force_final;
+
+    if let Some(thinking) = resp.message.thinking.as_deref()
+        && !thinking.trim().is_empty()
+    {
+        on_step(
+            AgentStep::new(turn_num, AgentStepKind::Reasoning, "", thinking.trim()).with_metrics(
+                elapsed_ms,
+                resp.prompt_eval_count,
+                resp.eval_count,
+            ),
+            usage,
+        );
+    }
+
+    if is_final_step {
+        let content = resp.message.content.clone().unwrap_or_default();
+        let trimmed = content.trim();
+        let hit_length_limit = resp.done_reason.as_deref() == Some("length");
+        let mut text_output = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        let mut failed = false;
+
+        if hit_length_limit {
+            let reason = if trimmed.is_empty() {
+                format!(
+                    "Output truncated at max_tokens ({}) while thinking — no final answer was produced. Increase `ai.max_tokens` in Settings/config or lower Think effort.",
+                    max_tokens
+                )
+            } else {
+                format!(
+                    "Output hit max_tokens ({}) and may be incomplete. Increase `ai.max_tokens` in Settings/config or lower Think effort.",
+                    max_tokens
+                )
+            };
+            on_step(
+                AgentStep::new(turn_num, AgentStepKind::Error, "Truncated", reason.clone()),
+                usage,
+            );
+            if trimmed.is_empty() {
+                text_output = Some(reason);
+                failed = true;
+            }
+        } else if trimmed.is_empty()
+            && resp
+                .message
+                .thinking
+                .as_deref()
+                .is_none_or(|t| t.trim().is_empty())
+        {
+            let stop = resp.done_reason.as_deref().unwrap_or("none");
+            let note = format!(
+                "Endpoint returned empty content ({} output token(s), stop={}). The model may have emitted hidden reasoning or an unsupported chunk format.",
+                resp.eval_count, stop
+            );
+            on_step(
+                AgentStep::new(turn_num, AgentStepKind::Error, "Empty output", note.clone()),
+                usage,
+            );
+            text_output = Some(note);
+            failed = true;
+        }
+
+        return Ok(TurnOutcome {
+            assistant_msg: resp.message,
+            text_output,
+            finished: true,
+            failed,
+        });
+    }
+
+    let intermediate = resp
+        .message
+        .content
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok(TurnOutcome {
+        assistant_msg: resp.message,
+        text_output: intermediate,
+        finished: false,
+        failed: false,
+    })
 }
 
 /// Executes a bounded multi-turn streaming agent request on the current thread.
@@ -50,12 +266,10 @@ pub fn run_agent_request(req: AgentRequest) {
         egui_ctx,
     } = req;
 
-    let max_turns = if document_context.is_some() {
-        config.max_turns.max(1)
-    } else {
-        1
-    };
+    let has_doc = document_context.is_some();
+    let mut max_turns = if has_doc { config.max_turns.max(1) } else { 1 };
     let retry_policy = RetryPolicy::from_config(&config);
+    let cooldown = Arc::new(EndpointCooldown::default());
     let mut usage = TokenUsage::from_config(&config);
 
     let emit_step = |step: AgentStep, usage_snap: &TokenUsage| {
@@ -89,27 +303,28 @@ pub fn run_agent_request(req: AgentRequest) {
     // Rough char budget tied to configured `num_ctx` (~3 chars/token conservatively).
     let max_chars = config.num_ctx.saturating_mul(3).max(4096);
     let mut agent_ctx = AgentContext::with_history(
-        build_chat_system_prompt(
-            &config.system_prompt,
-            direct_tool_name.as_deref(),
-            document_context.is_some(),
-        ),
+        plan_phase_prompt(&config.system_prompt, direct_tool_name.as_deref(), has_doc),
         &history,
         user_prompt,
         max_chars,
     );
 
-    let tool_list = document_context
-        .as_ref()
-        .map(|_| tool_schemas_excluding(direct_tool_name.as_deref()));
-    // Index paragraphs once lazily when the first paragraph tool is invoked.
-    let mut cached_paras: Option<Vec<IndexedParagraph>> = None;
+    let doc_index = SharedDocIndex::new(document_context);
+    let direct_excl: Vec<&str> = direct_tool_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .into_iter()
+        .collect();
+    let mut phase = AgentPhase::Plan;
+    let mut tool_list = has_doc.then(|| tool_schemas_for(ToolCaller::Main, None, &direct_excl));
     let mut final_text = String::new();
     let mut status = AiStatus::Done;
 
-    for turn_idx in 0..max_turns {
+    let mut turn_idx = 0usize;
+    while turn_idx < max_turns {
         let turn_num = turn_idx + 1;
-        let is_last_turn = turn_idx + 1 == max_turns;
+        let is_last_turn = turn_num == max_turns;
         let tools = if is_last_turn {
             if turn_idx > 0 {
                 agent_ctx.push_user(final_turn_nudge().to_string());
@@ -119,18 +334,21 @@ pub fn run_agent_request(req: AgentRequest) {
             tool_list.as_deref()
         };
 
-        let turn_start = Instant::now();
         let tx_delta = tx.clone();
         let ctx_delta = egui_ctx.clone();
         let tx_retry = tx.clone();
         let ctx_retry = egui_ctx.clone();
-        // NOTE (future multi-agent workflow): Retry waits are currently scoped per reasoning
-        // step inside `chat_stream_with_retry`. When concurrent agents share an endpoint,
-        // coordinate this backoff through a shared cooldown state so all agents wait together.
-        let resp = match client.chat_stream_with_retry(
+
+        let turn_res = run_inference_turn(
+            &client,
             &retry_policy,
+            Some(cooldown.as_ref()),
+            config.max_tokens,
             &agent_ctx.messages,
             tools,
+            turn_num,
+            is_last_turn || !has_doc,
+            &mut usage,
             |thinking_delta, content_delta| {
                 let _ = tx_delta.send(AiEvent::Delta {
                     job_id,
@@ -140,164 +358,108 @@ pub fn run_agent_request(req: AgentRequest) {
                 });
                 ctx_delta.request_repaint();
             },
-            |attempt, max_attempts, wait, server_indicated, err| {
-                let reason = err.to_string();
-                let notice = RetryNotice {
-                    attempt,
-                    max_attempts,
-                    resume_at: Instant::now() + wait,
-                    server_indicated,
-                    reason: reason.clone(),
-                };
-                let source = notice.wait_source_label();
+            |notice| {
                 let _ = tx_retry.send(AiEvent::ResetTurn {
                     job_id,
                     turn: turn_num,
                     retry: Some(notice),
                 });
-                let wait_label = crate::ui::theme::format_duration_ms(wait.as_millis() as u64);
-                let detail = format!(
-                    "Attempt {}/{} failed: {}\nWaiting {} ({}) before retrying.",
-                    attempt, max_attempts, reason, wait_label, source
-                );
-                let _ = tx_retry.send(AiEvent::Step {
-                    job_id,
-                    step: AgentStep::new(
-                        turn_num,
-                        AgentStepKind::Error,
-                        format!("retry {}/{}", attempt, max_attempts),
-                        detail,
-                    ),
-                    usage: usage.clone(),
-                });
                 ctx_retry.request_repaint();
             },
-        ) {
-            Ok(r) => r,
-            Err(err) => {
-                let elapsed_ms = turn_start.elapsed().as_millis() as u64;
-                let msg = format!("Error: {}", err);
-                emit_step(
-                    AgentStep::new(
-                        turn_num,
-                        AgentStepKind::Error,
-                        format!("Turn {} failed", turn_num),
-                        msg.clone(),
-                    )
-                    .with_metrics(elapsed_ms, 0, 0),
-                    &usage,
-                );
-                final_text = msg;
+            |step, u| emit_step(step, u),
+        );
+
+        let step_res = match turn_res {
+            Ok(res) => res,
+            Err(err_msg) => {
+                final_text = err_msg;
                 status = AiStatus::Failed;
                 break;
             }
         };
-        let elapsed_ms = turn_start.elapsed().as_millis() as u64;
-        usage.record_turn(turn_num, &resp, elapsed_ms);
 
-        let tool_calls = resp.message.tool_calls.clone().unwrap_or_default();
-        let is_final_step = tool_calls.is_empty() || is_last_turn || document_context.is_none();
-
-        if let Some(thinking) = resp.message.thinking.as_deref()
-            && !thinking.trim().is_empty()
+        if let Some(text) = step_res.text_output
+            && !text.is_empty()
         {
-            emit_step(
-                AgentStep::new(turn_num, AgentStepKind::Reasoning, "", thinking.trim())
-                    .with_metrics(elapsed_ms, resp.prompt_eval_count, resp.eval_count),
-                &usage,
-            );
+            final_text = text;
         }
-
-        if is_final_step {
-            let content = resp.message.content.clone().unwrap_or_default();
-            let hit_length_limit = resp.done_reason.as_deref() == Some("length");
-            if !content.trim().is_empty() {
-                final_text = content.trim().to_string();
-            }
-            if hit_length_limit {
-                let reason = if content.trim().is_empty() {
-                    format!(
-                        "Output truncated at max_tokens ({}) while thinking — no final answer was produced. Increase `ai.max_tokens` in Settings/config or lower Think effort.",
-                        config.max_tokens
-                    )
-                } else {
-                    format!(
-                        "Output hit max_tokens ({}) and may be incomplete. Increase `ai.max_tokens` in Settings/config or lower Think effort.",
-                        config.max_tokens
-                    )
-                };
-                emit_step(
-                    AgentStep::new(turn_num, AgentStepKind::Error, "Truncated", reason.clone()),
-                    &usage,
-                );
-                if content.trim().is_empty() {
-                    final_text = reason;
-                    status = AiStatus::Failed;
-                }
-            } else if content.trim().is_empty()
-                && resp
-                    .message
-                    .thinking
-                    .as_deref()
-                    .is_none_or(|t| t.trim().is_empty())
-            {
-                let stop = resp.done_reason.as_deref().unwrap_or("none");
-                let note = format!(
-                    "Endpoint returned empty content ({} output token(s), stop={}). The model may have emitted hidden reasoning or an unsupported chunk format.",
-                    resp.eval_count, stop
-                );
-                emit_step(
-                    AgentStep::new(turn_num, AgentStepKind::Error, "Empty output", note.clone()),
-                    &usage,
-                );
-                final_text = note;
+        if step_res.finished {
+            if step_res.failed {
                 status = AiStatus::Failed;
             }
             break;
         }
 
-        // Preserve any user-facing output emitted alongside tool calls on intermediate turns.
-        if let Some(intermediate) = resp.message.content.as_deref()
-            && !intermediate.trim().is_empty()
-        {
-            final_text = intermediate.trim().to_string();
-        }
-
-        let (file_snapshot, start_char, end_char, is_selection) =
-            document_context.as_ref().unwrap();
-        let mut assistant_msg = resp.message;
-        // Ensure OpenAI-compatible tool calls always carry stable IDs matching their replies.
-        let call_ids: Vec<Option<String>> = if config.api_format == AiApiFormat::OpenAi {
-            if let Some(ref mut calls) = assistant_msg.tool_calls {
-                calls
-                    .iter_mut()
-                    .enumerate()
-                    .map(|(i, tc)| {
-                        let id = tc.id.get_or_insert_with(|| format!("call_{}", i)).clone();
-                        Some(id)
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        } else {
-            vec![None; tool_calls.len()]
-        };
+        let mut assistant_msg = step_res.assistant_msg;
+        let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
+        let call_ids =
+            assign_tool_call_ids(&mut assistant_msg, config.api_format == AiApiFormat::OpenAi);
         agent_ctx.push_assistant(assistant_msg);
 
+        let mut transitioned_to_join = false;
         for (call, call_id) in tool_calls.into_iter().zip(call_ids.into_iter()) {
             let name = call.function.name.trim();
             let args_str = call.function.arguments.to_string();
-
             let tool_start = Instant::now();
-            let paras = cached_paras.get_or_insert_with(|| {
-                index_paragraphs(file_snapshot, *start_char, *end_char, *is_selection)
-            });
-            let (result_text, followup_prompt, previews) =
-                execute_unified_tool(name, &call.function.arguments, paras, &mut agent_ctx);
-            let tool_ms = tool_start.elapsed().as_millis() as u64;
 
-            // Record tool call and output together as a single step.
+            let (result_text, followup_prompt, previews) = if name == "fork_subagents" {
+                if phase == AgentPhase::Join {
+                    (
+                        "`fork_subagents` was already executed in this run; synthesize the joined results instead."
+                            .to_string(),
+                        None,
+                        Vec::new(),
+                    )
+                } else {
+                    match parse_fork_subagents_arg(&call.function.arguments, config.max_subagents) {
+                        Ok(tasks) => {
+                            let outcomes = run_subagents_fork(
+                                tasks,
+                                SubagentForkCtx {
+                                    job_id,
+                                    after_turn: turn_num,
+                                    config: &config,
+                                    doc_index: &doc_index,
+                                    cooldown: &cooldown,
+                                    tx: &tx,
+                                    egui_ctx: &egui_ctx,
+                                },
+                            );
+                            // Fold sub-agent token usage into the parent run's summary bar.
+                            for out in &outcomes {
+                                usage.prompt_tokens =
+                                    usage.prompt_tokens.saturating_add(out.usage.prompt_tokens);
+                                usage.completion_tokens = usage
+                                    .completion_tokens
+                                    .saturating_add(out.usage.completion_tokens);
+                            }
+                            let joined = format_joined_results(&outcomes);
+                            transitioned_to_join = true;
+                            (
+                                joined,
+                                Some(FORK_SUBAGENTS_TOOL.followup_prompt),
+                                Vec::new(),
+                            )
+                        }
+                        Err(err) => (
+                            format!("Invalid `fork_subagents` arguments: {}", err),
+                            None,
+                            Vec::new(),
+                        ),
+                    }
+                }
+            } else {
+                execute_common_tool(
+                    ToolCaller::Main,
+                    None,
+                    name,
+                    &call.function.arguments,
+                    &doc_index,
+                    &mut agent_ctx,
+                )
+            };
+
+            let tool_ms = tool_start.elapsed().as_millis() as u64;
             let combined_detail = if args_str.trim().is_empty() || args_str.trim() == "{}" {
                 format!("Output:\n{}", result_text)
             } else {
@@ -311,6 +473,22 @@ pub fn run_agent_request(req: AgentRequest) {
             );
             agent_ctx.push_tool_result(name, call_id.as_deref(), result_text, followup_prompt);
         }
+
+        if transitioned_to_join {
+            phase = AgentPhase::Join;
+            agent_ctx.set_system_prompt(join_phase_prompt(&config.system_prompt, has_doc));
+            let mut join_excl = direct_excl.clone();
+            join_excl.push("fork_subagents");
+            tool_list = has_doc.then(|| tool_schemas_for(ToolCaller::Main, None, &join_excl));
+            // Guarantee at least `post_join_max_turns` remaining turns for synthesis/follow-ups.
+            let min_total = turn_num.saturating_add(config.post_join_max_turns.max(1));
+            if max_turns < min_total {
+                max_turns = min_total;
+                usage.max_turns = max_turns;
+            }
+        }
+
+        turn_idx += 1;
     }
 
     let _ = tx.send(AiEvent::Finished {
@@ -322,17 +500,35 @@ pub fn run_agent_request(req: AgentRequest) {
     egui_ctx.request_repaint();
 }
 
-/// Dispatches any registered unified tool.
-///
-/// Returns `(output_text, followup_prompt, ui_hover_previews)`.
-/// - `list_paras`: returns compact `[P#] (Section, Lstart-Lend) [SELECTED]` lines plus
-///   per-ID 120-char hover previews for the debug UI.
-/// - `grep_para`: fetches full comment-stripped text for the requested `ids` (deduplicated).
-/// - Prompt-only tools (e.g., `grammar`): skip execution and return `followup_prompt`.
-fn execute_unified_tool(
+/// Ensures OpenAI-compatible tool calls carry stable IDs matching their `role: "tool"` replies.
+pub(crate) fn assign_tool_call_ids(
+    assistant_msg: &mut OllamaMessage,
+    is_openai: bool,
+) -> Vec<Option<String>> {
+    if is_openai {
+        if let Some(ref mut calls) = assistant_msg.tool_calls {
+            calls
+                .iter_mut()
+                .enumerate()
+                .map(|(i, tc)| Some(tc.id.get_or_insert_with(|| format!("call_{}", i)).clone()))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        let len = assistant_msg.tool_calls.as_ref().map_or(0, Vec::len);
+        vec![None; len]
+    }
+}
+
+/// Dispatches shared document/skill tools (`list_paras`, `grep_para`, `grammar`) with
+/// strict [`ToolScope`] and optional per-sub-agent allowlist enforcement.
+pub(crate) fn execute_common_tool(
+    caller: ToolCaller,
+    allowlist: Option<&[String]>,
     name: &str,
     args: &serde_json::Value,
-    paragraphs: &[IndexedParagraph],
+    doc_index: &SharedDocIndex,
     agent_ctx: &mut AgentContext,
 ) -> (String, Option<&'static str>, Vec<(String, String)>) {
     let Some(spec) = find_tool(name) else {
@@ -345,6 +541,27 @@ fn execute_unified_tool(
             Vec::new(),
         );
     };
+    if !spec.scope.allows(caller) {
+        return (
+            format!(
+                "Tool '{}' is restricted to `{}` scope and cannot be called by {:?}.",
+                spec.name,
+                spec.scope.label(),
+                caller
+            ),
+            None,
+            Vec::new(),
+        );
+    }
+    if let Some(allowed) = allowlist
+        && !allowed.iter().any(|t| t == spec.name)
+    {
+        return (
+            format!("Tool '{}' was not enabled for this sub-agent.", spec.name),
+            None,
+            Vec::new(),
+        );
+    }
 
     if !spec.has_executor {
         return (
@@ -357,6 +574,7 @@ fn execute_unified_tool(
         );
     }
 
+    let paragraphs = doc_index.paragraphs();
     if spec.name == "list_paras" {
         if agent_ctx.listed_paras {
             return (
@@ -432,19 +650,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn unified_tool_lists_indexes_fetches_ids_and_rejects_unknown() {
+    fn unified_tool_lists_indexes_fetches_ids_and_enforces_scope() {
         let mut ctx = AgentContext::with_history("sys".into(), &[], "user".into(), 4096);
         let doc = "\\section{Intro}\nFirst para.\n\nSecond para.\n\nThird para.\n";
         let start = doc.find("Second").unwrap();
         let end = start + "Second para.".len();
-        let paras = index_paragraphs(doc, start, end, true);
+        let doc_index = SharedDocIndex::new(Some((doc.to_string(), start, end, true)));
 
-        let (bad, bad_guide, _) = execute_unified_tool("shell", &json!({}), &paras, &mut ctx);
+        let (bad, bad_guide, _) = execute_common_tool(
+            ToolCaller::Main,
+            None,
+            "shell",
+            &json!({}),
+            &doc_index,
+            &mut ctx,
+        );
         assert!(bad.contains("not permitted"));
         assert!(bad_guide.is_none());
 
-        let (list_out, list_guide, previews) =
-            execute_unified_tool("list_paras", &json!({}), &paras, &mut ctx);
+        // Sub-agents cannot invoke MainOnly `fork_subagents`, and Main cannot invoke `report_status`.
+        let (sub_fork, _, _) = execute_common_tool(
+            ToolCaller::Subagent,
+            None,
+            "fork_subagents",
+            &json!({}),
+            &doc_index,
+            &mut ctx,
+        );
+        assert!(sub_fork.contains("MainOnly"));
+        let (main_status, _, _) = execute_common_tool(
+            ToolCaller::Main,
+            None,
+            "report_status",
+            &json!({}),
+            &doc_index,
+            &mut ctx,
+        );
+        assert!(main_status.contains("SubagentOnly"));
+
+        let (list_out, list_guide, previews) = execute_common_tool(
+            ToolCaller::Main,
+            None,
+            "list_paras",
+            &json!({}),
+            &doc_index,
+            &mut ctx,
+        );
         assert!(list_out.contains("[P1] (Intro"));
         assert!(list_out.contains("[P2] (Intro"));
         assert!(list_out.contains("[SELECTED]"));
@@ -453,10 +704,12 @@ mod tests {
         assert_eq!(previews[0].0, "P1");
         assert!(previews[0].1.contains("First para."));
 
-        let (fetched, ok_guide, _) = execute_unified_tool(
+        let (fetched, ok_guide, _) = execute_common_tool(
+            ToolCaller::Main,
+            None,
             "grep_para",
             &json!({ "ids": ["P1", "P2"] }),
-            &paras,
+            &doc_index,
             &mut ctx,
         );
         assert!(fetched.contains("[Paragraph P1]\nFirst para."));
@@ -466,12 +719,24 @@ mod tests {
         assert!(ctx.already_fetched_id(2));
         assert!(!ctx.already_fetched_id(3));
 
-        let (dup, _, _) =
-            execute_unified_tool("grep_para", &json!({ "ids": ["P1"] }), &paras, &mut ctx);
+        let (dup, _, _) = execute_common_tool(
+            ToolCaller::Main,
+            None,
+            "grep_para",
+            &json!({ "ids": ["P1"] }),
+            &doc_index,
+            &mut ctx,
+        );
         assert!(dup.contains("already fetched"));
 
-        let (gram_msg, gram_guide, _) =
-            execute_unified_tool("grammar", &json!({}), &paras, &mut ctx);
+        let (gram_msg, gram_guide, _) = execute_common_tool(
+            ToolCaller::Main,
+            None,
+            "grammar",
+            &json!({}),
+            &doc_index,
+            &mut ctx,
+        );
         assert!(gram_msg.contains("no executor"));
         assert!(gram_guide.unwrap().contains("Improved Text:"));
     }

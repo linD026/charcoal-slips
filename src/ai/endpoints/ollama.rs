@@ -124,6 +124,23 @@ impl OllamaMessage {
             tool_call_id: Some(tool_call_id.into()),
         }
     }
+
+    /// Approximate heap bytes owned by this message (for `RightTab::Monitor`).
+    pub fn approx_bytes(&self) -> usize {
+        let mut bytes = self.role.capacity()
+            + self.content.as_ref().map_or(0, String::capacity)
+            + self.thinking.as_ref().map_or(0, String::capacity)
+            + self.tool_call_id.as_ref().map_or(0, String::capacity);
+        if let Some(ref calls) = self.tool_calls {
+            bytes += calls.capacity() * std::mem::size_of::<OllamaToolCall>();
+            for tc in calls {
+                bytes += tc.id.as_ref().map_or(0, String::capacity)
+                    + tc.function.name.capacity()
+                    + tc.function.arguments.to_string().len();
+            }
+        }
+        bytes
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

@@ -16,21 +16,61 @@ use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Hard upper bound applied when parsing server-indicated retry delays so malformed
 /// headers or bodies cannot sleep indefinitely or panic `Duration::from_secs_f64`.
 const MAX_SERVER_RETRY_WAIT_SECS: f64 = 86_400.0;
 
+/// Key identifying a shared cooldown bucket (`(trimmed_endpoint, model)`).
+pub type CooldownKey = (String, String);
+
+/// Shared per-`(endpoint, model)` retry cooldown gate coordinated across concurrent agents.
+///
+/// When one agent receives a retryable failure (`429`, `Retry-After`, JSON `null`, transient
+/// `5xx`/transport error), it advances the shared deadline (`max(existing, now + wait)`).
+/// Sibling agents wait until that deadline before issuing their next attempt, without ever
+/// holding the mutex while sleeping.
+#[derive(Default)]
+pub struct EndpointCooldown {
+    deadlines: Mutex<HashMap<CooldownKey, Instant>>,
+}
+
+impl EndpointCooldown {
+    pub fn key(endpoint: &str, model: &str) -> CooldownKey {
+        (endpoint.trim().to_string(), model.trim().to_string())
+    }
+
+    /// Returns remaining shared cooldown duration for `key`, if still active.
+    pub fn remaining(&self, key: &CooldownKey) -> Option<Duration> {
+        let now = Instant::now();
+        let map = self.deadlines.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = *map.get(key)?;
+        let rem = deadline.saturating_duration_since(now);
+        (!rem.is_zero()).then_some(rem)
+    }
+
+    /// Extends the cooldown deadline for `key` to at least `Instant::now() + wait`,
+    /// returning the effective remaining duration to sleep.
+    pub fn extend(&self, key: &CooldownKey, wait: Duration) -> Duration {
+        let now = Instant::now();
+        let candidate = now + wait;
+        let mut map = self.deadlines.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(key.clone()).or_insert(candidate);
+        if candidate > *entry {
+            *entry = candidate;
+        }
+        entry.saturating_duration_since(now)
+    }
+}
+
 /// Configured retry policy for transient LLM endpoint failures.
 ///
-/// NOTE (future multi-agent workflow): Today each reasoning step runs retries independently
-/// on its own worker thread. When multiple agents run concurrently against the same endpoint
-/// or model, the wait window / cooldown should be shared across agents (e.g., via a shared
-/// per-endpoint/per-model `Mutex<Option<Instant>>` gate) so one agent's `429` / `Retry-After`
-/// or JSON `null` rate-limit pauses all sibling agents instead of letting them pile on.
+/// Multi-agent runs share retry wait deadlines through [`EndpointCooldown`] keyed by
+/// `(endpoint, model)` so concurrent agents back off together on rate limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetryPolicy {
     /// Total attempts allowed per reasoning step (always `>= 1`).
@@ -89,9 +129,12 @@ pub fn resolve_retry_wait(err: &AttemptError, policy: &RetryPolicy) -> (Duration
 ///
 /// Retries only transient failures (`OllamaError::is_retryable`) up to `policy.max_attempts`.
 /// When the failed response specifies a wait time (via `Retry-After` headers or body hints),
-/// that delay is honored; otherwise `policy.default_wait` (default 60s) is used.
+/// that delay is honored; otherwise `policy.default_wait` (default 60s) is used. When
+/// `cooldown` is supplied, waits are coordinated across concurrent agents via
+/// [`EndpointCooldown`].
 pub fn retry_with_policy<T, F, R>(
     policy: &RetryPolicy,
+    cooldown: Option<(&EndpointCooldown, &CooldownKey)>,
     op: F,
     on_retry: R,
 ) -> Result<T, OllamaError>
@@ -99,20 +142,13 @@ where
     F: FnMut() -> Result<T, AttemptError>,
     R: FnMut(usize, usize, Duration, bool, &OllamaError),
 {
-    retry_with_sleep(
-        policy,
-        op,
-        // NOTE (future multi-agent workflow): Replace or wrap this per-thread sleep with a
-        // shared cooldown/backoff gate keyed by endpoint (and optionally model) so concurrent
-        // agents coordinate on the same indicated wait time instead of sleeping independently.
-        thread::sleep,
-        on_retry,
-    )
+    retry_with_sleep(policy, cooldown, op, thread::sleep, on_retry)
 }
 
 /// Testable core of [`retry_with_policy`] with an injectable sleep function.
 pub(crate) fn retry_with_sleep<T, F, S, R>(
     policy: &RetryPolicy,
+    cooldown: Option<(&EndpointCooldown, &CooldownKey)>,
     mut op: F,
     mut sleep_fn: S,
     mut on_retry: R,
@@ -124,6 +160,12 @@ where
 {
     let max_attempts = policy.max_attempts.max(1);
     for attempt in 1..=max_attempts {
+        // Respect any active shared cooldown set by a sibling agent before sending.
+        if let Some((gate, key)) = cooldown
+            && let Some(rem) = gate.remaining(key)
+        {
+            sleep_fn(rem);
+        }
         match op() {
             Ok(val) => return Ok(val),
             Err(attempt_err) => {
@@ -131,7 +173,12 @@ where
                 if !can_retry {
                     return Err(attempt_err.error);
                 }
-                let (wait, server_indicated) = resolve_retry_wait(&attempt_err, policy);
+                let (raw_wait, server_indicated) = resolve_retry_wait(&attempt_err, policy);
+                let wait = if let Some((gate, key)) = cooldown {
+                    gate.extend(key, raw_wait)
+                } else {
+                    raw_wait
+                };
                 on_retry(
                     attempt,
                     max_attempts,
@@ -139,8 +186,6 @@ where
                     server_indicated,
                     &attempt_err.error,
                 );
-                // NOTE (future multi-agent workflow): Before/during this sleep, check and update
-                // a shared wait deadline so sibling agents honor the same rate-limit backoff.
                 if !wait.is_zero() {
                     sleep_fn(wait);
                 }
@@ -300,10 +345,19 @@ impl ActiveClient {
         }
     }
 
-    /// Executes a streaming chat turn wrapped in the standardized [`retry_with_policy`].
+    pub fn cooldown_key(&self) -> CooldownKey {
+        match self {
+            Self::Ollama(c) => EndpointCooldown::key(&c.endpoint, &c.model),
+            Self::OpenAi(c) => EndpointCooldown::key(&c.endpoint, &c.model),
+        }
+    }
+
+    /// Executes a streaming chat turn wrapped in the standardized [`retry_with_policy`],
+    /// optionally coordinated through a shared [`EndpointCooldown`].
     pub fn chat_stream_with_retry<F, R>(
         &self,
         policy: &RetryPolicy,
+        cooldown: Option<&EndpointCooldown>,
         messages: &[OllamaMessage],
         tools: Option<&[Value]>,
         mut on_delta: F,
@@ -313,8 +367,11 @@ impl ActiveClient {
         F: FnMut(&str, &str),
         R: FnMut(usize, usize, Duration, bool, &OllamaError),
     {
+        let key = self.cooldown_key();
+        let gate = cooldown.map(|c| (c, &key));
         retry_with_policy(
             policy,
+            gate,
             || self.chat_stream_attempt(messages, tools, &mut on_delta),
             on_retry,
         )
@@ -538,6 +595,7 @@ mod tests {
 
         let res = retry_with_sleep(
             &policy,
+            None,
             || {
                 calls += 1;
                 match calls {
@@ -582,6 +640,7 @@ mod tests {
 
         let err = retry_with_sleep::<(), _, _, _>(
             &policy,
+            None,
             || {
                 calls += 1;
                 Err(AttemptError::from(OllamaError::Authentication(
@@ -607,6 +666,7 @@ mod tests {
         let mut calls = 0;
         let err = retry_with_sleep::<(), _, _, _>(
             &policy,
+            None,
             || {
                 calls += 1;
                 Err(AttemptError::from(OllamaError::ServerError("boom".into())))
@@ -617,5 +677,20 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, OllamaError::ServerError(_)));
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn endpoint_cooldown_extends_monotonically_and_shares_remaining_wait() {
+        let gate = EndpointCooldown::default();
+        let key = EndpointCooldown::key("https://example.invalid/v1", "model-a");
+        let other = EndpointCooldown::key("https://example.invalid/v1", "model-b");
+        assert!(gate.remaining(&key).is_none());
+
+        let first = gate.extend(&key, Duration::from_secs(30));
+        assert!(first >= Duration::from_secs(29));
+        // Shorter wait must not shrink an already longer shared deadline.
+        let second = gate.extend(&key, Duration::from_secs(5));
+        assert!(second >= Duration::from_secs(28));
+        assert!(gate.remaining(&other).is_none());
     }
 }

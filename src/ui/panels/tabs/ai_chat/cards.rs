@@ -8,7 +8,7 @@ use crate::ai::pmm::memory::estimate_tokens;
 use crate::ai::response::{
     ParsedResponse, collect_diff_candidates, parse_assistant_response, pick_best_diff_source,
 };
-use crate::ai::{AgentStepKind, AiStatus};
+use crate::ai::{AgentStepKind, AiStatus, SubagentState};
 use crate::text_diff::build_diff_layout_job;
 use crate::ui::markdown::{MarkdownStyle, render_markdown};
 use crate::ui::theme::{UiPalette, format_duration_ms, pill_badge_tip};
@@ -84,6 +84,280 @@ fn tail_preview_for_lines(text: &str, max_lines: usize, chars_per_line: usize) -
     } else {
         tail.to_string()
     }
+}
+
+/// Paints a crisp vector status circle so indicators never turn into missing-glyph squares.
+/// Filled circle = terminal (`Done` / `Failed`); wire circle = active (`Running` / retrying).
+fn paint_status_circle(ui: &mut egui::Ui, status: AiStatus, retrying: bool, palette: &UiPalette) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    let center = rect.center();
+    let radius = 4.2;
+    let painter = ui.painter();
+    match (status, retrying) {
+        (AiStatus::Done, _) => {
+            painter.circle_filled(center, radius, palette.succ);
+        }
+        (AiStatus::Failed, _) => {
+            painter.circle_filled(center, radius, palette.err);
+        }
+        (AiStatus::Running, true) => {
+            painter.circle_stroke(center, radius, egui::Stroke::new(1.6, palette.warn));
+        }
+        (AiStatus::Running, false) => {
+            painter.circle_stroke(center, radius, egui::Stroke::new(1.6, palette.info));
+        }
+    }
+}
+
+/// Renders the inline collapsible Subagents panel inside the parent Assistant card.
+fn render_subagents_panel(
+    ui: &mut egui::Ui,
+    job_id: u64,
+    subagents: &[SubagentState],
+    palette: &UiPalette,
+    msg_font_size: f32,
+) {
+    if subagents.is_empty() {
+        return;
+    }
+    let done = subagents
+        .iter()
+        .filter(|s| s.status == AiStatus::Done)
+        .count();
+    let failed = subagents
+        .iter()
+        .filter(|s| s.status == AiStatus::Failed)
+        .count();
+    let summary = if failed > 0 {
+        format!(
+            "Subagents ({}/{} done, {} failed)",
+            done,
+            subagents.len(),
+            failed
+        )
+    } else {
+        format!("Subagents ({}/{} done)", done, subagents.len())
+    };
+    let md_style = palette.markdown_style(msg_font_size);
+
+    egui::Frame::none()
+        .fill(palette.subtle_bg)
+        .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+        .rounding(6.0)
+        .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new(summary).strong().color(if failed > 0 {
+                palette.warn
+            } else {
+                palette.info
+            }));
+            ui.add_space(4.0);
+
+            for sub in subagents {
+                let toggle_id = egui::Id::new(("ai_subagent_expanded", job_id, sub.id));
+                let mut expanded = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<bool>(toggle_id))
+                    .unwrap_or(false);
+                let live_status = if sub.status == AiStatus::Running
+                    && let Some(ref retry) = sub.active_retry
+                {
+                    let rem = retry_remaining_secs(retry.resume_at);
+                    request_retry_tick(ui.ctx(), retry.resume_at);
+                    if rem > 0 {
+                        format!(
+                            "Retrying ({}/{}) in {}s...",
+                            retry.attempt, retry.max_attempts, rem
+                        )
+                    } else {
+                        format!("Retrying ({}/{})...", retry.attempt, retry.max_attempts)
+                    }
+                } else {
+                    sub.status_text.clone()
+                };
+                let is_retrying = sub.status == AiStatus::Running && sub.active_retry.is_some();
+                let tok_total = sub
+                    .usage
+                    .prompt_tokens
+                    .saturating_add(sub.usage.completion_tokens);
+                let meta = if tok_total > 0 || sub.usage.total_duration_ms > 0 {
+                    format!(
+                        "{} tok · {}",
+                        tok_total,
+                        format_duration_ms(sub.usage.total_duration_ms)
+                    )
+                } else {
+                    String::new()
+                };
+
+                ui.push_id(("sub_row", sub.id), |ui| {
+                    let row_resp = ui
+                        .horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            paint_status_circle(ui, sub.status, is_retrying, palette);
+                            let line = format!("Subagent - {}: {}", sub.name, live_status);
+                            ui.label(
+                                egui::RichText::new(line)
+                                    .color(if sub.status == AiStatus::Failed {
+                                        palette.err
+                                    } else if is_retrying {
+                                        palette.warn
+                                    } else {
+                                        palette.body
+                                    })
+                                    .strong(),
+                            );
+                            if !meta.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(meta).monospace().color(palette.muted),
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(if expanded { "[-]" } else { "[+]" })
+                                            .monospace()
+                                            .color(palette.muted),
+                                    );
+                                },
+                            );
+                        })
+                        .response;
+
+                    let click = ui
+                        .interact(row_resp.rect, toggle_id.with("row"), egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if expanded {
+                            "Click to collapse sub-agent details"
+                        } else {
+                            "Click to inspect task prompt, output, steps, and raw messages"
+                        });
+                    if click.clicked() {
+                        expanded = !expanded;
+                    }
+
+                    if expanded {
+                        ui.indent(("sub_detail", job_id, sub.id), |ui| {
+                            ui.add_space(3.0);
+                            if let Some(ref role) = sub.role {
+                                ui.label(
+                                    egui::RichText::new(format!("Role: {}", role))
+                                        .italics()
+                                        .color(palette.muted),
+                                );
+                            }
+                            ui.label(
+                                egui::RichText::new("Task Prompt:")
+                                    .strong()
+                                    .color(palette.muted),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&sub.task_prompt)
+                                        .monospace()
+                                        .color(palette.body),
+                                )
+                                .wrap(true),
+                            );
+
+                            if !sub.output.trim().is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new("Output:").strong().color(palette.succ),
+                                );
+                                render_markdown(ui, sub.output.trim(), &md_style);
+                            }
+
+                            if !sub.steps.is_empty() {
+                                ui.add_space(4.0);
+                                egui::CollapsingHeader::new(
+                                    egui::RichText::new(format!("Steps ({})", sub.steps.len()))
+                                        .color(palette.muted),
+                                )
+                                .id_source(("sub_steps", job_id, sub.id))
+                                .default_open(sub.status == AiStatus::Failed)
+                                .show(ui, |ui| {
+                                    for (idx, step) in sub.steps.iter().enumerate() {
+                                        let label = if step.summary.is_empty() {
+                                            format!(
+                                                "[{}] T{} Step {}",
+                                                step.kind.label(),
+                                                step.turn,
+                                                idx + 1
+                                            )
+                                        } else {
+                                            format!(
+                                                "[{}] T{} {}",
+                                                step.kind.label(),
+                                                step.turn,
+                                                step.summary
+                                            )
+                                        };
+                                        egui::CollapsingHeader::new(
+                                            egui::RichText::new(label).color(palette.body),
+                                        )
+                                        .id_source(("sub_step_item", job_id, sub.id, idx))
+                                        .default_open(step.kind == AgentStepKind::Error)
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&step.detail)
+                                                        .monospace()
+                                                        .color(palette.muted),
+                                                )
+                                                .wrap(true),
+                                            );
+                                        });
+                                    }
+                                });
+                            }
+
+                            if !sub.raw_messages.is_empty() {
+                                ui.add_space(4.0);
+                                egui::CollapsingHeader::new(
+                                    egui::RichText::new(format!(
+                                        "Raw Messages ({}) — not in PMM",
+                                        sub.raw_messages.len()
+                                    ))
+                                    .color(palette.muted),
+                                )
+                                .id_source(("sub_raw_msgs", job_id, sub.id))
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    for (m_idx, msg) in sub.raw_messages.iter().enumerate() {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "#{} [{}]",
+                                                m_idx, msg.role
+                                            ))
+                                            .strong()
+                                            .color(palette.info),
+                                        );
+                                        if let Some(ref c) = msg.content
+                                            && !c.trim().is_empty()
+                                        {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(c)
+                                                        .monospace()
+                                                        .color(palette.muted),
+                                                )
+                                                .wrap(true),
+                                            );
+                                        }
+                                        ui.add_space(2.0);
+                                    }
+                                });
+                            }
+                            ui.add_space(4.0);
+                        });
+                    }
+                    ui.ctx().data_mut(|d| d.insert_temp(toggle_id, expanded));
+                });
+            }
+        });
 }
 
 /// Renders the fixed-height (5-line) expandable live thinking preview box for one active turn.
@@ -411,7 +685,9 @@ impl CCslipsApp {
                 let live_step_in_turn = live_thinking.map_or(1, |(turn_num, _, _)| {
                     entry.steps.iter().filter(|s| s.turn == turn_num).count() + 1
                 });
+                let fork_after_turn = entry.subagents.first().map(|s| s.after_turn);
                 let mut rendered_live_think = false;
+                let mut rendered_subagents = entry.subagents.is_empty();
                 let mut copy_text: Option<String> = None;
                 let mut copy_is_improved = false;
                 if visible_count == 0 {
@@ -425,7 +701,22 @@ impl CCslipsApp {
                             started_at,
                             palette,
                         );
-                    } else if entry.status == AiStatus::Running && entry.active_retry.is_none() {
+                        if !rendered_subagents {
+                            ui.add_space(6.0);
+                        }
+                    }
+                    if !rendered_subagents {
+                        render_subagents_panel(
+                            ui,
+                            entry.job_id,
+                            &entry.subagents,
+                            palette,
+                            msg_font_size,
+                        );
+                    } else if live_thinking.is_none()
+                        && entry.status == AiStatus::Running
+                        && entry.active_retry.is_none()
+                    {
                         ui.label(
                             egui::RichText::new("Generating response...")
                                 .size(msg_font_size)
@@ -435,7 +726,23 @@ impl CCslipsApp {
                     }
                 } else {
                     for (idx, turn_out) in entry.visible_turns().enumerate() {
-                        if idx > 0 {
+                        if !rendered_subagents
+                            && let Some(after) = fork_after_turn
+                            && turn_out.turn > after
+                        {
+                            ui.add_space(6.0);
+                            render_subagents_panel(
+                                ui,
+                                entry.job_id,
+                                &entry.subagents,
+                                palette,
+                                msg_font_size,
+                            );
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+                            rendered_subagents = true;
+                        } else if idx > 0 {
                             ui.add_space(6.0);
                             ui.separator();
                             ui.add_space(4.0);
@@ -478,6 +785,16 @@ impl CCslipsApp {
                                 && step_copy.as_deref() != Some(turn_out.content.as_str());
                             copy_text = step_copy;
                         }
+                    }
+                    if !rendered_subagents {
+                        ui.add_space(6.0);
+                        render_subagents_panel(
+                            ui,
+                            entry.job_id,
+                            &entry.subagents,
+                            palette,
+                            msg_font_size,
+                        );
                     }
                     if !rendered_live_think
                         && let Some((think_turn, think_text, started_at)) = live_thinking

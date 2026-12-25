@@ -1,16 +1,51 @@
 //! Unified tool & skill registry (`src/ai/tools/`).
 //!
-//! Both executable tools (like `grep_para`) and prompt-only skill tools (like `grammar`)
-//! are represented as [`ToolSpec`] entries. Each tool contributes:
-//! - A compacted `guideline` appended to the general system prompt.
-//! - A `followup_prompt` attached after tool execution (or immediately on the next
-//!   inference turn when `has_executor == false`).
+//! Both executable tools (like `grep_para`, `fork_subagents`, `report_status`) and
+//! prompt-only skill tools (like `grammar`) are represented as [`ToolSpec`] entries.
+//! Each tool declares a [`ToolScope`] enforcing whether it is available to the main agent,
+//! sub-agents, or both.
 
+pub mod fork_subagents;
 pub mod grammar;
 pub mod grep_para;
 pub mod list_paras;
+pub mod report_status;
 
 use serde_json::Value;
+
+/// Caller role used for tool schema exposure, guideline filtering, and runtime dispatch checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolCaller {
+    Main,
+    Subagent,
+}
+
+/// Declares which agent role(s) may see and execute a registered tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolScope {
+    MainOnly,
+    SubagentOnly,
+    Both,
+}
+
+impl ToolScope {
+    pub fn allows(self, caller: ToolCaller) -> bool {
+        matches!(
+            (self, caller),
+            (Self::Both, _)
+                | (Self::MainOnly, ToolCaller::Main)
+                | (Self::SubagentOnly, ToolCaller::Subagent)
+        )
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MainOnly => "MainOnly",
+            Self::SubagentOnly => "SubagentOnly",
+            Self::Both => "Both",
+        }
+    }
+}
 
 /// Unified definition for an executable tool or a prompt-only skill tool.
 #[derive(Clone, Copy)]
@@ -19,7 +54,7 @@ pub struct ToolSpec {
     pub label: &'static str,
     pub tooltip: &'static str,
     pub description: &'static str,
-    /// Compact guideline embedded in the general system prompt tool list.
+    /// Compact guideline embedded in the role-filtered system prompt tool list.
     pub guideline: &'static str,
     /// Next-step / execution system prompt attached after tool output (or in place of execution).
     pub followup_prompt: &'static str,
@@ -28,6 +63,7 @@ pub struct ToolSpec {
     /// When `true`, direct invocations (chip / `Ctrl+I`) bypass PMM history by default.
     pub stateless_by_default: bool,
     pub requires_selection: bool,
+    pub scope: ToolScope,
     pub schema_fn: fn() -> Value,
 }
 
@@ -51,6 +87,8 @@ pub fn all_tools() -> &'static [ToolSpec] {
         list_paras::LIST_PARAS_TOOL,
         grep_para::GREP_PARA_TOOL,
         grammar::GRAMMAR_TOOL,
+        fork_subagents::FORK_SUBAGENTS_TOOL,
+        report_status::REPORT_STATUS_TOOL,
     ]
 }
 
@@ -65,20 +103,48 @@ pub fn find_tool(name: &str) -> Option<&'static ToolSpec> {
     all_tools().iter().find(|t| t.name == key)
 }
 
-/// Returns Ollama function-calling JSON schemas for all registered tools, optionally
-/// excluding one tool name (e.g., skipping `grammar` when the user invoked it directly).
-pub fn tool_schemas_excluding(exclude: Option<&str>) -> Vec<Value> {
+fn tool_matches_filter(
+    tool: &ToolSpec,
+    caller: ToolCaller,
+    allowlist: Option<&[String]>,
+    exclude: &[&str],
+) -> bool {
+    if !tool.scope.allows(caller) {
+        return false;
+    }
+    if exclude.contains(&tool.name) {
+        return false;
+    }
+    if let Some(allowed) = allowlist {
+        return allowed.iter().any(|name| name == tool.name);
+    }
+    true
+}
+
+/// Returns function-calling JSON schemas filtered by caller role, optional allowlist, and exclusions.
+pub fn tool_schemas_for(
+    caller: ToolCaller,
+    allowlist: Option<&[String]>,
+    exclude: &[&str],
+) -> Vec<Value> {
     all_tools()
         .iter()
-        .filter(|t| exclude.is_none_or(|ex| t.name != ex))
+        .filter(|t| tool_matches_filter(t, caller, allowlist, exclude))
         .map(ToolSpec::schema)
         .collect()
 }
 
-/// Formats the compact tool list and guidelines block appended to the general system prompt.
-pub fn tool_guidelines_block() -> String {
+/// Formats the compact tool list and guidelines block filtered for `caller` and optional `allowlist`.
+pub fn tool_guidelines_for(
+    caller: ToolCaller,
+    allowlist: Option<&[String]>,
+    exclude: &[&str],
+) -> String {
     let mut out = String::from("\n\nAvailable Tools & Guidelines:\n");
     for tool in all_tools() {
+        if !tool_matches_filter(tool, caller, allowlist, exclude) {
+            continue;
+        }
         out.push_str(&format!(
             "- `{}` ({}): {}\n  Guideline: {}\n",
             tool.name,

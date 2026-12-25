@@ -1,0 +1,385 @@
+//! Bounded parallel sub-agent runner for the `fork_subagents` workflow.
+//!
+//! Spawns up to `config.max_concurrent_subagents` worker threads inside `std::thread::scope`
+//! sharing a single lazy [`SharedDocIndex`] and [`EndpointCooldown`] gate. Sub-agents are
+//! strictly stateless (never reading from or writing to PMM / `.ccslips/ccslips.db`).
+
+use crate::ai::agent::{
+    SharedDocIndex, assign_tool_call_ids, execute_common_tool, run_inference_turn,
+};
+use crate::ai::endpoints::{ActiveClient, EndpointCooldown, RetryPolicy};
+use crate::ai::pmm::context::AgentContext;
+use crate::ai::pmm::prompts::{final_turn_nudge, subagent_system_prompt};
+use crate::ai::tools::fork_subagents::ParsedSubagentTask;
+use crate::ai::tools::report_status::parse_status_arg;
+use crate::ai::tools::{ToolCaller, tool_schemas_for};
+use crate::ai::{
+    AgentStep, AgentStepKind, AiEvent, AiStatus, RetryNotice, SubagentState, TokenUsage,
+};
+use crate::config::{AiApiFormat, AiConfig};
+use eframe::egui;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Instant;
+
+/// Final outcome returned from one sub-agent back to the main agent for the `Join` phase.
+#[derive(Clone, Debug)]
+pub struct SubagentOutcome {
+    pub name: String,
+    pub status: AiStatus,
+    pub output: String,
+    pub usage: TokenUsage,
+}
+
+/// Shared execution inputs passed to every forked sub-agent.
+pub struct SubagentForkCtx<'a> {
+    pub job_id: u64,
+    pub after_turn: usize,
+    pub config: &'a AiConfig,
+    pub doc_index: &'a SharedDocIndex,
+    pub cooldown: &'a Arc<EndpointCooldown>,
+    pub tx: &'a Sender<AiEvent>,
+    pub egui_ctx: &'a egui::Context,
+}
+
+/// Executes `tasks` in parallel (bounded by `config.max_concurrent_subagents`) and returns
+/// all outcomes in original plan order (partial join: failed sub-agents carry `AiStatus::Failed`).
+pub fn run_subagents_fork(
+    tasks: Vec<ParsedSubagentTask>,
+    ctx: SubagentForkCtx<'_>,
+) -> Vec<SubagentOutcome> {
+    let total = tasks.len();
+    // Emit every planned sub-agent upfront so the UI shows queued rows immediately.
+    for (id, task) in tasks.iter().enumerate() {
+        let initial = SubagentState {
+            id,
+            name: task.name.clone(),
+            role: task.role.clone(),
+            task_prompt: task.task_prompt.clone(),
+            after_turn: ctx.after_turn,
+            status: AiStatus::Running,
+            status_text: "Queued".to_string(),
+            active_retry: None,
+            output: String::new(),
+            steps: Vec::new(),
+            usage: TokenUsage::from_config(ctx.config),
+            raw_messages: Vec::new(),
+        };
+        let _ = ctx.tx.send(AiEvent::SubagentStarted {
+            job_id: ctx.job_id,
+            state: Box::new(initial),
+        });
+    }
+    ctx.egui_ctx.request_repaint();
+
+    let worker_count = total.min(ctx.config.max_concurrent_subagents.max(1));
+    let next_idx = AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<SubagentOutcome>>> = Mutex::new(vec![None; total]);
+    let tasks_ref = &tasks;
+    let ctx_ref = &ctx;
+
+    thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    let id = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if id >= total {
+                        break;
+                    }
+                    let outcome = run_single_subagent(id, &tasks_ref[id], ctx_ref);
+                    if let Ok(mut guard) = results.lock() {
+                        guard[id] = Some(outcome);
+                    }
+                }
+            });
+        }
+    });
+
+    results
+        .into_inner()
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(id, opt)| {
+            opt.unwrap_or_else(|| SubagentOutcome {
+                name: tasks[id].name.clone(),
+                status: AiStatus::Failed,
+                output: "Sub-agent exited without returning an outcome.".to_string(),
+                usage: TokenUsage::from_config(ctx.config),
+            })
+        })
+        .collect()
+}
+
+/// Formats joined sub-agent outcomes for injection as `[Tool Output: fork_subagents]`.
+pub fn format_joined_results(outcomes: &[SubagentOutcome]) -> String {
+    let mut blocks = Vec::with_capacity(outcomes.len());
+    for out in outcomes {
+        let header = match out.status {
+            AiStatus::Done => format!("[Subagent: {} | Status: Done]", out.name),
+            AiStatus::Failed => format!("[Subagent: {} | Status: FAILED]", out.name),
+            AiStatus::Running => format!("[Subagent: {} | Status: Incomplete]", out.name),
+        };
+        let body = if out.status == AiStatus::Failed && !out.output.starts_with("[FAILED:") {
+            format!("[FAILED: {}]", out.output.trim())
+        } else {
+            out.output.trim().to_string()
+        };
+        blocks.push(format!("{}\n{}", header, body));
+    }
+    blocks.join("\n\n")
+}
+
+fn run_single_subagent(
+    sub_id: usize,
+    task: &ParsedSubagentTask,
+    ctx: &SubagentForkCtx<'_>,
+) -> SubagentOutcome {
+    let job_id = ctx.job_id;
+    let tx = ctx.tx;
+    let egui_ctx = ctx.egui_ctx;
+    let config = ctx.config;
+    let mut usage = TokenUsage::from_config(config);
+    let max_turns = config.subagent_max_turns.max(1);
+    usage.max_turns = max_turns;
+
+    let set_status = |text: String, retry: Option<RetryNotice>| {
+        let _ = tx.send(AiEvent::SubagentStatus {
+            job_id,
+            sub_id,
+            status_text: text,
+            retry,
+        });
+        egui_ctx.request_repaint();
+    };
+    let emit_step = |step: AgentStep, usage_snap: &TokenUsage| {
+        let _ = tx.send(AiEvent::SubagentStep {
+            job_id,
+            sub_id,
+            step: Box::new(step),
+            usage: Box::new(usage_snap.clone()),
+        });
+        egui_ctx.request_repaint();
+    };
+
+    set_status("Starting...".to_string(), None);
+
+    let client = match ActiveClient::from_config(config) {
+        Ok(c) => c,
+        Err(err) => {
+            let msg = format!("Error: {}", err);
+            emit_step(
+                AgentStep::new(1, AgentStepKind::Error, "Client init failed", msg.clone()),
+                &usage,
+            );
+            set_status("Failed".to_string(), None);
+            let _ = tx.send(AiEvent::SubagentFinished {
+                job_id,
+                sub_id,
+                status: AiStatus::Failed,
+                output: msg.clone(),
+                usage: Box::new(usage.clone()),
+                raw_messages: Vec::new(),
+            });
+            egui_ctx.request_repaint();
+            return SubagentOutcome {
+                name: task.name.clone(),
+                status: AiStatus::Failed,
+                output: msg,
+                usage,
+            };
+        }
+    };
+
+    let has_doc = ctx.doc_index.has_document();
+    let max_chars = config.num_ctx.saturating_mul(3).max(4096);
+    let sys_prompt = subagent_system_prompt(
+        &task.name,
+        task.role.as_deref(),
+        &task.allowed_tools,
+        has_doc,
+    );
+    // Strictly stateless: empty PMM history (`&[]`).
+    let mut agent_ctx =
+        AgentContext::with_history(sys_prompt, &[], task.task_prompt.clone(), max_chars);
+    let tool_list = tool_schemas_for(ToolCaller::Subagent, Some(&task.allowed_tools), &[]);
+    let retry_policy = RetryPolicy::from_config(config);
+
+    let mut final_text = String::new();
+    let mut status = AiStatus::Done;
+
+    for turn_idx in 0..max_turns {
+        let turn_num = turn_idx + 1;
+        let is_last_turn = turn_idx + 1 == max_turns;
+        let tools = if is_last_turn {
+            if turn_idx > 0 {
+                agent_ctx.push_user(final_turn_nudge().to_string());
+            }
+            None
+        } else {
+            Some(tool_list.as_slice())
+        };
+
+        let turn_out = run_inference_turn(
+            &client,
+            &retry_policy,
+            Some(ctx.cooldown.as_ref()),
+            config.max_tokens,
+            &agent_ctx.messages,
+            tools,
+            turn_num,
+            is_last_turn || !has_doc,
+            &mut usage,
+            |_t, _c| {},
+            |notice| {
+                let text = format!("Retrying ({}/{})...", notice.attempt, notice.max_attempts);
+                set_status(text, Some(notice));
+            },
+            |step, u| emit_step(step, u),
+        );
+
+        match turn_out {
+            Ok(step_res) => {
+                if let Some(text) = step_res.text_output
+                    && !text.is_empty()
+                {
+                    final_text = text;
+                }
+                if step_res.finished {
+                    if step_res.failed {
+                        status = AiStatus::Failed;
+                    }
+                    break;
+                }
+                let mut assistant_msg = step_res.assistant_msg;
+                let call_ids = assign_tool_call_ids(
+                    &mut assistant_msg,
+                    config.api_format == AiApiFormat::OpenAi,
+                );
+                let calls = assistant_msg.tool_calls.clone().unwrap_or_default();
+                agent_ctx.push_assistant(assistant_msg);
+
+                for (call, call_id) in calls.into_iter().zip(call_ids.into_iter()) {
+                    let name = call.function.name.trim();
+                    let args_str = call.function.arguments.to_string();
+                    let tool_start = Instant::now();
+
+                    let (result_text, followup_prompt, previews) = if name == "report_status" {
+                        if !task.allowed_tools.iter().any(|t| t == "report_status") {
+                            (
+                                "Tool 'report_status' is not permitted for this sub-agent."
+                                    .to_string(),
+                                None,
+                                Vec::new(),
+                            )
+                        } else if let Some(msg) = parse_status_arg(&call.function.arguments) {
+                            set_status(msg.clone(), None);
+                            (
+                                format!("Status set to: {}", msg),
+                                Some(
+                                    crate::ai::tools::report_status::REPORT_STATUS_TOOL
+                                        .followup_prompt,
+                                ),
+                                Vec::new(),
+                            )
+                        } else {
+                            (
+                                "Missing non-empty `status` string.".to_string(),
+                                None,
+                                Vec::new(),
+                            )
+                        }
+                    } else {
+                        set_status(format!("Running {}...", name), None);
+                        execute_common_tool(
+                            ToolCaller::Subagent,
+                            Some(&task.allowed_tools),
+                            name,
+                            &call.function.arguments,
+                            ctx.doc_index,
+                            &mut agent_ctx,
+                        )
+                    };
+
+                    let tool_ms = tool_start.elapsed().as_millis() as u64;
+                    let combined_detail = if args_str.trim().is_empty() || args_str.trim() == "{}" {
+                        format!("Output:\n{}", result_text)
+                    } else {
+                        format!("Args: {}\n\nOutput:\n{}", args_str, result_text)
+                    };
+                    emit_step(
+                        AgentStep::new(turn_num, AgentStepKind::Tool, name, combined_detail)
+                            .with_previews(previews)
+                            .with_metrics(tool_ms, 0, 0),
+                        &usage,
+                    );
+                    agent_ctx.push_tool_result(
+                        name,
+                        call_id.as_deref(),
+                        result_text,
+                        followup_prompt,
+                    );
+                }
+            }
+            Err(err_msg) => {
+                final_text = err_msg;
+                status = AiStatus::Failed;
+                break;
+            }
+        }
+    }
+
+    let final_status_text = match status {
+        AiStatus::Done => "Done".to_string(),
+        AiStatus::Failed => "Failed".to_string(),
+        AiStatus::Running => "Done".to_string(),
+    };
+    set_status(final_status_text, None);
+    let raw_messages = agent_ctx.messages;
+    let _ = tx.send(AiEvent::SubagentFinished {
+        job_id,
+        sub_id,
+        status,
+        output: final_text.clone(),
+        usage: Box::new(usage.clone()),
+        raw_messages,
+    });
+    egui_ctx.request_repaint();
+
+    SubagentOutcome {
+        name: task.name.clone(),
+        status,
+        output: final_text,
+        usage,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_joined_results_marks_failed_and_done_subagents() {
+        let outcomes = vec![
+            SubagentOutcome {
+                name: "Para P4".into(),
+                status: AiStatus::Done,
+                output: "No grammar errors.".into(),
+                usage: TokenUsage::default(),
+            },
+            SubagentOutcome {
+                name: "Para P5".into(),
+                status: AiStatus::Failed,
+                output: "Timeout after 300s".into(),
+                usage: TokenUsage::default(),
+            },
+        ];
+        let joined = format_joined_results(&outcomes);
+        assert!(joined.contains("[Subagent: Para P4 | Status: Done]\nNo grammar errors."));
+        assert!(
+            joined.contains("[Subagent: Para P5 | Status: FAILED]\n[FAILED: Timeout after 300s]")
+        );
+    }
+}

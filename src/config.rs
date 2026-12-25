@@ -116,6 +116,22 @@ fn default_ai_retry_wait_secs() -> u64 {
     60
 }
 
+fn default_ai_max_subagents() -> usize {
+    6
+}
+
+fn default_ai_max_concurrent_subagents() -> usize {
+    3
+}
+
+fn default_ai_subagent_max_turns() -> usize {
+    4
+}
+
+fn default_ai_post_join_max_turns() -> usize {
+    2
+}
+
 fn default_ai_think_effort() -> String {
     "off".to_string()
 }
@@ -212,10 +228,21 @@ pub struct AiConfig {
     /// Default wait time in seconds before retrying when the server response does not
     /// indicate a retry delay (e.g., via `Retry-After`).
     ///
-    /// Note: In a future multi-agent workflow, this wait time should likely be coordinated
-    /// through a shared per-endpoint/per-model cooldown so concurrent agents back off together.
+    /// Shared across concurrent sub-agents via `EndpointCooldown` keyed by `(endpoint, model)`.
     #[serde(default = "default_ai_retry_wait_secs")]
     pub retry_wait_secs: u64,
+    /// Maximum number of sub-agents the main agent may spawn in one `fork_subagents` call.
+    #[serde(default = "default_ai_max_subagents")]
+    pub max_subagents: usize,
+    /// Maximum number of sub-agents executing HTTP requests concurrently.
+    #[serde(default = "default_ai_max_concurrent_subagents")]
+    pub max_concurrent_subagents: usize,
+    /// Maximum inference turns permitted per sub-agent run.
+    #[serde(default = "default_ai_subagent_max_turns")]
+    pub subagent_max_turns: usize,
+    /// Minimum main-agent turns guaranteed after `fork_subagents` joins (for summary/follow-up tools).
+    #[serde(default = "default_ai_post_join_max_turns")]
+    pub post_join_max_turns: usize,
     /// Maximum number of messages retained in session PMM conversation memory.
     #[serde(default = "default_pmm_max_messages")]
     pub pmm_max_messages: usize,
@@ -674,6 +701,10 @@ impl Default for CCslipsConfig {
                 timeout_secs: default_ai_timeout_secs(),
                 retry_max_attempts: default_ai_retry_max_attempts(),
                 retry_wait_secs: default_ai_retry_wait_secs(),
+                max_subagents: default_ai_max_subagents(),
+                max_concurrent_subagents: default_ai_max_concurrent_subagents(),
+                subagent_max_turns: default_ai_subagent_max_turns(),
+                post_join_max_turns: default_ai_post_join_max_turns(),
                 pmm_max_messages: default_pmm_max_messages(),
                 pmm_max_chars: default_pmm_max_chars(),
             },

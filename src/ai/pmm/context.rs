@@ -99,6 +99,19 @@ impl AgentContext {
         self.trim_to_budget();
     }
 
+    /// Replaces the pinned root system prompt (`messages[0]`) in place when transitioning
+    /// workflow phases (e.g., `Plan` -> `Join`) without dropping history or tool outputs.
+    pub fn set_system_prompt(&mut self, prompt: String) {
+        if let Some(first) = self.messages.first_mut() {
+            first.role = "system".to_string();
+            first.content = Some(prompt);
+        } else {
+            self.messages
+                .push(OllamaMessage::with_role_and_content("system", prompt));
+        }
+        self.trim_to_budget();
+    }
+
     /// Drops oldest prior PMM messages first, then oldest intermediate tool messages after
     /// `current_user_idx`, always preserving `system` (index `0`) and the current request.
     pub fn trim_to_budget(&mut self) {

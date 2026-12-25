@@ -6,12 +6,11 @@ use crate::ai::endpoints::ActiveClient;
 use crate::ai::endpoints::ollama::OllamaMessage;
 use crate::ai::pmm::compress::build_filtered_context;
 use crate::ai::pmm::memory::{ContextUsageBreakdown, ConversationMemory, estimate_tokens};
-use crate::ai::pmm::prompts::{
-    build_chat_system_prompt, build_user_prompt, compression_system_prompt,
-};
-use crate::ai::tools::{ToolSpec, tool_guidelines_block};
+use crate::ai::pmm::prompts::{build_user_prompt, compression_system_prompt, plan_phase_prompt};
+use crate::ai::tools::{ToolCaller, ToolSpec, tool_guidelines_for};
 use crate::ai::{
-    AgentStep, AiEvent, AiStatus, RetryNotice, SelectionContext, TokenUsage, TurnOutput,
+    AgentStep, AiEvent, AiStatus, RetryNotice, SelectionContext, SubagentState, TokenUsage,
+    TurnOutput,
 };
 use crate::config::AiConfig;
 use eframe::egui;
@@ -46,6 +45,8 @@ pub struct ChatEntry {
     pub status: AiStatus,
     /// Active retry countdown shown inline while waiting to retry a failed turn attempt.
     pub active_retry: Option<RetryNotice>,
+    /// Forked sub-agents executed during this run (viewable in-card; never merged into PMM).
+    pub subagents: Vec<SubagentState>,
     /// Whether this entry's turn is currently recorded inside `ConversationMemory` (PMM).
     pub in_memory: bool,
     pub steps: Vec<AgentStep>,
@@ -77,6 +78,7 @@ impl ChatEntry {
             response_text: String::new(),
             status: AiStatus::Running,
             active_retry: None,
+            subagents: Vec::new(),
             in_memory,
             steps: Vec::new(),
             usage: TokenUsage::from_config(config),
@@ -128,6 +130,10 @@ impl ChatEntry {
         }
         if let Some(ref retry) = self.active_retry {
             bytes += retry.approx_bytes();
+        }
+        bytes += self.subagents.capacity() * size_of::<SubagentState>();
+        for sub in &self.subagents {
+            bytes += sub.approx_bytes();
         }
         for turn in &self.turns {
             bytes += turn.approx_bytes();
@@ -224,6 +230,7 @@ impl ChatState {
                 response_text,
                 status: AiStatus::Done,
                 active_retry: None,
+                subagents: Vec::new(),
                 in_memory: true,
                 steps: Vec::new(),
                 usage: TokenUsage::default(),
@@ -297,6 +304,63 @@ impl ChatState {
                 if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
                     entry.steps.push(step);
                     entry.usage = usage;
+                }
+                None
+            }
+            AiEvent::SubagentStarted { job_id, state } => {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
+                    if let Some(existing) = entry.subagents.iter_mut().find(|s| s.id == state.id) {
+                        *existing = *state;
+                    } else {
+                        entry.subagents.push(*state);
+                    }
+                }
+                None
+            }
+            AiEvent::SubagentStatus {
+                job_id,
+                sub_id,
+                status_text,
+                retry,
+            } => {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id)
+                    && let Some(sub) = entry.subagents.iter_mut().find(|s| s.id == sub_id)
+                {
+                    sub.status_text = status_text;
+                    sub.active_retry = retry;
+                }
+                None
+            }
+            AiEvent::SubagentStep {
+                job_id,
+                sub_id,
+                step,
+                usage,
+            } => {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id)
+                    && let Some(sub) = entry.subagents.iter_mut().find(|s| s.id == sub_id)
+                {
+                    sub.steps.push(*step);
+                    sub.usage = *usage;
+                }
+                None
+            }
+            AiEvent::SubagentFinished {
+                job_id,
+                sub_id,
+                status,
+                output,
+                usage,
+                raw_messages,
+            } => {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id)
+                    && let Some(sub) = entry.subagents.iter_mut().find(|s| s.id == sub_id)
+                {
+                    sub.status = status;
+                    sub.active_retry = None;
+                    sub.output = output;
+                    sub.usage = *usage;
+                    sub.raw_messages = raw_messages;
                 }
                 None
             }
@@ -430,9 +494,9 @@ impl ChatState {
             return cached;
         }
 
-        let sys_prompt = build_chat_system_prompt(&config.system_prompt, None, false);
+        let sys_prompt = plan_phase_prompt(&config.system_prompt, None, false);
         let sys_tools = if has_document {
-            tool_guidelines_block()
+            tool_guidelines_for(ToolCaller::Main, None, &[])
         } else {
             String::new()
         };

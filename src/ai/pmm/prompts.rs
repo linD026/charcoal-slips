@@ -1,39 +1,47 @@
-//! System prompts and message templates for the agentic AI workflow and chat.
+//! Composable system prompts and message templates for single-agent and multi-agent
+//! fork-join workflows.
+//!
+//! Prompt layers:
+//! - `generic_base_prompt()`: shared user/default assistant persona.
+//! - `plan_phase_prompt()`: main-agent `Plan` phase deciding between direct execution and
+//!   parallel `fork_subagents`.
+//! - `join_phase_prompt()`: main-agent `Join` phase synthesizing joined sub-agent outputs
+//!   (with follow-up read-only tools enabled, no re-forking).
+//! - `subagent_system_prompt()`: isolated stateless sub-agent prompt with scoped tools and
+//!   `report_status` guidance.
 
-use crate::ai::tools::tool_guidelines_block;
+use crate::ai::tools::{ToolCaller, tool_guidelines_for};
 
-/// Builds the agentic workflow system prompt by combining the user's base prompt,
-/// the decoupled `plan -> action 1 -> action 2 -> ...` execution rule, and the
-/// compacted tool list & guidelines generated from `src/ai/tools/`.
-///
-/// When `has_document` is `false` (no file open in the editor), omits tool guidelines
-/// so the model answers directly without attempting unavailable tool calls.
-///
-/// When `direct_tool` is `Some(name)` (e.g., user clicked `Grammar` / pressed `Ctrl+I`),
-/// appends a short note so the model doesn't waste thinking tokens debating whether to
-/// invoke that already-active prompt-only tool.
-pub fn build_chat_system_prompt(
+/// Shared base persona derived from `AiConfig::system_prompt`.
+pub fn generic_base_prompt(user_system_prompt: &str) -> &str {
+    let base = user_system_prompt.trim();
+    if base.is_empty() {
+        "You are an expert academic LaTeX writing and research assistant."
+    } else {
+        base
+    }
+}
+
+/// System prompt for the main agent's `Plan` phase (may execute directly or call `fork_subagents`).
+pub fn plan_phase_prompt(
     user_system_prompt: &str,
     direct_tool: Option<&str>,
     has_document: bool,
 ) -> String {
-    let base = user_system_prompt.trim();
-    let header = if base.is_empty() {
-        "You are an expert academic LaTeX writing and research assistant."
-    } else {
-        base
-    };
-    let workflow = "\n\nWorkflow Rules (Always Follow):\n\
+    let header = generic_base_prompt(user_system_prompt);
+    let workflow = "\n\nWorkflow Rules (Plan Phase):\n\
 - Decouple every task into explicit sequential steps: **Plan -> Action 1 -> Action 2 -> ... -> Final Response**.\n\
-- Start by briefly stating your plan (which tool(s) or reasoning steps are needed and in what order).\n\
-- Execute one distinct action per step (e.g., first call `list_paras`, then fetch picked IDs with `grep_para`, then apply a prompt-only tool such as `grammar`, then synthesize the next result).\n\
-- Invoke tools using structured tool/function calls only—never write tool calls such as `list_paras()`, `grep_para(...)`, or `grammar()` as plain text.\n\
-- Do not repeat greetings, summaries, or outputs you already sent in earlier steps; emit only the new progress or result for the current step.\n\
-- Always finish with a non-empty, user-facing final output/result after all tool calls complete—never stop immediately after invoking a tool or leave the final response empty.\n\
-- Keep actions separate instead of combining unrelated steps into a single leap.\n\
-- For simple direct questions that need no tools, keep the plan to one brief line and answer directly.";
+- Start by briefly stating your plan and deciding whether this request needs a **single-agent** path or the **multi-agent fork-join** workflow.\n\
+- Use `fork_subagents` when the task splits cleanly into multiple independent subtasks (e.g., checking grammar for 3 separate paragraphs). Pass unique short names and self-contained `task_prompt`s.\n\
+- For simple direct questions or single-paragraph requests, skip `fork_subagents` and execute directly.\n\
+- Execute one distinct action per step (e.g., first call `list_paras`, then fetch IDs with `grep_para` or call `fork_subagents`).\n\
+- Invoke tools using structured tool/function calls only—never write tool calls as plain text.\n\
+- Do not repeat greetings, summaries, or outputs you already sent in earlier steps; emit only new progress or results.\n\
+- Always finish with a non-empty, user-facing final output/result after all tool calls complete.";
     let guidelines = if has_document {
-        tool_guidelines_block()
+        let exclude = direct_tool.map(str::trim).filter(|s| !s.is_empty());
+        let ex_slice: Vec<&str> = exclude.into_iter().collect();
+        tool_guidelines_for(ToolCaller::Main, None, &ex_slice)
     } else {
         String::new()
     };
@@ -45,6 +53,59 @@ pub fn build_chat_system_prompt(
         None => String::new(),
     };
     format!("{}{}{}{}", header, workflow, guidelines, active_note)
+}
+
+/// System prompt for the main agent's `Join` phase after `fork_subagents` completes.
+///
+/// Installed into `messages[0]` via `AgentContext::set_system_prompt` so all prior turns
+/// and joined sub-agent outputs remain visible while `fork_subagents` is removed.
+pub fn join_phase_prompt(user_system_prompt: &str, has_document: bool) -> String {
+    let header = generic_base_prompt(user_system_prompt);
+    let workflow = "\n\nWorkflow Rules (Join & Summary Phase):\n\
+- All forked sub-agents have finished and their outputs are attached under `[Tool Output: fork_subagents]`.\n\
+- Synthesize the sub-agent outputs into one coherent, concise, user-facing final answer.\n\
+- If any sub-agent reports `[FAILED: ...]`, explicitly mention what failed and cover any unaffected results accurately.\n\
+- You may still call read-only follow-up tools across multiple turns if needed to verify cross-paragraph consistency or fill small gaps, but do not call `fork_subagents` again.\n\
+- Do not repeat raw greetings or duplicate entire sub-agent logs verbatim; merge insights cleanly and preserve LaTeX commands.";
+    let guidelines = if has_document {
+        tool_guidelines_for(ToolCaller::Main, None, &["fork_subagents"])
+    } else {
+        String::new()
+    };
+    format!("{}{}{}", header, workflow, guidelines)
+}
+
+/// System prompt for one isolated, stateless sub-agent executing a single forked task.
+pub fn subagent_system_prompt(
+    name: &str,
+    role: Option<&str>,
+    allowed_tools: &[String],
+    has_document: bool,
+) -> String {
+    let role_clause = role
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|r| format!(" ({})", r))
+        .unwrap_or_default();
+    let rules = "\n\nSub-Agent Rules:\n\
+- Focus strictly on your assigned task below. Do not greet the user or discuss unrelated parts of the paper.\n\
+- Call `report_status` briefly when starting a major step so the user sees live progress (under 10 words).\n\
+- Invoke tools using structured tool/function calls only—never print pseudo tool calls as text.\n\
+- Finish with a concise, factual, self-contained result that the main agent can merge directly during the Join phase.\n\
+- You are a worker sub-agent and cannot spawn further sub-agents.";
+    let guidelines = if has_document {
+        tool_guidelines_for(ToolCaller::Subagent, Some(allowed_tools), &[])
+    } else {
+        tool_guidelines_for(
+            ToolCaller::Subagent,
+            Some(&["report_status".to_string()]),
+            &[],
+        )
+    };
+    format!(
+        "You are sub-agent \"{}\"{}, executing one independent subtask for a parent academic LaTeX assistant.{}{}",
+        name, role_clause, rules, guidelines
+    )
 }
 
 /// Formats a user message for General Chat, Contextual Chat, or a tool invocation with selection.
@@ -85,19 +146,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn system_prompt_enforces_decoupled_workflow_and_includes_tools() {
-        let prompt = build_chat_system_prompt("Custom base.", None, true);
-        assert!(prompt.contains("Custom base."));
-        assert!(prompt.contains("Plan -> Action 1 -> Action 2"));
-        assert!(prompt.contains("non-empty, user-facing final output/result"));
-        assert!(prompt.contains("structured tool/function calls only"));
-        assert!(prompt.contains("grep_para"));
-        assert!(prompt.contains("grammar"));
+    fn phase_and_subagent_prompts_enforce_tool_scoping() {
+        let plan = plan_phase_prompt("Custom base.", None, true);
+        assert!(plan.contains("Custom base."));
+        assert!(plan.contains("Plan Phase"));
+        assert!(plan.contains("- `fork_subagents`"));
+        assert!(!plan.contains("- `report_status`"));
 
-        let no_doc = build_chat_system_prompt("Custom base.", None, false);
+        let join = join_phase_prompt("Custom base.", true);
+        assert!(join.contains("Join & Summary Phase"));
+        assert!(!join.contains("- `fork_subagents`"));
+        assert!(join.contains("`grep_para`"));
+
+        let no_doc = plan_phase_prompt("Custom base.", None, false);
         assert!(!no_doc.contains("Available Tools & Guidelines:"));
 
-        let direct = build_chat_system_prompt("Custom base.", Some("grammar"), true);
+        let direct = plan_phase_prompt("Custom base.", Some("grammar"), true);
         assert!(direct.contains("[Active Tool: grammar]"));
+
+        let sub = subagent_system_prompt(
+            "Para P4",
+            Some("Grammar reviewer"),
+            &["grep_para".into(), "report_status".into()],
+            true,
+        );
+        assert!(sub.contains("sub-agent \"Para P4\" (Grammar reviewer)"));
+        assert!(sub.contains("`report_status`"));
+        assert!(sub.contains("`grep_para`"));
+        assert!(!sub.contains("`fork_subagents`"));
     }
 }

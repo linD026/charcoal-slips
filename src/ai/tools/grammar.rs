@@ -25,6 +25,7 @@ Improved Text:\n\
     has_executor: false,
     stateless_by_default: true,
     requires_selection: true,
+    scope: super::ToolScope::Both,
     schema_fn: grammar_tool_schema,
 };
 

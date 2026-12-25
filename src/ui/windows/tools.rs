@@ -1,7 +1,7 @@
 //! Floating `🛠 Tools` window inspecting registered unified tools & their prompts.
 
 use crate::CCslipsApp;
-use crate::ai::tools::{all_tools, tool_guidelines_block};
+use crate::ai::tools::{ToolCaller, ToolScope, all_tools, tool_guidelines_for};
 use crate::ui::theme::{UiPalette, pill_badge_tip};
 use crate::ui::windows::floating_window;
 use eframe::egui;
@@ -59,6 +59,27 @@ impl CCslipsApp {
                                         kind_color,
                                         true,
                                         kind_tip,
+                                    );
+                                    let (scope_color, scope_tip) = match tool.scope {
+                                        ToolScope::MainOnly => (
+                                            palette.info,
+                                            "Exposed only to the main orchestrator agent.",
+                                        ),
+                                        ToolScope::SubagentOnly => (
+                                            palette.warn,
+                                            "Exposed only to forked sub-agents.",
+                                        ),
+                                        ToolScope::Both => (
+                                            palette.muted,
+                                            "Available to both the main agent and sub-agents.",
+                                        ),
+                                    };
+                                    pill_badge_tip(
+                                        ui,
+                                        tool.scope.label(),
+                                        scope_color,
+                                        true,
+                                        scope_tip,
                                     );
                                     if tool.stateless_by_default {
                                         pill_badge_tip(
@@ -133,15 +154,17 @@ impl CCslipsApp {
 
                     ui.separator();
                     egui::CollapsingHeader::new(
-                        "Compiled Tool Guidelines Block (attached to System Prompt)",
+                        "Compiled Tool Guidelines Block (Main Agent Plan Phase)",
                     )
                     .id_source("compiled_tool_guidelines")
                     .show(ui, |ui| {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(tool_guidelines_block().trim())
-                                    .monospace()
-                                    .color(palette.body),
+                                egui::RichText::new(
+                                    tool_guidelines_for(ToolCaller::Main, None, &[]).trim(),
+                                )
+                                .monospace()
+                                .color(palette.body),
                             )
                             .wrap(true),
                         );

@@ -17,6 +17,7 @@ pub const LIST_PARAS_TOOL: ToolSpec = ToolSpec {
     has_executor: true,
     stateless_by_default: false,
     requires_selection: false,
+    scope: super::ToolScope::Both,
     schema_fn: list_paras_tool_schema,
 };
 
