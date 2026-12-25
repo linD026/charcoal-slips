@@ -157,7 +157,7 @@ fn lookup_symbol(cmd: &str) -> Option<(&'static str, &'static str, MathTextStyle
         "supset" => ("⊃", "sup", Upright, false),
         "supseteq" => ("⊇", "sup=", Upright, false),
         "cup" => ("∪", "U", Upright, false),
-        "cap" => ("∩", "∩", Upright, false),
+        "cap" => ("∩", "cap", Upright, false),
         "emptyset" | "varnothing" => ("∅", "{}", Upright, false),
         "forall" => ("∀", "forall", Upright, false),
         "exists" => ("∃", "exists", Upright, false),
@@ -229,6 +229,9 @@ impl<'a> MathParser<'a> {
         }
     }
 
+    /// Parses a sequence of atoms and attaches chained `^` / `_` scripts
+    /// (e.g. `x_i^2`, `\sum_{i=1}^{n}`) into a single [`MathNode::SupSub`],
+    /// preserving `limits` when the base node is a big operator.
     fn parse_seq(&mut self, stop_at_brace: bool, stop_at_right: bool) -> Vec<MathNode> {
         let mut nodes = Vec::new();
         while let Some(ch) = self.peek() {
@@ -304,6 +307,7 @@ impl<'a> MathParser<'a> {
         nodes
     }
 
+    /// Parses either a braced `{...}` group or a single atom (used for `^`, `_`, `\frac`, `\sqrt`).
     fn parse_script_arg(&mut self) -> Vec<MathNode> {
         self.skip_ws();
         if self.peek() == Some('{') {
@@ -314,6 +318,7 @@ impl<'a> MathParser<'a> {
         }
     }
 
+    /// Reads the raw unparsed contents of a `{...}` group (used for `\text` and `\mathbb`).
     fn parse_braced_raw(&mut self) -> String {
         self.skip_ws();
         if self.peek() != Some('{') {
@@ -563,6 +568,7 @@ impl<'a> MathParser<'a> {
     }
 }
 
+/// Recursively overrides the [`MathTextStyle`] of every symbol in `nodes`.
 fn apply_text_style(nodes: &mut [MathNode], target: MathTextStyle) {
     for node in nodes {
         match node {
@@ -594,6 +600,7 @@ fn apply_text_style(nodes: &mut [MathNode], target: MathTextStyle) {
     }
 }
 
+/// Returns `true` when `node` is a big operator that stacks limits above/below in display mode.
 fn node_is_big_op(node: &MathNode) -> bool {
     matches!(node, MathNode::Symbol { is_big_op: true, .. })
 }
@@ -604,6 +611,8 @@ pub fn parse_math(src: &str) -> Vec<MathNode> {
     parser.parse_seq(false, false)
 }
 
+/// Returns `unicode` if `font_id` contains every glyph in it; otherwise returns `fallback`
+/// to prevent missing-glyph tofu boxes on `egui`'s default built-in fonts.
 fn resolve_glyph<'a>(
     ui: &egui::Ui,
     font_id: &egui::FontId,
@@ -945,7 +954,15 @@ fn layout_node(ui: &egui::Ui, node: &MathNode, size: f32, color: egui::Color32) 
             let mut descent = bb.descent;
 
             if !left.is_empty() {
-                let mut lb = layout_text_box(ui, left, delim_size, MathTextStyle::Upright, color);
+                let left_text = resolve_glyph(
+                    ui,
+                    &egui::FontId::proportional(delim_size),
+                    left,
+                    "||",
+                );
+                let left_drawn = if left == "‖" { left_text } else { left.as_str() };
+                let mut lb =
+                    layout_text_box(ui, left_drawn, delim_size, MathTextStyle::Upright, color);
                 lb.shift(0.0, (bb.descent - bb.ascent) * 0.5 - (lb.descent - lb.ascent) * 0.5);
                 x += lb.width + 1.0;
                 ascent = ascent.max(lb.ascent);
@@ -956,7 +973,19 @@ fn layout_node(ui: &egui::Ui, node: &MathNode, size: f32, color: egui::Color32) 
             x += bb.width;
             ops.extend(bb.ops);
             if !right.is_empty() {
-                let mut rb = layout_text_box(ui, right, delim_size, MathTextStyle::Upright, color);
+                let right_text = resolve_glyph(
+                    ui,
+                    &egui::FontId::proportional(delim_size),
+                    right,
+                    "||",
+                );
+                let right_drawn = if right == "‖" {
+                    right_text
+                } else {
+                    right.as_str()
+                };
+                let mut rb =
+                    layout_text_box(ui, right_drawn, delim_size, MathTextStyle::Upright, color);
                 rb.shift(
                     x + 1.0,
                     (bb.descent - bb.ascent) * 0.5 - (rb.descent - rb.ascent) * 0.5,
