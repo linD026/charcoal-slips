@@ -32,6 +32,11 @@ pub struct SettingsState {
     pub browser_root: PathBuf,
     /// `(is_error, message)` feedback banner inside the Settings window.
     pub status_msg: Option<(bool, String)>,
+    /// Persistent scratch buffers backing optional/CSV fields so rendering allocates nothing per frame.
+    pdf_path_buf: String,
+    pdfium_lib_buf: String,
+    label_cmds_buf: String,
+    api_key_buf: String,
 }
 
 impl Default for SettingsState {
@@ -39,7 +44,7 @@ impl Default for SettingsState {
         let draft = CCslipsConfig::default();
         let raw_json = serde_json::to_string_pretty(&draft).unwrap_or_default();
         let browser_root = PathBuf::from(&draft.build.working_directory);
-        Self {
+        let mut st = Self {
             is_open: false,
             active_tab: SettingsTab::Build,
             draft,
@@ -49,7 +54,13 @@ impl Default for SettingsState {
             show_browser: false,
             browser_root,
             status_msg: None,
-        }
+            pdf_path_buf: String::new(),
+            pdfium_lib_buf: String::new(),
+            label_cmds_buf: String::new(),
+            api_key_buf: String::new(),
+        };
+        st.sync_buffers_from_draft();
+        st
     }
 }
 
@@ -62,7 +73,15 @@ impl SettingsState {
         self.raw_json_dirty = false;
         self.browser_root = PathBuf::from(&cfg.build.working_directory);
         self.status_msg = None;
+        self.sync_buffers_from_draft();
         self.is_open = true;
+    }
+
+    fn sync_buffers_from_draft(&mut self) {
+        self.pdf_path_buf = self.draft.build.pdf_path.clone().unwrap_or_default();
+        self.pdfium_lib_buf = self.draft.build.pdfium_lib_path.clone().unwrap_or_default();
+        self.label_cmds_buf = self.draft.editor.label_cmds.join(", ");
+        self.api_key_buf = self.draft.ai.api_key.clone().unwrap_or_default();
     }
 
     fn sync_raw_from_draft(&mut self) {
@@ -80,6 +99,7 @@ impl SettingsState {
             serde_json::from_str(&self.raw_json).map_err(|e| format!("Invalid JSON: {}", e))?;
         self.draft = parsed;
         self.raw_json_dirty = false;
+        self.sync_buffers_from_draft();
         Ok(())
     }
 }
@@ -224,6 +244,7 @@ impl CCslipsApp {
                         .clicked()
                     {
                         st.draft = CCslipsConfig::default();
+                        st.sync_buffers_from_draft();
                         st.sync_raw_from_draft();
                         st.status_msg = Some((
                             false,
@@ -334,9 +355,17 @@ fn render_tab_body(ui: &mut egui::Ui, st: &mut SettingsState) {
         .max_height(body_height)
         .auto_shrink([false, false])
         .show(ui, |ui| match st.active_tab {
-            SettingsTab::Build => render_build_tab(ui, &mut st.draft, body_w),
-            SettingsTab::Editor => render_editor_tab(ui, &mut st.draft, body_w),
-            SettingsTab::Ai => render_ai_tab(ui, &mut st.draft, body_w),
+            SettingsTab::Build => render_build_tab(
+                ui,
+                &mut st.draft,
+                &mut st.pdf_path_buf,
+                &mut st.pdfium_lib_buf,
+                body_w,
+            ),
+            SettingsTab::Editor => {
+                render_editor_tab(ui, &mut st.draft, &mut st.label_cmds_buf, body_w)
+            }
+            SettingsTab::Ai => render_ai_tab(ui, &mut st.draft, &mut st.api_key_buf, body_w),
             SettingsTab::Ui => render_ui_tab(ui, &mut st.draft),
             SettingsTab::RawJson => {
                 let resp = ui.add(
@@ -370,7 +399,19 @@ fn grid_field_width(ui: &egui::Ui, body_w: f32, col0_labels: &[&str], col_spacin
     (body_w - max_label_w - col_spacing - 8.0).max(120.0)
 }
 
-fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
+/// Updates an `Option<String>` config field from a persistent edit buffer (blank clears to `None`).
+fn set_optional_trimmed(slot: &mut Option<String>, buf: &str) {
+    let trimmed = buf.trim();
+    *slot = (!trimmed.is_empty()).then(|| trimmed.to_string());
+}
+
+fn render_build_tab(
+    ui: &mut egui::Ui,
+    draft: &mut CCslipsConfig,
+    pdf_buf: &mut String,
+    lib_buf: &mut String,
+    body_w: f32,
+) {
     let col_spacing = 12.0;
     let field_w = grid_field_width(
         ui,
@@ -417,33 +458,29 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
 
             ui.label("Built PDF Path:")
                 .on_hover_text("Relative (to working directory) or absolute path to the compiled PDF.");
-            let mut pdf_buf = draft.build.pdf_path.clone().unwrap_or_default();
             if ui
                 .add(
-                    egui::TextEdit::singleline(&mut pdf_buf)
+                    egui::TextEdit::singleline(pdf_buf)
                         .hint_text("e.g. main.pdf (empty = unset)")
                         .desired_width(field_w),
                 )
                 .changed()
             {
-                let trimmed = pdf_buf.trim();
-                draft.build.pdf_path = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                set_optional_trimmed(&mut draft.build.pdf_path, pdf_buf);
             }
             ui.end_row();
 
             ui.label("Custom PDFium Path:")
                 .on_hover_text("Optional override for the PDFium shared library; leave empty to use the embedded build.");
-            let mut lib_buf = draft.build.pdfium_lib_path.clone().unwrap_or_default();
             if ui
                 .add(
-                    egui::TextEdit::singleline(&mut lib_buf)
+                    egui::TextEdit::singleline(lib_buf)
                         .hint_text("Optional (leave empty to use embedded PDFium)")
                         .desired_width(field_w),
                 )
                 .changed()
             {
-                let trimmed = lib_buf.trim();
-                draft.build.pdfium_lib_path = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                set_optional_trimmed(&mut draft.build.pdfium_lib_path, lib_buf);
             }
             ui.end_row();
 
@@ -454,7 +491,12 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
         });
 }
 
-fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
+fn render_editor_tab(
+    ui: &mut egui::Ui,
+    draft: &mut CCslipsConfig,
+    labels_csv: &mut String,
+    body_w: f32,
+) {
     let col_spacing = 12.0;
     let field_w = grid_field_width(
         ui,
@@ -495,9 +537,8 @@ fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) 
 
             ui.label("Label Commands:")
                 .on_hover_text("Comma-separated LaTeX commands highlighted and indexed as references/labels.");
-            let mut labels_csv = draft.editor.label_cmds.join(", ");
             if ui
-                .add(egui::TextEdit::singleline(&mut labels_csv).desired_width(field_w))
+                .add(egui::TextEdit::singleline(labels_csv).desired_width(field_w))
                 .changed()
             {
                 draft.editor.label_cmds = labels_csv
@@ -520,7 +561,12 @@ fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) 
         });
 }
 
-fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
+fn render_ai_tab(
+    ui: &mut egui::Ui,
+    draft: &mut CCslipsConfig,
+    key_buf: &mut String,
+    body_w: f32,
+) {
     let col_spacing = 12.0;
     let field_w = grid_field_width(
         ui,
@@ -593,20 +639,18 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
                     .ctx()
                     .data_mut(|d| d.get_temp::<bool>(reveal_id))
                     .unwrap_or(false);
-                let mut key_buf = draft.ai.api_key.clone().unwrap_or_default();
                 let btn_w = 48.0;
                 let key_input_w = (field_w - btn_w - ui.spacing().item_spacing.x).max(100.0);
                 if ui
                     .add(
-                        egui::TextEdit::singleline(&mut key_buf)
+                        egui::TextEdit::singleline(key_buf)
                             .password(!reveal)
                             .hint_text(format!("Optional (or set {} env var)", env_hint))
                             .desired_width(key_input_w),
                     )
                     .changed()
                 {
-                    let trimmed = key_buf.trim();
-                    draft.ai.api_key = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                    set_optional_trimmed(&mut draft.ai.api_key, key_buf);
                 }
                 if ui
                     .add_sized([btn_w, 20.0], egui::Button::new(if reveal { "Hide" } else { "Show" }))

@@ -130,12 +130,31 @@ fn is_text_editable_file(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return true;
     };
-    !matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "zip" | "gz" | "tar"
-            | "so" | "dylib" | "dll" | "exe" | "o" | "a" | "synctex" | "dvi" | "aux" | "fls"
-            | "fdb_latexmk"
-    )
+    const BINARY_EXTS: &[&str] = &[
+        "pdf",
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "webp",
+        "bmp",
+        "ico",
+        "zip",
+        "gz",
+        "tar",
+        "so",
+        "dylib",
+        "dll",
+        "exe",
+        "o",
+        "a",
+        "synctex",
+        "dvi",
+        "aux",
+        "fls",
+        "fdb_latexmk",
+    ];
+    !BINARY_EXTS.iter().any(|b| ext.eq_ignore_ascii_case(b))
 }
 
 pub(crate) fn is_markdown_file(path: &Path) -> bool {

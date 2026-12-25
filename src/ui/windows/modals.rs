@@ -90,19 +90,34 @@ impl CCslipsApp {
             .default_height(560.0)
             .show(ctx, |ui| {
                 // Quick shortcut filter bar (ephemeral UI temp state).
+                let mut filter_changed = false;
                 ui.horizontal(|ui| {
                     ui.label("Filter:");
-                    ui.add(
+                    let resp = ui.add(
                         egui::TextEdit::singleline(&mut filter_text)
                             .hint_text("Search shortcuts (e.g. PDF, tag, Page, Save)...")
                             .desired_width((ui.available_width() - 60.0).max(140.0)),
                     );
-                    if !filter_text.is_empty() && ui.small_button("×").on_hover_text("Clear filter").clicked() {
+                    filter_changed |= resp.changed();
+                    if !filter_text.is_empty()
+                        && ui
+                            .small_button("×")
+                            .on_hover_text("Clear filter")
+                            .clicked()
+                    {
                         filter_text.clear();
+                        filter_changed = true;
                     }
                 });
-                ctx.data_mut(|d| d.insert_temp(filter_id, filter_text.clone()));
-                let q = filter_text.trim().to_ascii_lowercase();
+                if filter_changed {
+                    ctx.data_mut(|d| d.insert_temp(filter_id, filter_text.clone()));
+                }
+                let q = filter_text.trim();
+                let contains_ci = |hay: &str, needle: &str| {
+                    let hb = hay.as_bytes();
+                    let nb = needle.as_bytes();
+                    nb.len() <= hb.len() && hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+                };
                 ui.add_space(6.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -111,8 +126,8 @@ impl CCslipsApp {
                             .iter()
                             .filter(|s| {
                                 q.is_empty()
-                                    || s.help.to_ascii_lowercase().contains(&q)
-                                    || s.display_string().to_ascii_lowercase().contains(&q)
+                                    || contains_ci(s.help, q)
+                                    || contains_ci(&s.display_string(), q)
                             })
                             .collect();
                         if matched.is_empty() && !q.is_empty() {
