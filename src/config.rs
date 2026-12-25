@@ -89,7 +89,7 @@ pub struct ThemeConfig {
 
 // --- Existing Configs ---
 fn default_ai_max_turns() -> usize {
-    5
+    10
 }
 
 fn default_ai_num_ctx() -> usize {
@@ -125,10 +125,10 @@ fn default_ai_max_concurrent_subagents() -> usize {
 }
 
 fn default_ai_subagent_max_turns() -> usize {
-    4
+    8
 }
 
-fn default_ai_post_join_max_turns() -> usize {
+fn default_ai_post_join_min_turns() -> usize {
     2
 }
 
@@ -257,8 +257,8 @@ pub struct AiConfig {
     #[serde(default = "default_ai_subagent_max_turns")]
     pub subagent_max_turns: usize,
     /// Minimum main-agent turns guaranteed after `fork_subagents` joins (for summary/follow-up tools).
-    #[serde(default = "default_ai_post_join_max_turns")]
-    pub post_join_max_turns: usize,
+    #[serde(default = "default_ai_post_join_min_turns")]
+    pub post_join_min_turns: usize,
     /// Maximum number of messages retained in session PMM conversation memory.
     #[serde(default = "default_pmm_max_messages")]
     pub pmm_max_messages: usize,
@@ -732,7 +732,7 @@ impl Default for CCslipsConfig {
                 max_subagents: default_ai_max_subagents(),
                 max_concurrent_subagents: default_ai_max_concurrent_subagents(),
                 subagent_max_turns: default_ai_subagent_max_turns(),
-                post_join_max_turns: default_ai_post_join_max_turns(),
+                post_join_min_turns: default_ai_post_join_min_turns(),
                 pmm_max_messages: default_pmm_max_messages(),
                 pmm_max_chars: default_pmm_max_chars(),
                 read_file_max_lines: default_ai_read_file_max_lines(),

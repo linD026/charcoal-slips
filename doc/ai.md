@@ -172,7 +172,7 @@ flowchart LR
 | `system_prompt` | Agentic LaTeX assistant prompt | Base system prompt combined with Workflow Rules and tool guidelines. |
 | `think` | `false` | Enables reasoning mode (`OllamaChatBody::think` for Ollama; `reasoning_effort` for OpenAI when effort is `low`/`medium`/`high`). |
 | `think_effort` | `"off"` | `"off" | "auto" | "low" | "medium" | "high"`. |
-| `max_turns` | `5` | Maximum model turns per run when a file is open (tools disabled on final turn; extends to `turn_num + post_join_max_turns` after `fork_subagents`). |
+| `max_turns` | `10` | Maximum model turns per run when a file is open or a workspace directory is set (tools disabled on final turn; extends to `turn_num + post_join_min_turns` after `fork_subagents`). |
 | `num_ctx` | `32768` | Context window size (Ollama `options.num_ctx`, `AgentContext` budget, and 80% auto-compression threshold). |
 | `max_tokens` | `16384` | Maximum output tokens per turn (Ollama `options.num_predict`, OpenAI top-level `max_tokens`). |
 | `temperature` | `Some(0.2)` | Sampling temperature (Ollama `options.temperature`, OpenAI top-level `temperature`). |
@@ -181,8 +181,8 @@ flowchart LR
 | `retry_wait_secs` | `60` | Default retry wait time in seconds when the response does not specify `Retry-After` or a body delay hint (shared across concurrent sub-agents via `EndpointCooldown`). |
 | `max_subagents` | `6` | Maximum sub-agents permitted in one `fork_subagents` call. |
 | `max_concurrent_subagents` | `3` | Maximum sub-agents executing HTTP requests concurrently inside `std::thread::scope`. |
-| `subagent_max_turns` | `4` | Maximum inference turns allowed per sub-agent run. |
-| `post_join_max_turns` | `2` | Minimum main-agent turns guaranteed after `fork_subagents` joins for synthesis/follow-up tools. |
+| `subagent_max_turns` | `8` | Maximum inference turns allowed per sub-agent run. |
+| `post_join_min_turns` | `2` | Minimum main-agent turns guaranteed after `fork_subagents` joins for synthesis/follow-up tools. |
 | `pmm_max_messages` | `24` | Maximum retained messages in session `ConversationMemory`. |
 | `pmm_max_chars` | `32768` | Maximum retained characters in session `ConversationMemory`. |
 | `read_file_max_lines` | `400` | Maximum numbered lines returned per `read_file` call. |

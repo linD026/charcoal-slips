@@ -742,7 +742,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
     setting_section_header(
         ui,
         "Agent, Multi-Agent & Retry",
-        "Controls step limits, parallel workers, and retries. Post-Join Turns guarantees the main agent enough turns after workers finish to write the final summary.",
+        "Controls step limits, parallel workers, and retries. Post-Join Min Turns guarantees the main agent enough turns after workers finish to write the final summary.",
     );
     egui::Grid::new("settings_ai_agent_grid")
         .num_columns(2)
@@ -751,7 +751,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
             ui.label("Main Agent:");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Max Turns:");
-                ui.add(egui::DragValue::new(&mut draft.ai.max_turns).clamp_range(1..=12))
+                ui.add(egui::DragValue::new(&mut draft.ai.max_turns).clamp_range(1..=30))
                     .on_hover_text(
                         "Max reasoning/tool steps per run when a file is open or a workspace directory is set.",
                     );
@@ -783,13 +783,13 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
             ui.label("Worker Turns:");
             ui.horizontal_wrapped(|ui| {
                 ui.label("Sub-Agent Turns:");
-                ui.add(egui::DragValue::new(&mut draft.ai.subagent_max_turns).clamp_range(1..=12))
+                ui.add(egui::DragValue::new(&mut draft.ai.subagent_max_turns).clamp_range(1..=20))
                     .on_hover_text("Max turns each forked worker can run before returning.");
                 ui.add_space(8.0);
-                ui.label("Post-Join Turns:");
-                ui.add(egui::DragValue::new(&mut draft.ai.post_join_max_turns).clamp_range(1..=8))
+                ui.label("Post-Join Min Turns:");
+                ui.add(egui::DragValue::new(&mut draft.ai.post_join_min_turns).clamp_range(1..=16))
                     .on_hover_text(
-                        "Minimum turns guaranteed to the main agent after all workers finish (e.g. if fork runs on turn 4 of 5 with Post-Join = 2, max turns extends to 6).",
+                        "Minimum turns guaranteed to the main agent after all workers finish (e.g. if fork runs on turn 9 of 10 with Post-Join Min = 2, max turns extends to 11).",
                     );
             });
             ui.end_row();

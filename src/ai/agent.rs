@@ -595,8 +595,8 @@ pub fn run_agent_request(req: AgentRequest) {
             let mut join_excl = plan_excl.clone();
             join_excl.push("fork_subagents");
             tool_list = has_any_tool.then(|| tool_schemas_for(ToolCaller::Main, None, &join_excl));
-            // Guarantee at least `post_join_max_turns` remaining turns for synthesis/follow-ups.
-            let min_total = turn_num.saturating_add(config.post_join_max_turns.max(1));
+            // Guarantee at least `post_join_min_turns` remaining turns for synthesis/follow-ups.
+            let min_total = turn_num.saturating_add(config.post_join_min_turns.max(1));
             if max_turns < min_total {
                 max_turns = min_total;
                 usage.max_turns = max_turns;
