@@ -79,46 +79,128 @@ impl CCslipsApp {
     // Renders the Help window overlay floating on top of the UI
     pub fn render_help_window(&mut self, ctx: &egui::Context) {
         let mut is_open = self.show_help_window;
+        let filter_id = egui::Id::new("help_shortcut_filter");
+        let mut filter_text = ctx
+            .data_mut(|d| d.get_temp::<String>(filter_id))
+            .unwrap_or_default();
 
         crate::ui::windows::floating_window(ctx, "❓ Keyboard Shortcuts & Help")
             .open(&mut is_open)
-            .default_width(450.0)
+            .default_width(560.0)
+            .default_height(560.0)
             .show(ctx, |ui| {
+                // Quick shortcut filter bar (ephemeral UI temp state).
+                ui.horizontal(|ui| {
+                    ui.label("Filter:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut filter_text)
+                            .hint_text("Search shortcuts (e.g. PDF, tag, Page, Save)...")
+                            .desired_width((ui.available_width() - 60.0).max(140.0)),
+                    );
+                    if !filter_text.is_empty() && ui.small_button("×").on_hover_text("Clear filter").clicked() {
+                        filter_text.clear();
+                    }
+                });
+                ctx.data_mut(|d| d.insert_temp(filter_id, filter_text.clone()));
+                let q = filter_text.trim().to_ascii_lowercase();
+                ui.add_space(6.0);
+
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("Global Shortcuts");
-                    ui.separator();
-                    egui::Grid::new("global_shortcuts_grid").num_columns(2).spacing([40.0, 8.0]).striped(true).show(ui, |ui| {
-                        for shortcut in &self.shortcuts.global {
-                            ui.label(egui::RichText::new(shortcut.display_string()).strong());
-                            ui.label(shortcut.help);
-                            ui.end_row();
+                    let render_shortcut_table = |ui: &mut egui::Ui, id: &str, title: &str, list: &[crate::shortcuts::ShortcutDef]| {
+                        let matched: Vec<_> = list
+                            .iter()
+                            .filter(|s| {
+                                q.is_empty()
+                                    || s.help.to_ascii_lowercase().contains(&q)
+                                    || s.display_string().to_ascii_lowercase().contains(&q)
+                            })
+                            .collect();
+                        if matched.is_empty() && !q.is_empty() {
+                            return;
                         }
-                    });
-                    ui.add_space(20.0);
+                        ui.heading(title);
+                        ui.separator();
+                        egui::Grid::new(id)
+                            .num_columns(2)
+                            .spacing([28.0, 6.0])
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for shortcut in matched {
+                                    ui.label(egui::RichText::new(shortcut.display_string()).strong().code());
+                                    ui.label(shortcut.help);
+                                    ui.end_row();
+                                }
+                            });
+                        ui.add_space(14.0);
+                    };
 
-                    ui.heading("Editor Shortcuts");
-                    ui.separator();
-                    egui::Grid::new("editor_shortcuts_grid").num_columns(2).spacing([40.0, 8.0]).striped(true).show(ui, |ui| {
-                        for shortcut in &self.shortcuts.editor {
-                            ui.label(egui::RichText::new(shortcut.display_string()).strong());
-                            ui.label(shortcut.help);
-                            ui.end_row();
-                        }
+                    render_shortcut_table(ui, "global_shortcuts_grid", "Global Shortcuts", &self.shortcuts.global);
+                    render_shortcut_table(ui, "editor_shortcuts_grid", "Editor Shortcuts", &self.shortcuts.editor);
+
+                    // General Panel, Split View & Markdown Preview
+                    ui.group(|ui| {
+                        ui.heading("General Panel, Split View & Markdown");
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("1.").strong());
+                            ui.label("Dynamic Tabs: The middle-right General Panel pins");
+                            ui.label(egui::RichText::new("[main.pdf]").strong().code());
+                            ui.label("(with reload button) first. Click");
+                            ui.label(egui::RichText::new("+").strong().code());
+                            ui.label("to browse the workspace directory tree and open");
+                            ui.label(egui::RichText::new("Markdown").strong().code());
+                            ui.label("previews or additional");
+                            ui.label(egui::RichText::new("Editor").strong().code());
+                            ui.label("tabs. Close tabs with");
+                            ui.label(egui::RichText::new("×").strong().code());
+                            ui.label(".");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("2.").strong());
+                            ui.label("Switching & Swapping: Press");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + PageUp / PageDown").strong().code());
+                            ui.label("to cycle across Central and all General Panel tabs. Click");
+                            ui.label(egui::RichText::new("<-> Swap").strong().code());
+                            ui.label("in the top toolbar to swap Central with the active General Editor tab.");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("3.").strong());
+                            ui.label("Focus-Aware Shortcuts:");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + S").strong().code());
+                            ui.label("saves the focused pane (Central also triggers build; General saves without building).");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + W").strong().code());
+                            ui.label("closes the focused file/tab (or the app if none are open).");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("4.").strong());
+                            ui.label("Live Split View: Opening the same file in Central and a General Editor tab shares one live text buffer while keeping independent cursors, scroll positions, and line wrap widths.");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("5.").strong());
+                            ui.label("Markdown Preview: Clicking a");
+                            ui.label(egui::RichText::new(".md").strong().code());
+                            ui.label("file opens it in Markdown preview (nested");
+                            ui.label(egui::RichText::new(">").strong().code());
+                            ui.label("blockquotes, nested lists, task checkboxes, and");
+                            ui.label(egui::RichText::new("$...$ / $$...$$").strong().code());
+                            ui.label("LaTeX math). Mirrors open buffers live or auto-reloads from disk; click");
+                            ui.label(egui::RichText::new("Edit").strong().code());
+                            ui.label("to open it in a General Editor tab.");
+                        });
                     });
 
-                    ui.add_space(20.0);
+                    ui.add_space(12.0);
 
                     // Vim Vertical Mode Tutorial
                     ui.group(|ui| {
                         ui.heading("💡 How to use Vertical Edit Mode");
                         ui.separator();
-                        ui.label("Vertical Edit mode allows you to edit multiple lines of code simultaneously (Vim-style block selection).");
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| { ui.label(egui::RichText::new("1.").strong()); ui.label("Move your cursor to the starting position."); });
-                        ui.horizontal(|ui| { ui.label(egui::RichText::new("2.").strong()); ui.label("Hold"); ui.label(egui::RichText::new("Alt + Drag").strong().code()); ui.label("across lines, or press"); ui.label(egui::RichText::new("Alt + V").strong().code()); ui.label("to drop the anchor cursor."); });
-                        ui.horizontal(|ui| { ui.label(egui::RichText::new("3.").strong()); ui.label("Use the"); ui.label(egui::RichText::new("Up").strong().code()); ui.label("and"); ui.label(egui::RichText::new("Down").strong().code()); ui.label("arrow keys to expand the block."); });
-                        ui.horizontal(|ui| { ui.label(egui::RichText::new("4.").strong()); ui.label("Begin typing to push text to all lines simultaneously."); });
-                        ui.horizontal(|ui| { ui.label(egui::RichText::new("5.").strong()); ui.label("Press"); ui.label(egui::RichText::new("Escape").strong().code()); ui.label("or click anywhere to return to normal editing."); });
+                        ui.label("Edit multiple lines simultaneously at the same column (works in both Central and General Editor tabs).");
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| { ui.label(egui::RichText::new("1.").strong()); ui.label("Enter via"); ui.label(egui::RichText::new("Alt + Click").strong().code()); ui.label(","); ui.label(egui::RichText::new("Alt + Drag").strong().code()); ui.label("across lines, or"); ui.label(egui::RichText::new("Alt + V").strong().code()); ui.label("."); });
+                        ui.horizontal_wrapped(|ui| { ui.label(egui::RichText::new("2.").strong()); ui.label("Expand or move the block with"); ui.label(egui::RichText::new("Up / Down / Left / Right").strong().code()); ui.label("(column is preserved across shorter or blank lines while dragging)."); });
+                        ui.horizontal_wrapped(|ui| { ui.label(egui::RichText::new("3.").strong()); ui.label("Type, paste, press"); ui.label(egui::RichText::new("Backspace").strong().code()); ui.label(", or"); ui.label(egui::RichText::new("Enter").strong().code()); ui.label("to edit all lines in the block together."); });
+                        ui.horizontal_wrapped(|ui| { ui.label(egui::RichText::new("4.").strong()); ui.label("Exit with"); ui.label(egui::RichText::new("Escape").strong().code()); ui.label(","); ui.label(egui::RichText::new("Alt + V").strong().code()); ui.label(", or a plain (non-Alt) click."); });
                     });
 
                     ui.add_space(12.0);
@@ -183,7 +265,7 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("1.").strong());
                             ui.label("Inverse Sync:");
                             ui.label(egui::RichText::new("Double-click").strong().code());
-                            ui.label("any word in the PDF to jump to its LaTeX source (SyncTeX when available, or section-first text fallback).");
+                            ui.label("any word in the PDF to jump to its LaTeX source (SyncTeX when available, or float/section-first text fallback).");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("2.").strong());
@@ -191,7 +273,7 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("Ctrl/Cmd + Scroll").strong().code());
                             ui.label("over the PDF to zoom at the cursor while keeping your position. Press");
                             ui.label(egui::RichText::new("Ctrl/Cmd + F").strong().code());
-                            ui.label("while hovering the PDF to search inside it.");
+                            ui.label("while hovering the PDF tab to search inside it.");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("3.").strong());
@@ -201,38 +283,46 @@ impl CCslipsApp {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("4.").strong());
-                            ui.label("Build & Reload: Press");
-                            ui.label(egui::RichText::new("Ctrl/Cmd + S").strong().code());
-                            ui.label("to save, build, and reload the PDF, or");
+                            ui.label("Reload: Press");
                             ui.label(egui::RichText::new("Ctrl/Cmd + R").strong().code());
-                            ui.label("to reload the built PDF directly.");
+                            ui.label("or click the reload button on the PDF tab.");
                         });
                     });
 
                     ui.add_space(12.0);
 
                     ui.group(|ui| {
-                        ui.heading("🛠 Panels, Perf & Memory Monitor");
+                        ui.heading("AI Chat, Tools, Perf & Monitor");
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("1.").strong());
-                            ui.label("Panels & Settings: Fold or expand side/PDF panels from their headers. Open");
-                            ui.label(egui::RichText::new("Settings").strong().code());
-                            ui.label("(top-left) to edit and reload config.");
+                            ui.label("Chat & Grammar: Select text in Central or a General Editor tab and press");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + I").strong().code());
+                            ui.label("(or click");
+                            ui.label(egui::RichText::new("Grammar").strong().code());
+                            ui.label(") for stateless grammar/transition checks. Regular Chat includes session PMM history and supports in-place");
+                            ui.label(egui::RichText::new("Rerun").strong().code());
+                            ui.label(".");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("2.").strong());
-                            ui.label("Perf & Monitor Tabs: Use");
-                            ui.label(egui::RichText::new("⚡ Perf").strong().code());
-                            ui.label("to record/pause frame timings and export reports, and");
-                            ui.label(egui::RichText::new("Monitor").strong().code());
-                            ui.label("to inspect or clean up cached buffers and GPU textures.");
+                            ui.label("Paragraph Tools:");
+                            ui.label(egui::RichText::new("list_paras").strong().code());
+                            ui.label("and");
+                            ui.label(egui::RichText::new("grep_para").strong().code());
+                            ui.label("work whenever a file is open (marking");
+                            ui.label(egui::RichText::new("[SELECTED]").strong().code());
+                            ui.label("or");
+                            ui.label(egui::RichText::new("[CURSOR]").strong().code());
+                            ui.label("). Click");
+                            ui.label(egui::RichText::new("Tools").strong().code());
+                            ui.label("in the Chat bar to inspect prompts and schemas.");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("3.").strong());
                             ui.label("External File Edits: Checked on close, file switch, exit, and save. Clean buffers auto-reload (undoable with");
                             ui.label(egui::RichText::new("Ctrl/Cmd + Z").strong().code());
-                            ui.label("). If you have unsaved edits, closing pauses and each changed block opens inline with");
+                            ui.label("). With unsaved edits, changed blocks open inline with");
                             ui.label(egui::RichText::new("Apply").strong().code());
                             ui.label("/");
                             ui.label(egui::RichText::new("Discard").strong().code());
@@ -242,13 +332,11 @@ impl CCslipsApp {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("4.").strong());
-                            ui.label("AI Index Agent: Select text and press");
-                            ui.label(egui::RichText::new("Ctrl/Cmd + I").strong().code());
-                            ui.label("to run grammar/transition checks with automatic comment-stripped");
-                            ui.label(egui::RichText::new("grep_para").strong().code());
-                            ui.label("context. Expand");
-                            ui.label(egui::RichText::new("Steps & Debug Details").strong().code());
-                            ui.label("to inspect reasoning, tool calls, and token usage.");
+                            ui.label("Perf & Monitor Tabs: Use");
+                            ui.label(egui::RichText::new("Perf").strong().code());
+                            ui.label("to record/pause frame timings and export reports, and");
+                            ui.label(egui::RichText::new("Monitor").strong().code());
+                            ui.label("to inspect or clean up cached buffers and GPU textures.");
                         });
                     });
                 });

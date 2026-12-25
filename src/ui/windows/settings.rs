@@ -284,9 +284,28 @@ impl CCslipsApp {
                         }
                     }
 
-                    if ui.button("Reset").clicked() {
+                    if ui
+                        .button("Reset")
+                        .on_hover_text("Discard unsaved edits and reload the active config")
+                        .clicked()
+                    {
                         st.open_from(&self.config, &self.config_path);
                         st.status_msg = Some((false, "Reset draft to active config.".to_string()));
+                    }
+
+                    if ui
+                        .button("Defaults")
+                        .on_hover_text(
+                            "Load built-in default values into the draft (click Save & Apply to persist)",
+                        )
+                        .clicked()
+                    {
+                        st.draft = CCslipsConfig::default();
+                        st.sync_raw_from_draft();
+                        st.status_msg = Some((
+                            false,
+                            "Loaded built-in defaults into draft (not yet saved).".to_string(),
+                        ));
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -303,24 +322,36 @@ impl CCslipsApp {
 }
 
 fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
+    ui.label(
+        egui::RichText::new("Configure how Ctrl/Cmd+S compiles your LaTeX project and which built PDF is shown.")
+            .weak()
+            .small(),
+    );
+    ui.add_space(6.0);
+
     egui::Grid::new("settings_build_grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
-            ui.label("Build Command:");
+            ui.label("Build Command:")
+                .on_hover_text("Shell command run asynchronously on Ctrl/Cmd+S from Central (e.g. make, latexmk -pdf main.tex).");
             ui.add(
-                egui::TextEdit::singleline(&mut draft.build.command).desired_width(f32::INFINITY),
+                egui::TextEdit::singleline(&mut draft.build.command)
+                    .hint_text("e.g. make")
+                    .desired_width(f32::INFINITY),
             );
             ui.end_row();
 
-            ui.label("Working Directory:");
+            ui.label("Working Directory:")
+                .on_hover_text("Project root used for builds, workspace file tree, and relative paths.");
             ui.add(
                 egui::TextEdit::singleline(&mut draft.build.working_directory)
                     .desired_width(f32::INFINITY),
             );
             ui.end_row();
 
-            ui.label("Built PDF Path:");
+            ui.label("Built PDF Path:")
+                .on_hover_text("Relative (to working directory) or absolute path to the compiled PDF.");
             let mut pdf_buf = draft.build.pdf_path.clone().unwrap_or_default();
             if ui
                 .add(
@@ -335,7 +366,8 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
             }
             ui.end_row();
 
-            ui.label("Custom PDFium Path:");
+            ui.label("Custom PDFium Path:")
+                .on_hover_text("Optional override for the PDFium shared library; leave empty to use the embedded build.");
             let mut lib_buf = draft.build.pdfium_lib_path.clone().unwrap_or_default();
             if ui
                 .add(
@@ -351,27 +383,38 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
             ui.end_row();
 
             ui.label("Auto-save Before Build:");
-            ui.checkbox(&mut draft.build.auto_save_before_build, "Enabled");
+            ui.checkbox(&mut draft.build.auto_save_before_build, "Enabled")
+                .on_hover_text("Saves dirty Central changes before running the build command (skipped if conflicted/deleted).");
             ui.end_row();
         });
 }
 
 fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
+    ui.label(
+        egui::RichText::new("Applies to both Central and General Panel Editor tabs. Font size scales with UI zoom.")
+            .weak()
+            .small(),
+    );
+    ui.add_space(6.0);
+
     egui::Grid::new("settings_editor_grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
             ui.label("Font Size:");
-            ui.add(egui::Slider::new(&mut draft.editor.font_size, 8.0..=32.0).step_by(0.5));
+            ui.add(egui::Slider::new(&mut draft.editor.font_size, 8.0..=32.0).step_by(0.5))
+                .on_hover_text("Base editor monospace font size in points.");
             ui.end_row();
 
-            ui.label("BibTeX Directory:");
+            ui.label("BibTeX Directory:")
+                .on_hover_text("Directory containing .bib files indexed for \\cite autocomplete and hover cards.");
             ui.add(
                 egui::TextEdit::singleline(&mut draft.editor.bib_dir).desired_width(f32::INFINITY),
             );
             ui.end_row();
 
-            ui.label("Label Commands:");
+            ui.label("Label Commands:")
+                .on_hover_text("Comma-separated LaTeX commands highlighted and indexed as references/labels.");
             let mut labels_csv = draft.editor.label_cmds.join(", ");
             if ui
                 .add(egui::TextEdit::singleline(&mut labels_csv).desired_width(f32::INFINITY))
@@ -398,59 +441,157 @@ fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
 }
 
 fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
+    ui.label(
+        egui::RichText::new("Direct Ollama /api/chat settings (endpoint URL is sent verbatim and never rewritten).")
+            .weak()
+            .small(),
+    );
+    ui.add_space(6.0);
+
     egui::Grid::new("settings_ai_grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
-            ui.label("Endpoint URL:");
-            ui.add(egui::TextEdit::singleline(&mut draft.ai.url).desired_width(f32::INFINITY));
+            ui.label("Endpoint URL:")
+                .on_hover_text("Exact Ollama chat URL (e.g. http://localhost:11434/api/chat).");
+            ui.add(
+                egui::TextEdit::singleline(&mut draft.ai.url)
+                    .hint_text("http://localhost:11434/api/chat")
+                    .desired_width(f32::INFINITY),
+            );
             ui.end_row();
 
-            ui.label("Model:");
+            ui.label("Model:")
+                .on_hover_text("Ollama model identifier (also selectable directly in the Chat panel).");
             ui.add(egui::TextEdit::singleline(&mut draft.ai.model).desired_width(f32::INFINITY));
             ui.end_row();
 
             ui.label("Think Mode:");
-            ui.checkbox(&mut draft.ai.think, "Enable reasoning");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut draft.ai.think, "Enable reasoning")
+                    .on_hover_text("Enables thinking/reasoning traces on models that support it.");
+                ui.add_space(8.0);
+                ui.label("Effort:");
+                egui::ComboBox::from_id_source("settings_ai_think_effort")
+                    .width(90.0)
+                    .selected_text(&draft.ai.think_effort)
+                    .show_ui(ui, |ui| {
+                        for opt in ["off", "auto", "low", "medium", "high"] {
+                            ui.selectable_value(&mut draft.ai.think_effort, opt.to_string(), opt);
+                        }
+                    });
+            });
             ui.end_row();
 
-            ui.label("Max Tokens:");
-            ui.add(
-                egui::DragValue::new(&mut draft.ai.max_tokens)
-                    .clamp_range(128..=131_072)
-                    .speed(128.0),
-            )
-            .on_hover_text("Maximum generated tokens per turn (Ollama options.num_predict).");
+            ui.label("Token Limits:");
+            ui.horizontal(|ui| {
+                ui.label("Max Out:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.max_tokens)
+                        .clamp_range(128..=131_072)
+                        .speed(128.0),
+                )
+                .on_hover_text("Maximum generated tokens per turn (Ollama options.num_predict).");
+                ui.add_space(8.0);
+                ui.label("Context:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.num_ctx)
+                        .clamp_range(1_024..=131_072)
+                        .speed(512.0),
+                )
+                .on_hover_text("Ollama context window size (options.num_ctx).");
+            });
+            ui.end_row();
+
+            ui.label("Agent Limits:");
+            ui.horizontal(|ui| {
+                ui.label("Max Turns:");
+                ui.add(egui::DragValue::new(&mut draft.ai.max_turns).clamp_range(1..=12))
+                    .on_hover_text("Maximum model turns per run when a document is open (tools disabled on final turn).");
+                ui.add_space(8.0);
+                ui.label("Timeout (s):");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.timeout_secs)
+                        .clamp_range(10..=1_800)
+                        .speed(10.0),
+                )
+                .on_hover_text("HTTP timeout in seconds per request.");
+            });
+            ui.end_row();
+
+            ui.label("Temperature:");
+            let mut use_temp = draft.ai.temperature.is_some();
+            ui.horizontal(|ui| {
+                if ui
+                    .checkbox(&mut use_temp, "Override")
+                    .on_hover_text("When unchecked, uses Ollama's model default temperature.")
+                    .changed()
+                {
+                    draft.ai.temperature = use_temp.then_some(0.2);
+                }
+                if let Some(ref mut temp) = draft.ai.temperature {
+                    ui.add(egui::Slider::new(temp, 0.0..=2.0).step_by(0.05));
+                }
+            });
+            ui.end_row();
+
+            ui.label("PMM Memory:");
+            ui.horizontal(|ui| {
+                ui.label("Max Msgs:");
+                ui.add(egui::DragValue::new(&mut draft.ai.pmm_max_messages).clamp_range(2..=200))
+                    .on_hover_text("Maximum messages retained in session conversation history.");
+                ui.add_space(8.0);
+                ui.label("Max Chars:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.pmm_max_chars)
+                        .clamp_range(1_024..=200_000)
+                        .speed(512.0),
+                )
+                .on_hover_text("Maximum total characters retained in session conversation history.");
+            });
             ui.end_row();
         });
 
     ui.add_space(6.0);
-    ui.label("System Prompt:");
+    ui.label("System Prompt:")
+        .on_hover_text("Base instructions combined with workflow rules and tool guidelines.");
     ui.add(
         egui::TextEdit::multiline(&mut draft.ai.system_prompt)
             .desired_width(f32::INFINITY)
-            .desired_rows(7),
+            .desired_rows(6),
     );
 }
 
 fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
+    ui.label(
+        egui::RichText::new("Panel layout and visual theme settings. Toggle panels anytime from their headers.")
+            .weak()
+            .small(),
+    );
+    ui.add_space(6.0);
+
     egui::Grid::new("settings_ui_grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
             ui.label("Dark Mode:");
-            ui.checkbox(&mut draft.ui.dark_mode, "Enabled");
+            ui.checkbox(&mut draft.ui.dark_mode, "Enabled")
+                .on_hover_text("Switch between dark_theme and light_theme palettes (edit colors in Raw JSON).");
             ui.end_row();
 
             ui.label("UI Zoom Factor:");
-            ui.add(egui::Slider::new(&mut draft.ui.zoom_factor, 0.5..=3.0).step_by(0.05));
+            ui.add(egui::Slider::new(&mut draft.ui.zoom_factor, 0.5..=3.0).step_by(0.05))
+                .on_hover_text("Scales the entire interface including editor, hints, and dialogs (Ctrl/Cmd +/-).");
             ui.end_row();
 
             ui.label("Panels Open:");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut draft.ui.show_left_panel, "Workspace");
-                ui.checkbox(&mut draft.ui.show_general_panel, "General");
-                ui.checkbox(&mut draft.ui.show_right_panel, "Tools");
+                ui.checkbox(&mut draft.ui.show_left_panel, "Workspace")
+                    .on_hover_text("Left directory tree and search shortcut strip.");
+                ui.checkbox(&mut draft.ui.show_general_panel, "General")
+                    .on_hover_text("Middle-right tabbed panel (PDF, Markdown previews, secondary Editors).");
+                ui.checkbox(&mut draft.ui.show_right_panel, "Tools")
+                    .on_hover_text("Right utility panel (Chat, Terminal, Monitor, Perf).");
             });
             ui.end_row();
 
@@ -459,17 +600,20 @@ fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
                 ui.label("L:");
                 ui.add(
                     egui::DragValue::new(&mut draft.ui.left_panel_width).clamp_range(140.0..=600.0),
-                );
+                )
+                .on_hover_text("Workspace panel width (logical pixels).");
                 ui.label("Gen:");
                 ui.add(
                     egui::DragValue::new(&mut draft.ui.general_panel_width)
                         .clamp_range(200.0..=1000.0),
-                );
+                )
+                .on_hover_text("General Panel width (logical pixels).");
                 ui.label("R:");
                 ui.add(
                     egui::DragValue::new(&mut draft.ui.right_panel_width)
                         .clamp_range(160.0..=700.0),
-                );
+                )
+                .on_hover_text("Right utility panel width (logical pixels).");
             });
             ui.end_row();
         });
