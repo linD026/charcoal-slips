@@ -55,10 +55,60 @@ fn tokenize_words(s: &str) -> Vec<&str> {
     tokens
 }
 
-/// Computes a compacted word-level diff between `old` and `new` using LCS.
+fn push_diff(out: &mut Vec<(DiffKind, String)>, kind: DiffKind, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some((last_kind, last_text)) = out.last_mut()
+        && *last_kind == kind
+    {
+        last_text.push_str(text);
+    } else {
+        out.push((kind, text.to_string()));
+    }
+}
+
+/// Computes a compacted word-level diff between `old` and `new`.
 ///
-/// Falls back to a single Delete+Insert pair when the DP matrix would exceed `MAX_LCS_CELLS`.
+/// For multi-line inputs, anchors unchanged lines via [`compute_diff_hunks`] first so
+/// long paragraphs never blow past `MAX_LCS_CELLS`, and falls back to pairwise line
+/// word-diffing if a single changed hunk still exceeds `MAX_LCS_CELLS`.
 pub fn compute_word_diff(old: &str, new: &str) -> Vec<(DiffKind, String)> {
+    if old == new {
+        return if old.is_empty() {
+            Vec::new()
+        } else {
+            vec![(DiffKind::Keep, old.to_string())]
+        };
+    }
+
+    let mut result = Vec::new();
+    if old.contains('\n') || new.contains('\n') {
+        let old_lines = split_lines_keep_ends(old);
+        let hunks = compute_diff_hunks(old, new);
+        let mut cursor = 0usize;
+        for hunk in hunks {
+            if cursor < hunk.start_line {
+                push_diff(
+                    &mut result,
+                    DiffKind::Keep,
+                    &old_lines[cursor..hunk.start_line].concat(),
+                );
+            }
+            compute_word_diff_block(&hunk.local_text, &hunk.external_text, &mut result);
+            cursor = hunk.end_line;
+        }
+        if cursor < old_lines.len() {
+            push_diff(&mut result, DiffKind::Keep, &old_lines[cursor..].concat());
+        }
+    } else {
+        compute_word_diff_block(old, new, &mut result);
+    }
+    result
+}
+
+/// Word-level LCS diff for a single changed block, appending compacted runs into `result`.
+fn compute_word_diff_block(old: &str, new: &str, result: &mut Vec<(DiffKind, String)>) {
     let old_tokens = tokenize_words(old);
     let new_tokens = tokenize_words(new);
 
@@ -78,74 +128,91 @@ pub fn compute_word_diff(old: &str, new: &str) -> Vec<(DiffKind, String)> {
     let old_mid = &old_rem[..old_rem.len() - suffix];
     let new_mid = &new_rem[..new_rem.len() - suffix];
 
-    let mut result: Vec<(DiffKind, String)> = Vec::new();
     if prefix > 0 {
-        result.push((DiffKind::Keep, old_tokens[..prefix].concat()));
+        push_diff(result, DiffKind::Keep, &old_tokens[..prefix].concat());
     }
 
     if old_mid.is_empty() && new_mid.is_empty() {
-        return result;
+        return;
     }
 
     if old_mid.len().saturating_mul(new_mid.len()) > MAX_LCS_CELLS {
-        if !old_mid.is_empty() {
-            result.push((DiffKind::Delete, old_mid.concat()));
-        }
-        if !new_mid.is_empty() {
-            result.push((DiffKind::Insert, new_mid.concat()));
-        }
-    } else {
-        let mut dp = vec![vec![0u32; new_mid.len() + 1]; old_mid.len() + 1];
-        for i in 1..=old_mid.len() {
-            for j in 1..=new_mid.len() {
-                if old_mid[i - 1] == new_mid[j - 1] {
-                    dp[i][j] = dp[i - 1][j - 1] + 1;
+        // Oversized multi-line hunk: diff aligned lines word-by-word instead of emitting
+        // one giant Delete + Insert pair for the whole block.
+        let old_mid_str = old_mid.concat();
+        let new_mid_str = new_mid.concat();
+        let old_lines = split_lines_keep_ends(&old_mid_str);
+        let new_lines = split_lines_keep_ends(&new_mid_str);
+        if old_lines.len() > 1 && new_lines.len() > 1 {
+            let paired = old_lines.len().min(new_lines.len());
+            for idx in 0..paired {
+                let lo = old_lines[idx];
+                let ln = new_lines[idx];
+                let lo_toks = tokenize_words(lo);
+                let ln_toks = tokenize_words(ln);
+                if lo_toks.len().saturating_mul(ln_toks.len()) > MAX_LCS_CELLS {
+                    push_diff(result, DiffKind::Delete, lo);
+                    push_diff(result, DiffKind::Insert, ln);
                 } else {
-                    dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
+                    compute_word_diff_lcs(&lo_toks, &ln_toks, result);
                 }
             }
-        }
-
-        let mut mid_ops = Vec::new();
-        let mut i = old_mid.len();
-        let mut j = new_mid.len();
-        while i > 0 || j > 0 {
-            if i > 0 && j > 0 && old_mid[i - 1] == new_mid[j - 1] {
-                mid_ops.push((DiffKind::Keep, old_mid[i - 1]));
-                i -= 1;
-                j -= 1;
-            } else if j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j]) {
-                mid_ops.push((DiffKind::Insert, new_mid[j - 1]));
-                j -= 1;
-            } else {
-                mid_ops.push((DiffKind::Delete, old_mid[i - 1]));
-                i -= 1;
+            if old_lines.len() > paired {
+                push_diff(result, DiffKind::Delete, &old_lines[paired..].concat());
             }
-        }
-        mid_ops.reverse();
-        for (kind, tok) in mid_ops {
-            if let Some((last_kind, last_text)) = result.last_mut()
-                && *last_kind == kind
-            {
-                last_text.push_str(tok);
-            } else {
-                result.push((kind, tok.to_string()));
+            if new_lines.len() > paired {
+                push_diff(result, DiffKind::Insert, &new_lines[paired..].concat());
             }
+        } else {
+            push_diff(result, DiffKind::Delete, &old_mid_str);
+            push_diff(result, DiffKind::Insert, &new_mid_str);
         }
+    } else {
+        compute_word_diff_lcs(old_mid, new_mid, result);
     }
 
     if suffix > 0 {
-        let s_text = old_tokens[old_tokens.len() - suffix..].concat();
-        if let Some((last_kind, last_text)) = result.last_mut()
-            && *last_kind == DiffKind::Keep
-        {
-            last_text.push_str(&s_text);
-        } else {
-            result.push((DiffKind::Keep, s_text));
+        push_diff(
+            result,
+            DiffKind::Keep,
+            &old_tokens[old_tokens.len() - suffix..].concat(),
+        );
+    }
+}
+
+/// Runs exact LCS DP over pre-tokenized `old_mid` and `new_mid` slices.
+fn compute_word_diff_lcs(old_mid: &[&str], new_mid: &[&str], result: &mut Vec<(DiffKind, String)>) {
+    let mut dp = vec![vec![0u32; new_mid.len() + 1]; old_mid.len() + 1];
+    for i in 1..=old_mid.len() {
+        for j in 1..=new_mid.len() {
+            if old_mid[i - 1] == new_mid[j - 1] {
+                dp[i][j] = dp[i - 1][j - 1] + 1;
+            } else {
+                dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
+            }
         }
     }
 
-    result
+    let mut mid_ops = Vec::new();
+    let mut i = old_mid.len();
+    let mut j = new_mid.len();
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 && old_mid[i - 1] == new_mid[j - 1] {
+            mid_ops.push((DiffKind::Keep, old_mid[i - 1]));
+            i -= 1;
+            j -= 1;
+        } else if j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j]) {
+            mid_ops.push((DiffKind::Insert, new_mid[j - 1]));
+            j -= 1;
+        } else {
+            mid_ops.push((DiffKind::Delete, old_mid[i - 1]));
+            i -= 1;
+        }
+    }
+    mid_ops.reverse();
+    for (kind, tok) in mid_ops {
+        push_diff(result, kind, tok);
+    }
 }
 
 /// Renders a colored inline word-diff `LayoutJob` shared by AI Index and conflict review cards.
@@ -407,6 +474,43 @@ mod tests {
                 (DiffKind::Keep, " cache".into()),
             ]
         );
+    }
+
+    #[test]
+    fn compute_word_diff_handles_large_multiline_inputs_without_collapsing() {
+        let mut old_lines = Vec::new();
+        let mut new_lines = Vec::new();
+        for i in 0..35 {
+            old_lines.push(format!(
+                "Line {i} keeps oldword{i} with steady prose context."
+            ));
+            new_lines.push(format!(
+                "Line {i} keeps newword{i} with steady prose context."
+            ));
+        }
+        let old = old_lines.join("\n");
+        let new = new_lines.join("\n");
+        // Sanity check that naive single-block LCS would exceed MAX_LCS_CELLS.
+        let total_cells = tokenize_words(&old).len() * tokenize_words(&new).len();
+        assert!(total_cells > MAX_LCS_CELLS);
+
+        let diff = compute_word_diff(&old, &new);
+        assert!(
+            diff.iter()
+                .any(|(k, t)| *k == DiffKind::Keep && t.contains("steady prose context."))
+        );
+        let reconstructed_new: String = diff
+            .iter()
+            .filter(|(k, _)| *k != DiffKind::Delete)
+            .map(|(_, t)| t.as_str())
+            .collect();
+        let reconstructed_old: String = diff
+            .iter()
+            .filter(|(k, _)| *k != DiffKind::Insert)
+            .map(|(_, t)| t.as_str())
+            .collect();
+        assert_eq!(reconstructed_old, old);
+        assert_eq!(reconstructed_new, new);
     }
 
     #[test]

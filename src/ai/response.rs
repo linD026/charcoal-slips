@@ -37,6 +37,35 @@ pub enum ParsedResponse<'a> {
     },
 }
 
+/// Strips a single outer Markdown code fence (e.g., ```` ```latex\n...\n``` ````) when the
+/// entire block is wrapped in one fenced span, leaving interior fences untouched.
+fn strip_wrapping_code_fence(text: &str) -> &str {
+    let trimmed = text.trim();
+    let Some(after_open) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let Some(nl_idx) = after_open.find('\n') else {
+        return trimmed;
+    };
+    let lang = after_open[..nl_idx].trim();
+    if lang.contains('`') {
+        return trimmed;
+    }
+    let body_and_close = &after_open[nl_idx + 1..];
+    let Some(close_idx) = body_and_close.rfind('\n') else {
+        return trimmed;
+    };
+    if body_and_close[close_idx + 1..].trim() != "```" {
+        return trimmed;
+    }
+    let inner = &body_and_close[..close_idx];
+    // Bail out if an earlier line closes the opening fence (i.e., multiple separate fences).
+    if inner.lines().any(|line| line.trim() == "```") {
+        return trimmed;
+    }
+    inner.trim()
+}
+
 /// Splits an assistant response into [`ParsedResponse::Structured`] when an
 /// `Improved Text:` marker is present, or [`ParsedResponse::Plain`] otherwise.
 pub fn parse_assistant_response(summary: &str) -> ParsedResponse<'_> {
@@ -48,7 +77,7 @@ pub fn parse_assistant_response(summary: &str) -> ParsedResponse<'_> {
     };
 
     let before_improved = before_improved.trim();
-    let improved = improved_raw.trim();
+    let improved = strip_wrapping_code_fence(improved_raw);
     if improved.is_empty() {
         return ParsedResponse::Plain(summary);
     }
@@ -148,6 +177,19 @@ mod tests {
             parse_assistant_response("Just a regular reply."),
             ParsedResponse::Plain("Just a regular reply.")
         );
+
+        let fenced = "**Errors found:**\n- wording: weak verb\n\n**Improved Text:**\n```latex\nLine one.\nLine two.\n```";
+        assert_eq!(
+            parse_assistant_response(fenced),
+            ParsedResponse::Structured {
+                intro: "",
+                errors: "- wording: weak verb",
+                improved: "Line one.\nLine two.",
+            }
+        );
+
+        let multi_fence = "```latex\nfirst\n```\nmiddle\n```\nsecond\n```";
+        assert_eq!(strip_wrapping_code_fence(multi_fence), multi_fence);
     }
 
     #[test]
