@@ -307,7 +307,7 @@ impl CCslipsApp {
                     ui.add_space(12.0);
 
                     ui.group(|ui| {
-                        ui.heading("AI Chat, Tools, Perf & Monitor");
+                        ui.heading("💡 AI Chat, Memory & Compression");
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("1.").strong());
@@ -315,32 +315,51 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("Ctrl/Cmd + I").strong().code());
                             ui.label("(or click");
                             ui.label(egui::RichText::new("Grammar").strong().code());
-                            ui.label(") for stateless grammar/transition checks. Regular Chat includes session PMM history and supports in-place");
+                            ui.label(") for stateless checks. Regular Chat uses PMM history and supports in-place");
                             ui.label(egui::RichText::new("Rerun").strong().code());
-                            ui.label("; use");
-                            ui.label(egui::RichText::new("Clear").strong().code());
-                            ui.label("in the Chat bar for");
-                            ui.label(egui::RichText::new("Clear Chat Only").strong().code());
-                            ui.label(",");
-                            ui.label(egui::RichText::new("Clear DB Only").strong().code());
-                            ui.label(", or");
-                            ui.label(egui::RichText::new("Clear All").strong().code());
-                            ui.label("(.ccslips/ccslips.db). Click");
-                            ui.label(egui::RichText::new("PMM").strong().code());
-                            ui.label("for the context usage grid and use");
-                            ui.label(egui::RichText::new("Compress").strong().code());
-                            ui.label("for hybrid PMM compression (auto-runs at 80% of num_ctx).");
+                            ui.label(".");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("2.").strong());
-                            ui.label("API Format: In Settings -> AI, choose");
+                            ui.label("Endpoint Format: Switch");
                             ui.label(egui::RichText::new("Ollama").strong().code());
                             ui.label("(/api/chat NDJSON, /api/tags) or");
                             ui.label(egui::RichText::new("OpenAI").strong().code());
-                            ui.label("(/chat/completions SSE/JSON, /models). Hover the format badge in Chat or Settings to compare details.");
+                            ui.label("(/chat/completions SSE/JSON, /models) in Chat or Settings -> AI. Hover the selector to compare details.");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("3.").strong());
+                            ui.label("Persistence & Clear: Non-empty PMM saves to");
+                            ui.label(egui::RichText::new(".ccslips/ccslips.db").strong().code());
+                            ui.label("on exit and restores on startup. Open");
+                            ui.label(egui::RichText::new("Clear").strong().code());
+                            ui.label("in Chat for");
+                            ui.label(egui::RichText::new("Clear Chat Only").strong().code());
+                            ui.label("(default),");
+                            ui.label(egui::RichText::new("Clear DB Only").strong().code());
+                            ui.label(", or");
+                            ui.label(egui::RichText::new("Clear All").strong().code());
+                            ui.label(".");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("4.").strong());
+                            ui.label("Context & Compression: Click");
+                            ui.label(egui::RichText::new("PMM").strong().code());
+                            ui.label("in Chat for the token usage grid and summary preview. Click");
+                            ui.label(egui::RichText::new("Compress").strong().code());
+                            ui.label("for hybrid compression (auto-runs at 80% of");
+                            ui.label(egui::RichText::new("num_ctx").strong().code());
+                            ui.label("; raw chat and DB stay intact).");
+                        });
+                    });
+
+                    ui.add_space(12.0);
+
+                    ui.group(|ui| {
+                        ui.heading("🛠 AI Tools & Debug Details");
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("1.").strong());
                             ui.label("Paragraph Tools:");
                             ui.label(egui::RichText::new("list_paras").strong().code());
                             ui.label("and");
@@ -349,12 +368,35 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("[SELECTED]").strong().code());
                             ui.label("or");
                             ui.label(egui::RichText::new("[CURSOR]").strong().code());
-                            ui.label("). Click");
-                            ui.label(egui::RichText::new("Tools").strong().code());
-                            ui.label("in the Chat bar to inspect prompts and schemas.");
+                            ui.label(") and strip");
+                            ui.label(egui::RichText::new("%").strong().code());
+                            ui.label("comments automatically.");
                         });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("4.").strong());
+                            ui.label(egui::RichText::new("2.").strong());
+                            ui.label("Tools Inspector: Click");
+                            ui.label(egui::RichText::new("Tools").strong().code());
+                            ui.label("in the Chat bar to view each tool's compact guideline, follow-up prompt, and JSON schema.");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("3.").strong());
+                            ui.label("Debug Metadata: Expand");
+                            ui.label(egui::RichText::new("Steps & Debug Details").strong().code());
+                            ui.label("for format, endpoint URL (click to copy),");
+                            ui.label(egui::RichText::new("Think").strong().code());
+                            ui.label(",");
+                            ui.label(egui::RichText::new("Stop").strong().code());
+                            ui.label("reason, timings, and per-step context.");
+                        });
+                    });
+
+                    ui.add_space(12.0);
+
+                    ui.group(|ui| {
+                        ui.heading("⚡ File Sync, Perf & Monitor");
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("1.").strong());
                             ui.label("External File Edits: Checked on close, file switch, exit, and save. Clean buffers auto-reload (undoable with");
                             ui.label(egui::RichText::new("Ctrl/Cmd + Z").strong().code());
                             ui.label("). With unsaved edits, changed blocks open inline with");
@@ -366,12 +408,14 @@ impl CCslipsApp {
                             ui.label("navigator banner.");
                         });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("5.").strong());
-                            ui.label("Perf & Monitor Tabs: Use");
+                            ui.label(egui::RichText::new("2.").strong());
                             ui.label(egui::RichText::new("Perf").strong().code());
-                            ui.label("to record/pause frame timings and export reports, and");
+                            ui.label(": Record or pause frame timings and export timing reports.");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("3.").strong());
                             ui.label(egui::RichText::new("Monitor").strong().code());
-                            ui.label("to inspect or clean up cached buffers and GPU textures.");
+                            ui.label(": Inspect or clean up cached buffers, AI chat memory, and GPU textures.");
                         });
                     });
                 });
