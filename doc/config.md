@@ -8,6 +8,15 @@ Hardcoded `egui` visuals have been entirely replaced by a highly configurable JS
     * *Local Scope:* Directly before rendering the `TextEdit`, the app calls `ui.visuals_mut()` to temporarily override the selection background with the translucent `editor_selection_bg`.
 * **Borrow-Safe Rendering Extraction:** Because `egui` requires mutable access to text buffers, passing configuration colors dynamically can trigger `E0500` / `E0502` borrow panics. The architecture resolves this by extracting and `.clone()`-ing the required `SyntaxTheme` and `TerminalTheme` values at the top of the render functions, cleanly dropping the read-lock on `self.config` before mutable UI building begins.
 
+### Part II: Configuration Schema (`CCslipsConfig` in `src/config.rs`)
+
+`CCslipsConfig` is loaded from `.ccslips/config_charcoal_slips.json` (and hot-reloaded on external mtime changes every 500 ms). Missing newer fields default cleanly via `#[serde(default)]`:
+
+- **`ai` (`AiConfig`):** `api_format` (`"ollama"` | `"openai"`), `url` (exact endpoint, never rewritten), `api_key` (optional Bearer token; env fallback `OLLAMA_API_KEY` or `OPENAI_API_KEY`/`LLM_API_KEY`), `model`, `system_prompt`, `think`, `think_effort` (`"off" | "auto" | "low" | "medium" | "high"`), `max_turns`, `num_ctx`, `max_tokens`, `temperature` (optional), `timeout_secs`, `pmm_max_messages`, `pmm_max_chars`.
+- **`build` (`BuildConfig`):** `command`, `working_directory`, `auto_save_before_build`, `pdf_path` (default `"main.pdf"`), `pdfium_lib_path` (optional override for embedded PDFium).
+- **`editor` (`EditorConfig`):** `font_size`, `autocomplete_cmds`, `bib_dir`, `last_opened_file`, `label_cmds`.
+- **`ui` (`UiConfig`):** `left_panel_width`, `general_panel_width`, `right_panel_width`, `show_left_panel`, `show_general_panel`, `show_right_panel`, `zoom_factor`, `dark_mode`, `light_theme`, `dark_theme`.
+
 ---
 
 

@@ -1,6 +1,6 @@
 # Subsystem Rules: AI Chat, Unified Tools & Agent (`src/ai/`)
 
-Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat.rs`, `src/ui/windows/tools.rs`, or `src/ui/markdown.rs` must follow these rules:
+Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat/`, `src/ui/windows/context.rs`, `src/ui/windows/tools.rs`, or `src/ui/markdown.rs` must follow these rules:
 
 1. **Direct Endpoint & Simple Provider Layer:**
    - Treat `AiConfig::url` as the exact chat endpoint URL in `src/ai/endpoints/ollama.rs` and `src/ai/endpoints/openai.rs`. Do not add legacy `/api/generate` rewriting or abstract cross-provider trait normalization layers.

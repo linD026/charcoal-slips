@@ -13,7 +13,7 @@ flowchart LR
     Agent <-->|"SSE / JSON"| OpenAi["OpenAiClient::chat_stream\n(src/ai/endpoints/openai.rs)"]
     Agent <-->|"ToolSpec registry"| Tools["grep_para / grammar\n(src/ai/tools/)"]
     Agent -->|"AiEvent::Delta / Step / Finished\n+ request_repaint()"| App["CCslipsApp::update\n(src/main.rs)"]
-    App --> ChatUI["RightTab::Chat + Tools Window\n(ai_chat.rs, windows/tools.rs)"]
+    App --> ChatUI["RightTab::Chat + Windows\n(ai_chat/{mod,cards}.rs, windows/{context,tools}.rs)"]
     ChatUI -->|"Markdown + Diff"| MD["src/ui/markdown.rs & src/text_diff.rs"]
 ```
 
