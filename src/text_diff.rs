@@ -367,6 +367,30 @@ pub fn locate_text_block(haystack: &str, needle: &str, hint_char: usize) -> Opti
     best_line.map(|(_, s, e)| (s, e))
 }
 
+/// Truncates `text` to at most `max_chars` Unicode scalar values in one pass, appending `"..."`.
+pub fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let mut out = String::with_capacity(max_chars.min(text.len()));
+    for ch in chars.by_ref().take(max_chars) {
+        out.push(ch);
+    }
+    if chars.next().is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
+/// Returns `true` when `haystack` contains `needle` ignoring ASCII case (zero allocations).
+#[inline]
+pub fn contains_ci_ascii(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    nb.len() <= hb.len() && hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

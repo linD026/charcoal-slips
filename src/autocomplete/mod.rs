@@ -10,6 +10,7 @@ use crate::config::{AutocompleteEntry, parse_hex};
 use crate::editor::VirtualEditorOutput;
 use crate::fileops::{FileEvent, FileOpHook, collect_workspace_files};
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
+use crate::text_diff::{contains_ci_ascii, truncate_chars};
 use bib::BibIndex;
 use eframe::egui;
 use latex_index::{LatexWorkspaceIndex, MacroDef, SymbolKind, SymbolLocation};
@@ -277,20 +278,6 @@ impl MonitoredResource for WorkspaceIntelState {
         self.just_hydrated = false;
         self.workspace_scan_needed = false;
     }
-}
-
-/// Returns `true` when `haystack` contains `needle_lower` (already lowercase) ignoring ASCII case.
-#[inline]
-fn contains_ci_ascii(haystack: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    let hb = haystack.as_bytes();
-    let nb = needle_lower.as_bytes();
-    if nb.len() > hb.len() {
-        return false;
-    }
-    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
 }
 
 pub fn get_file_suggestions(workspace: &Path, prefix: &str) -> Vec<String> {
@@ -1170,17 +1157,6 @@ fn render_completion_detail_card(ui: &mut egui::Ui, item: &CompletionItem, detai
             });
         }
     });
-}
-
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
 }
 
 #[cfg(test)]

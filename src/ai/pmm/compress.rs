@@ -13,6 +13,7 @@
 //!   `Think: Off` so summarization stays fast and cheap.
 
 use crate::ai::endpoints::ollama::OllamaMessage;
+use crate::text_diff::truncate_chars;
 use std::collections::BTreeSet;
 
 /// Maximum chars retained per individual message in the filtered LLM input.
@@ -31,18 +32,6 @@ pub struct FilteredContext {
     pub llm_input: String,
     /// Zero-LLM fallback digest used if the LLM call fails or returns empty text.
     pub extractive_fallback: String,
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let mut out = String::with_capacity(max_chars.min(text.len()));
-    for ch in chars.by_ref().take(max_chars) {
-        out.push(ch);
-    }
-    if chars.next().is_some() {
-        out.push_str("...");
-    }
-    out
 }
 
 /// Extracts compact code/paper anchor tokens (file paths and key LaTeX commands) from `text`.

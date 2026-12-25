@@ -113,11 +113,6 @@ impl CCslipsApp {
                     ctx.data_mut(|d| d.insert_temp(filter_id, filter_text.clone()));
                 }
                 let q = filter_text.trim();
-                let contains_ci = |hay: &str, needle: &str| {
-                    let hb = hay.as_bytes();
-                    let nb = needle.as_bytes();
-                    nb.len() <= hb.len() && hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
-                };
                 ui.add_space(6.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -126,8 +121,8 @@ impl CCslipsApp {
                             .iter()
                             .filter(|s| {
                                 q.is_empty()
-                                    || contains_ci(s.help, q)
-                                    || contains_ci(&s.display_string(), q)
+                                    || crate::text_diff::contains_ci_ascii(s.help, q)
+                                    || crate::text_diff::contains_ci_ascii(&s.display_string(), q)
                             })
                             .collect();
                         if matched.is_empty() && !q.is_empty() {
