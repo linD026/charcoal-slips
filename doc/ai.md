@@ -11,7 +11,7 @@ flowchart LR
     Agent --> PMM["prompts.rs & context.rs\n(src/ai/pmm/)"]
     Agent <-->|"NDJSON stream: true"| Ollama["OllamaClient::chat_stream_attempt\n(src/ai/endpoints/ollama.rs)"]
     Agent <-->|"SSE / JSON"| OpenAi["OpenAiClient::chat_stream_attempt\n(src/ai/endpoints/openai.rs)"]
-    Agent <-->|"ToolSpec registry"| Tools["grep_para / grammar\n(src/ai/tools/)"]
+    Agent <-->|"ToolSpec registry"| Tools["list_paras / grep_para / read_file /\nlist_dir / memory / grammar /\nfork_subagents / report_status\n(src/ai/tools/)"]
     Agent -->|"AiEvent::Delta / Step / Finished\n+ request_repaint()"| App["CCslipsApp::update\n(src/main.rs)"]
     App --> ChatUI["RightTab::Chat + Windows\n(ai_chat/{mod,cards}.rs, windows/{context,tools}.rs)"]
     ChatUI -->|"Markdown + Diff"| MD["src/ui/markdown.rs & src/text_diff.rs"]
@@ -48,7 +48,7 @@ flowchart LR
 | Entry Point | System Prompt | PMM History | Default Behavior |
 | --- | --- | --- | --- |
 | **General Chat** (no selection) | Agentic + Workflow Rules + Tool Guidelines | Included | Stateful; appended to PMM on `Done`. |
-| **Contextual Chat** (selection + message) | Agentic + Workflow Rules + Tool Guidelines | Included | Stateful; `grep_para` enabled; appended to PMM on `Done`. |
+| **Contextual Chat** (selection + message) | Agentic + Workflow Rules + Tool Guidelines | Included | Stateful; doc, workspace, `memory`, and `fork_subagents` tools enabled; appended to PMM on `Done`. |
 | **Prompt-only Tool** (`Ctrl+I` or `Grammar` chip) | Agentic + Workflow Rules + Tool Guidelines | Bypassed (`&[]`) | Stateless by default (`Stateless` pill + manual `+ Add to Memory` button). |
 | **In-Place Rerun** (`Rerun`) | Current `AiConfig` | Prior turns before target index | Replaces old card in-place and calls `rebuild_memory()`. |
 
@@ -193,11 +193,11 @@ flowchart LR
 ## Pane Routing & Metadata Lifecycle
 
 - **Focused Editor Pane (`FocusedEditor`):** `GeneralPanelState::focused_editor` (`Central` | `General`) in `src/ui/panels/general.rs` tracks the last focused, clicked, or dragged editor pane. `focused_editor_refs()` / `focused_editor_mut()` in `src/ui/panels/tabs/ai_chat/mod.rs` resolves `General` + `active_editor_tab_idx()` to that tab's `DocumentPane`, falling back to Central whenever the PDF or Markdown tab is active.
-  - Selections, `document_context`, cursor-paragraph fallback (`Grammar` without selection), toolbar `Grammar Check (Ctrl+I)`, quick-tool `can_run`, and `↻ Rerun` all read from the focused editor pane.
+  - Selections, `document_context`, cursor-paragraph fallback (`Grammar` without selection), toolbar `Grammar Check (Ctrl+I)`, quick-tool `can_run`, and `Rerun` all read from the focused editor pane.
   - Card `Jump` (`actions.trigger_jump`) matches `SelectionContext::file_path` against open General Editor tabs and Central, preferring the focused pane if the same file is open in split view.
 - **Input Metadata:**
   - `SelectionContext` (`src/ai/mod.rs`): `file_path`, `start_idx`, `end_idx`, `start_line`, `end_line`, and `text`. Stored on `ChatEntry::selection` for display (`line_label()`) and `Jump`. Note: it does not record the originating pane (`Central` vs `General`).
-  - `document_context` (`AgentRequest` in `src/ai/agent.rs`): Ephemeral `(snapshot, start_idx, end_idx, is_selection)` tuple (`true` → `[SELECTED]`, `false` → `[CURSOR]`). Not persisted on `ChatEntry`; `↻ Rerun` rebuilds it from the currently focused pane.
+  - `document_context` (`AgentRequest` in `src/ai/agent.rs`): Ephemeral `(snapshot, start_idx, end_idx, is_selection)` tuple (`true` → `[SELECTED]`, `false` → `[CURSOR]`). Not persisted on `ChatEntry`; `Rerun` rebuilds it from the currently focused pane.
 - **Output & Telemetry Metadata (`ChatEntry` in `src/ai/chat.rs`):**
   - Replay/routing: `job_id`, `user_message`, `action_label`, `tool_name`, `selection`, `memory_user_prompt`, `in_memory`, `status`, `timestamp`.
   - Outputs & trace: `turns: Vec<TurnOutput>` (`turn`, `thinking`, `content`), `response_text`, `steps: Vec<AgentStep>` (`turn`, `kind`, `summary`, `detail`, `previews`, `duration_ms`, `prompt_tokens`, `completion_tokens`), and `usage: TokenUsage` (`prompt_tokens`, `completion_tokens`, `total_duration_ms`, `load_duration_ms`, `eval_duration_ms`, `turns_used`, `model`, `endpoint`).

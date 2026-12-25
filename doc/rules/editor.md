@@ -1,6 +1,6 @@
 # Subsystem Rules: Virtualized Code Editor (`src/editor/`)
 
-Agents modifying `src/editor/` or `src/ui/panels/central.rs` must follow these rules:
+Agents modifying `src/editor/`, `src/ui/panels/central.rs`, `src/ui/panels/document_pane.rs`, or editor tabs in `src/ui/panels/general.rs` must follow these rules:
 
 1. **Never Call `flat_text()` on Per-Frame or Keystroke Paths:**
    - `VirtualCodeEditor::flat_text()` materializes `rope.to_string()` and is strictly reserved for explicit on-demand operations (Save, Send-to-AI, Ctrl+F full search, SyncTeX inverse lookup).

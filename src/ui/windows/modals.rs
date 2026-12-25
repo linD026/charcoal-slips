@@ -332,7 +332,7 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("Clear").strong().code());
                             ui.label("in Chat for");
                             ui.label(egui::RichText::new("Clear Chat Only").strong().code());
-                            ui.label("(default),");
+                            ui.label(",");
                             ui.label(egui::RichText::new("Clear DB Only").strong().code());
                             ui.label(", or");
                             ui.label(egui::RichText::new("Clear All").strong().code());

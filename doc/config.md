@@ -6,7 +6,7 @@ Hardcoded `egui` visuals have been entirely replaced by a highly configurable JS
 * **Visual Scoping (The "Translucent Conflict"):** Setting a global transparent selection background makes text highlighting beautiful but renders the File Tree selection invisible in Light Mode. 
     * *Global Scope:* The app applies a solid `ui_selection_bg` globally for the file tree and menus.
     * *Local Scope:* Directly before rendering the `TextEdit`, the app calls `ui.visuals_mut()` to temporarily override the selection background with the translucent `editor_selection_bg`.
-* **Borrow-Safe Rendering Extraction:** Because `egui` requires mutable access to text buffers, passing configuration colors dynamically can trigger `E0500` / `E0502` borrow panics. The architecture resolves this by extracting and `.clone()`-ing the required `SyntaxTheme` and `TerminalTheme` values at the top of the render functions, cleanly dropping the read-lock on `self.config` before mutable UI building begins.
+* **Borrow-Safe Rendering Extraction:** Because `egui` requires mutable access to text buffers, passing configuration colors dynamically can trigger `E0500` / `E0502` borrow panics. The architecture avoids this by extracting/cloning the required theme values at the top of render functions (e.g., Central) or split-borrowing non-overlapping fields (e.g., General Editor tabs in `src/ui/panels/general.rs`) before mutable UI building begins.
 
 ### Part II: Configuration Schema (`CCslipsConfig` in `src/config.rs`)
 

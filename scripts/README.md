@@ -1,12 +1,12 @@
 # Scripts
 
-## Setup the remote serever with Ollama 
+## Setup the remote server with Ollama 
 
 **1. Run remote server alongside local server (avoids port collisions):**
 If your local Ollama is using `11434`, map the remote server to `11435`.
 
 ```bash
-./setup_server.sh remote -r machine01 -lp 11435 -rp 11434
+./scripts/setup_server.sh remote -r machine01 -lp 11435 -rp 11434
 
 ```
 
@@ -15,14 +15,14 @@ If your local Ollama is using `11434`, map the remote server to `11435`.
 **2. Tear down the specific tunnel:**
 
 ```bash
-./setup_server.sh local -lp 11435
+./scripts/setup_server.sh local -lp 11435
 
 ```
 
 **3. Standard override (if local Ollama is offline):**
 
 ```bash
-./setup_server.sh remote -r machine02
+./scripts/setup_server.sh remote -r machine02
 
 ```
 
@@ -31,21 +31,21 @@ If your local Ollama is using `11434`, map the remote server to `11435`.
 1. **Basic Connection Test:**
 Tests the default port (`11434`) to see if the server responds and lists its available models.
 ```bash
-./test_remote.sh
+./scripts/test_remote.sh
 
 ```
 
 2. **Test a Custom Port:**
 If you tunneled the remote server to `11435` in the previous step, test that specific port:
 ```bash
-./test_remote.sh -p 11435
+./scripts/test_remote.sh -p 11435
 
 ```
 
 3. **Test Actual AI Generation:**
 Add the `-g` flag to actually send a test prompt to the first model it finds on the remote server to prove the AI can process requests.
 ```bash
-./test_remote.sh -p 11435 -g
+./scripts/test_remote.sh -p 11435 -g
 
 ```
 

@@ -3,7 +3,7 @@
 The Search engine is driven by a centralized `SearchState` struct. It treats the text buffer as the ultimate source of truth, heavily recalculating state upon any mutation to prevent "Index Shift" bugs.
 
 * **The Unicode Byte-to-Char Fix:** Rust’s native `String::find()` returns byte indices. However, `egui::text::CCursor` requires character indices. To prevent the editor from crashing or misaligning when encountering multi-byte characters (emojis, em-dashes), the engine implements an $O(n)$ sliding window to strictly map byte positions to character counts before storing them in the `matches` vector.
-* **"Search-on-Enter" vs. "Search-on-Type":** To prevent state desynchronization (e.g., replacing a word that no longer matches the text box), modifying the Find input instantly raises a `query_modified` flag, clears the cache, and locks all Replace buttons. The engine only executes when the `Enter` key yields focus.
+* **"Search-on-Enter" vs. "Search-on-Type":** To prevent state desynchronization (e.g., replacing a word that no longer matches the text box), modifying the Find input instantly raises a `query_modified` flag, clears the cache, and locks all Replace buttons. Execution runs when the `Enter` key yields focus, when clicking `Search`, or automatically when toggling `All Files`.
 * **The "Safe Advance" Mutation Logic:** Replacing text fundamentally alters the array length and positioning. When a replacement occurs:
     1.  The engine edits the live buffer.
     2.  It re-runs `perform_search` from scratch to rebuild perfectly accurate indices.

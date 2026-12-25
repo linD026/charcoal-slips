@@ -12,7 +12,7 @@ Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat/`, `src/ui/windows/conte
    - Only Chat requests (General Chat and Contextual Chat) read from or append to `ConversationMemory` (`src/ai/pmm/memory.rs`).
    - Persist `ConversationMemory` (and optional `pmm_compression` checkpoint) to `.ccslips/ccslips.db` (`src/ai/pmm/db.rs`) on app exit **only** when `!memory.is_empty()` (never wipe saved rows when closing with empty PMM).
    - Hybrid compression (`src/ai/pmm/compress.rs`) must never delete or mutate original `ChatState::entries` or `pmm_messages` rows; send `memory.effective_history()` to models while keeping raw history intact for UI and DB.
-   - Prompt-only tools with `stateless_by_default == true` (e.g., `Ctrl+I` `grammar`) bypass PMM and expose a manual `+ Add to Memory` button on the completed card.
+   - Completed stateless cards (`!entry.in_memory`) bypass PMM and expose a manual `+ Add to Memory` button in the Assistant header.
    - `rerun_entry` drops and replaces the target entry in-place in both `ChatState::entries` and `ConversationMemory` (via `rebuild_memory()`).
    - `AgentContext::with_history` must explicitly mark `[Conversation History]` and `[Current Request]` and protect both `system` (index `0`) and `current_user_idx` during `trim_to_budget()`.
    - Combine tool output and `[Next Step Guideline]` into one structured `assistant` message for native Ollama `/api/chat` (no synthetic `user` turn), or a `role: "tool"` message with matching `tool_call_id` for OpenAI-compatible `/chat/completions`.

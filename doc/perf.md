@@ -42,5 +42,5 @@ The `perf` subsystem provides low-overhead, disjoint frame and burst profiling f
 ## Right Panel UI (`src/ui/panels/tabs/perf.rs`)
 
 - Tab `RightTab::Perf` (`⚡ Perf`) in `src/ui/panels/right.rs`.
-- Starts paused by default (`ENABLED = false`) so no profiler overhead is incurred until the user clicks `▶ Start` or `⚡ Capture Burst (120f)`.
-- While recording, renders only `⏸ Pause` so the Perf UI itself stays minimal; once paused, reveals `▶ Start`, `⚡ Capture Burst (120f)`, `Reset`, `Export data` (copies Markdown table to clipboard), the view selector (`All Frames` | `Edit Only` | `Rolling 120`), and the grouped metrics table (throttled at `250 ms` / 4 Hz).
+- Starts paused by default (`ENABLED = false`) so no profiler overhead is incurred until the user clicks `Start` or `⚡ Capture Burst (120f)`.
+- While recording, renders only `Pause` so the Perf UI itself stays minimal; once paused, reveals `Start`, `⚡ Capture Burst (120f)`, `Reset`, `Export data` (copies Markdown table to clipboard), the view selector (`All Frames` | `Edit Only` | `Rolling 120`), and the grouped metrics table (throttled at `250 ms` / 4 Hz).

@@ -1,25 +1,22 @@
 # Charcoal Slips
 
-Charcoal Slips (ccslips) is a latex editor with a lightwight agentic system for writing, such as grammar checking.
-It targets to help the user to check the grammar for the writing.
-ccslips provides the basic latex editor features, such as search-replace, syntax highlighting, and autocompletion.
-ccslips allows the user to configure the editor features.
+Charcoal Slips (`ccslips`) is a lightweight LaTeX editor with an integrated agentic assistant for writing and grammar checking.
+It helps users check grammar, inspect workspace files, and navigate LaTeX projects alongside search/replace, syntax highlighting, autocompletion, and built-in PDF preview.
+You can customize themes, build commands, autocomplete templates, and AI endpoints from JSON config or `Settings`.
 
 ## Build
 
-To build ccslips, use the following commands:
+To build `ccslips`, use the following commands:
 
 ```
 cargo build --release
 cp ./target/release/ccslips <your-location>
 ```
 
-## Agentic system
+## Agentic System
 
-ccslips supports a minimal agentic system that is able to fetch the context to check the writing.
-By default, it supports the one-shot and stateless grammar checking skill, while also provide the chat session with basic prompt memory management.
-Moreover, ccslips supports agent memory, subagents, etc, allowing the user to have more customization and efficiency.
-ccslips also support Ollama and OpenAi endpoints, which tested with Gemma 4, Qwen 3.8, and gpt-oss:120b.
+`ccslips` provides a minimal, tool-using agentic workflow with session-scoped conversation memory (PMM), hybrid context compression, persistent workspace memory (`.ccslips/AGENT_MEMORY.md` via the `MainOnly` `memory` tool), read-only workspace tools (`read_file`, `list_dir`), global paragraph indexing (`list_paras`, `grep_para`), bounded parallel sub-agents (`fork_subagents`), and a stateless `grammar` skill.
+It supports Ollama (`/api/chat`) and OpenAI-compatible (`/chat/completions`) endpoints (tested with Gemma 4, Qwen 3.8, and `gpt-oss:120b`).
 
 ## Configuration
 
