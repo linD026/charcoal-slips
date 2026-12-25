@@ -52,6 +52,102 @@ flowchart LR
 | **Prompt-only Tool** (`Ctrl+I` or `Grammar` chip) | Agentic + Workflow Rules + Tool Guidelines | Bypassed (`&[]`) | Stateless by default (`Stateless` pill + manual `+ Add to Memory` button). |
 | **In-Place Rerun** (`Rerun`) | Current `AiConfig` | Prior turns before target index | Replaces old card in-place and calls `rebuild_memory()`. |
 
+## Persistent Project Memory (`memory` Tool / `.ccslips/AGENT_MEMORY.md`)
+
+`memory` (`src/ai/tools/memory.rs`) is an **explicit tool-call only**, `MainOnly` tool backed privately by `<workspace>/.ccslips/AGENT_MEMORY.md`. Its contents are never auto-injected into `messages[0]`, and its backing path and filename are never exposed to the model.
+
+```text
++------------------------------------------------------------------------------+
+|  UI Thread (ai_chat/mod.rs / toolbar.rs)                                     |
+|  ai_workspace_context() -> WorkspaceContext { root, open_buffers }           |
++------------------------------------+-----------------------------------------+
+                                     |
+                                     v
++------------------------------------------------------------------------------+
+|  Main Agent — Plan Phase (src/ai/agent.rs: run_agent_request)                |
+|  SharedWorkspace::new(ws_ctx)  -->  canon_root = canonicalize(root)          |
+|  has_workspace = canon_root.is_some()                                        |
+|                                                                              |
+|  push_unavailable_tools(&mut excl, has_doc, has_workspace)                   |
+|    - !has_workspace  --> excludes "read_file", "list_dir", "memory"          |
+|    - !has_doc        --> excludes "list_paras", "grep_para", "grammar"       |
+|                                                                              |
+|  AgentContext::messages:                                                     |
+|    [0] system : plan_phase_prompt(...) = base + PLAN_PHASE_WORKFLOW          |
+|                 + tool_guidelines_for(Main, None, &excl)                     |
+|                   (usage guideline ONLY — no path, no file contents)         |
+|    [1] system : [Conversation History ...]     (if PMM non-empty)            |
+|    [..]       : prior PMM turns (effective_history())                        |
+|    [k] user   : [Current Request] + user prompt                              |
++------------------------------------+-----------------------------------------+
+                                     |
+                    tool_call: memory({ action, content? })
+                                     v
++------------------------------------------------------------------------------+
+|  Dispatch Guard (src/ai/agent.rs: execute_common_tool)                       |
+|    Main     --> ALLOWED                                                      |
+|    Subagent --> REJECTED ("restricted to MainOnly scope")                    |
++------------------------------------+-----------------------------------------+
+                                     |
+                                     v
++------------------------------------------------------------------------------+
+|  Private Storage Layer (src/ai/tools/memory.rs)                              |
+|    resolve_memory_storage(canon_root): symlink_metadata + canonicalize       |
+|      - rejects symlink escapes / non-dir / non-file with generic messages    |
+|                                                                              |
+|    AgentContext per-run state machine:                                       |
+|      memory_read (false) / memory_read_unchanged (false)                     |
+|      read   -> dedups repeat unchanged reads; UTF-8 safe clip if > cap       |
+|                sets: memory_read=true, memory_read_unchanged=true            |
+|      append -> joins existing + "\n\n" + content; checks <= memory_max_bytes |
+|                atomic write (tmp -> flush -> rename)                         |
+|                keeps memory_read as-is, sets memory_read_unchanged=false     |
+|      write  -> refuses if non-empty exists && !memory_read                   |
+|                checks <= memory_max_bytes; atomic write                      |
+|                sets: memory_read=true, memory_read_unchanged=false           |
+|      clear  -> refuses if non-empty exists && !memory_read                   |
+|                removes file if present                                       |
+|                sets: memory_read=true, memory_read_unchanged=false           |
+|                                                                              |
+|    Disk: <canon_root>/.ccslips/AGENT_MEMORY.md                               |
+|    (also blocked from read_file / list_dir because .ccslips is ignored)      |
++------------------------------------+-----------------------------------------+
+                                     |
+                                     v
++------------------------------------------------------------------------------+
+|  Next Turn (AgentContext::push_tool_result_deferred)                         |
+|    OpenAI /chat/completions : role="tool", tool_call_id="call_{turn}_{i}"    |
+|    Ollama /api/chat         : role="assistant"                               |
+|    Payload: [Tool Output: memory] + [Project Memory ...] + [Next Step ...]   |
++------------------------------------+-----------------------------------------+
+                                     |
+          If Main calls fork_subagents(...)
+                                     v
++------------------------------------------------------------------------------+
+|  Sub-Agents (src/ai/subagent.rs)        |  Join Phase (main agent)           |
+|  - `memory` excluded (`MainOnly`)       |  - messages[0] swapped to          |
+|  - Main copies needed notes into each   |    join_phase_prompt(...)          |
+|    worker's `task_prompt`               |  - `fork_subagents` dropped        |
+|  - Cannot access AGENT_MEMORY.md        |  - `memory` stays available        |
++-----------------------------------------+------------------------------------+
+```
+
+- **Prompt & Schema Privacy:** `memory` exposes only `action` (`"read" | "append" | "write" | "clear"`) and optional `content` (no `path` field). Its `description`, `guideline`, `followup_prompt`, outputs, and error messages omit `.ccslips` and `AGENT_MEMORY.md`, referring only to persistent project memory. `read_file` and `list_dir` independently block `.ccslips/`.
+- **Per-Run Lifecycle & Safety:**
+  - `messages[0]` carries `memory`'s usage guideline only when `has_workspace == true` (0 bytes of saved notes are preloaded); `memory` remains available during `Join` phase after `fork_subagents` completes.
+  - Non-empty existing memory cannot be overwritten (`write`) or deleted (`clear`) until `memory(action="read")` succeeds in the same run. Calling `append` alone does not satisfy the read guard because earlier unseen lines were not loaded.
+  - Consecutive `read` calls with no intervening mutation return `"(already read above; unchanged)"`; any `append`, `write`, or `clear` clears `memory_read_unchanged`.
+  - Writes create `<canon_root>/.ccslips/` if absent, re-verify `canonicalize(dir).starts_with(canon_root)`, flush to `.memory_tmp_<pid>_<nonce>`, and commit via `fs::rename()` (removing the temp file on failure). Externally edited files exceeding `ai.memory_max_bytes` are clipped safely on a UTF-8 boundary via `read_file::truncate_utf8_bytes()`.
+
+| Aspect | `memory` tool (`.ccslips/AGENT_MEMORY.md`) | PMM (`ConversationMemory` / `.ccslips/ccslips.db`) |
+| --- | --- | --- |
+| **Control** | Main agent explicitly via tool calls (human-editable file) | App automatically (chat history + hybrid compression) |
+| **Sent every request?** | No — only when `memory(action="read")` is called | Yes — `effective_history()` on stateful Chat turns |
+| **Storage location** | `<workspace>/.ccslips/AGENT_MEMORY.md` (per workspace) | App's `.ccslips/ccslips.db` (`pmm_messages` + `pmm_compression`) |
+| **Affected by Chat `Clear`?** | No — survives `Clear Chat Only`, `Clear DB Only`, and `Clear All` | Yes |
+| **Sub-agent access** | None (`MainOnly`; main copies notes into `task_prompt`) | None |
+| **Size bound** | `ai.memory_max_bytes` (default `16384` bytes) | `pmm_max_messages` / `pmm_max_chars` + 80% auto-compress |
+
 ## UI Components & Rendering
 
 - **Chat Panel (`src/ui/panels/tabs/ai_chat/{mod,cards}.rs`):**
