@@ -8,10 +8,13 @@ mod cards;
 
 use crate::CCslipsApp;
 use crate::ai::SelectionContext;
-use crate::ai::chat::{refresh_models, rerun_entry, run_tool, send_chat_message};
+use crate::ai::chat::{
+    compress_pmm_memory, refresh_models, rerun_entry, run_tool, send_chat_message,
+};
 use crate::ai::endpoints::ollama::ThinkMode;
+use crate::ai::pmm::memory::AUTO_COMPRESS_PCT;
 use crate::ai::tools::chip_tools;
-use crate::ui::theme::{UiPalette, pill_badge_tip};
+use crate::ui::theme::UiPalette;
 use eframe::egui;
 
 /// Actions emitted by rendered chat cards and executed after the scroll loop borrows end.
@@ -419,21 +422,53 @@ impl CCslipsApp {
 
                             ui.add_space(4.0);
 
-                            // Row 2: PMM pill + Clear / Tools.
+                            // Row 2: Clickable PMM/Context pill + Clear menu + Tools.
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                let pmm_fg = if self.chat.memory.is_empty() {
+                                let usage = self.chat.context_usage(&self.config.ai);
+                                let pmm_fg = if self.chat.is_compressing {
+                                    palette.info
+                                } else if usage.usage_pct >= AUTO_COMPRESS_PCT as f32 {
+                                    palette.warn
+                                } else if self.chat.memory.compressed_summary().is_some() {
+                                    palette.succ
+                                } else if self.chat.memory.is_empty() {
                                     palette.muted
                                 } else {
                                     palette.info
                                 };
-                                pill_badge_tip(
-                                    ui,
-                                    &format!("PMM: {} msg", self.chat.memory.len()),
-                                    pmm_fg,
-                                    true,
-                                    "Session conversation memory attached to Chat requests (bypassed by stateless tools like Grammar).",
-                                );
+                                let pmm_label = if self.chat.is_compressing {
+                                    "PMM: compacting...".to_string()
+                                } else if self.chat.memory.compressed_summary().is_some() {
+                                    format!(
+                                        "PMM: {}* · {:.0}%",
+                                        self.chat.memory.len(),
+                                        usage.usage_pct
+                                    )
+                                } else {
+                                    format!(
+                                        "PMM: {} · {:.0}%",
+                                        self.chat.memory.len(),
+                                        usage.usage_pct
+                                    )
+                                };
+                                let pmm_resp = ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(pmm_label).color(pmm_fg),
+                                        )
+                                        .small(),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Estimated context: {:.1}% of {} tokens (auto-compact at {}%).\n\
+                                         Click to open Context & Compression details (* = compressed summary active).",
+                                        usage.usage_pct,
+                                        crate::ai::pmm::memory::format_tokens(usage.limit_tokens),
+                                        AUTO_COMPRESS_PCT,
+                                    ));
+                                if pmm_resp.clicked() {
+                                    self.chat.show_context_window = !self.chat.show_context_window;
+                                }
                                 egui::ComboBox::from_id_source("ai_chat_clear_menu")
                                     .selected_text("Clear")
                                     .width(58.0)
@@ -624,6 +659,28 @@ impl CCslipsApp {
                         ui.ctx().clone(),
                     );
                 }
+            }
+
+            let can_compress =
+                !self.chat.is_compressing && !self.chat.memory.uncompressed_messages().is_empty();
+            let comp_label = if self.chat.is_compressing {
+                "Compressing..."
+            } else {
+                "Compress"
+            };
+            if ui
+                .add_enabled(can_compress, egui::Button::new(comp_label))
+                .on_hover_text(
+                    "Hybrid compress all current PMM messages into one summary checkpoint (original chat & DB remain intact)",
+                )
+                .clicked()
+            {
+                compress_pmm_memory(
+                    &mut self.chat,
+                    self.config.ai.clone(),
+                    self.tx_ai.clone(),
+                    ui.ctx().clone(),
+                );
             }
         });
 

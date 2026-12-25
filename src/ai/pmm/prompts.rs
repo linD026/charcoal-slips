@@ -72,6 +72,14 @@ pub fn final_turn_nudge() -> &'static str {
     "Tool call limit reached. You must emit a non-empty final user-facing output/result now based on the tool outputs and context gathered so far."
 }
 
+/// System prompt for the PMM `Compression` tool that condenses chat history into one summary.
+pub fn compression_system_prompt() -> &'static str {
+    "You are compressing prior conversation history into a concise, factual context checkpoint.\n\
+Summarize the key user goals, decisions, constraints, LaTeX macros/labels/file paths, errors resolved, and any open next steps.\n\
+Merge any existing `[Compressed Conversation Summary]` with the new messages into one unified summary.\n\
+Do not invent facts, do not include greetings, and keep the summary compact (bullet points preferred)."
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

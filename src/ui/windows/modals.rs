@@ -325,7 +325,11 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("Clear DB Only").strong().code());
                             ui.label(", or");
                             ui.label(egui::RichText::new("Clear All").strong().code());
-                            ui.label("(.ccslips/ccslips.db).");
+                            ui.label("(.ccslips/ccslips.db). Click");
+                            ui.label(egui::RichText::new("PMM").strong().code());
+                            ui.label("for the context usage grid and use");
+                            ui.label(egui::RichText::new("Compress").strong().code());
+                            ui.label("for hybrid PMM compression (auto-runs at 80% of num_ctx).");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("2.").strong());

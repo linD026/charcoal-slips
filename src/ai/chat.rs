@@ -1,12 +1,15 @@
 //! Chat session state, prompt routing, PMM boundary enforcement, in-place rerun,
 //! and Ollama model discovery.
 
-use crate::ai::agent::{AgentRequest, run_agent_request};
+use crate::ai::agent::{ActiveClient, AgentRequest, run_agent_request};
 use crate::ai::endpoints::ollama::{OllamaClient, OllamaMessage};
 use crate::ai::endpoints::openai::OpenAiClient;
-use crate::ai::pmm::memory::ConversationMemory;
-use crate::ai::pmm::prompts::build_user_prompt;
-use crate::ai::tools::ToolSpec;
+use crate::ai::pmm::compress::build_filtered_context;
+use crate::ai::pmm::memory::{ContextUsageBreakdown, ConversationMemory, estimate_tokens};
+use crate::ai::pmm::prompts::{
+    build_chat_system_prompt, build_user_prompt, compression_system_prompt,
+};
+use crate::ai::tools::{ToolSpec, tool_guidelines_block};
 use crate::ai::{AgentStep, AiEvent, AiStatus, SelectionContext, TokenUsage, TurnOutput};
 use crate::config::AiConfig;
 use eframe::egui;
@@ -137,6 +140,9 @@ pub struct ChatState {
     pub models_loading: bool,
     pub models_error: Option<String>,
     pub is_generating: bool,
+    pub is_compressing: bool,
+    pub compression_error: Option<String>,
+    pub show_context_window: bool,
 }
 
 impl ChatState {
@@ -305,7 +311,58 @@ impl ChatState {
                     }
                 }
             }
+            AiEvent::CompressionFinished {
+                summary,
+                strategy,
+                covered_count,
+                fallback_error,
+            } => {
+                self.is_compressing = false;
+                if summary.trim().is_empty() {
+                    let msg = fallback_error
+                        .unwrap_or_else(|| "Compression returned empty summary".to_string());
+                    self.compression_error = Some(msg.clone());
+                    Some((true, format!("[AI] Compression failed: {}", msg)))
+                } else {
+                    self.memory
+                        .set_compression(summary, covered_count, &strategy);
+                    self.compression_error = fallback_error.clone();
+                    let note = if let Some(ref err) = fallback_error {
+                        format!(
+                            "[AI] Compressed {} msg via extractive fallback (LLM error: {})",
+                            covered_count, err
+                        )
+                    } else {
+                        format!(
+                            "[AI] Compressed {} PMM message(s) ({})",
+                            covered_count, strategy
+                        )
+                    };
+                    Some((fallback_error.is_some(), note))
+                }
+            }
         }
+    }
+
+    /// Computes estimated per-category context usage against `config.num_ctx`.
+    pub fn context_usage(&self, config: &AiConfig) -> ContextUsageBreakdown {
+        let sys_prompt = build_chat_system_prompt(&config.system_prompt, None, false);
+        let sys_tools = tool_guidelines_block();
+        let tool_tokens: usize = self
+            .entries
+            .iter()
+            .filter(|e| e.in_memory)
+            .flat_map(|e| e.steps.iter())
+            .filter(|s| s.kind == crate::ai::AgentStepKind::Tool)
+            .map(|s| estimate_tokens(&s.detail))
+            .sum();
+        ContextUsageBreakdown::compute(
+            &self.memory,
+            &sys_prompt,
+            &sys_tools,
+            tool_tokens,
+            config.num_ctx,
+        )
     }
 
     /// Manually inserts a completed stateless entry's prompt and response into PMM history.
@@ -327,15 +384,31 @@ impl ChatState {
         self.entries.shrink_to(0);
         self.memory.clear();
         self.is_generating = false;
+        self.compression_error = None;
     }
 
-    /// Rebuilds PMM history in chronological order from completed `in_memory` entries.
+    /// Rebuilds PMM history in chronological order from completed `in_memory` entries,
+    /// preserving any active compression checkpoint if it still fits within the rebuilt history.
     pub fn rebuild_memory(&mut self) {
+        let prior_summary = self.memory.compressed_summary().map(str::to_string);
+        let prior_count = self.memory.compressed_count();
+        let prior_strategy = self.memory.compression_strategy().map(str::to_string);
+
         self.memory = build_memory_from_entries(
             &self.entries,
             self.memory.max_messages,
             self.memory.max_chars,
         );
+        if let Some(summary) = prior_summary
+            && prior_count > 0
+            && prior_count <= self.memory.len()
+        {
+            self.memory.set_compression(
+                summary,
+                prior_count,
+                prior_strategy.as_deref().unwrap_or("hybrid-llm"),
+            );
+        }
     }
 
     /// Approximate heap bytes for `RightTab::Monitor` (entries + PMM + model list).
@@ -412,7 +485,7 @@ pub fn send_chat_message(
 ) {
     chat.memory
         .update_limits(config.pmm_max_messages, config.pmm_max_chars);
-    let history = chat.memory.messages().to_vec();
+    let history = chat.memory.effective_history();
     dispatch_request(
         config,
         history,
@@ -446,7 +519,7 @@ pub fn run_tool(
         .update_limits(config.pmm_max_messages, config.pmm_max_chars);
     let stateful = !tool.stateless_by_default;
     let history = if stateful {
-        chat.memory.messages().to_vec()
+        chat.memory.effective_history()
     } else {
         Vec::new()
     };
@@ -563,6 +636,74 @@ fn dispatch_request(
         tx,
         egui_ctx,
     );
+}
+
+/// Runs hybrid two-stage compression over all current PMM messages (leaving original Chat
+/// timeline cards and `.ccslips/ccslips.db` rows completely untouched).
+///
+/// Stage 1 filters out redundant tool boilerplate/system prompts/long excerpts and prepares
+/// an extractive fallback digest; Stage 2 summarizes the filtered text with `Think: Off` and
+/// `tools: None`, falling back to Stage 1's digest if the endpoint call fails.
+pub fn compress_pmm_memory(
+    chat: &mut ChatState,
+    mut config: AiConfig,
+    tx: Sender<AiEvent>,
+    egui_ctx: egui::Context,
+) {
+    if chat.is_compressing || chat.memory.uncompressed_messages().is_empty() {
+        return;
+    }
+
+    let prior_summary = chat.memory.compressed_summary().map(str::to_string);
+    let covered_count = chat.memory.len();
+    let uncompressed = chat.memory.uncompressed_messages().to_vec();
+    let filtered = build_filtered_context(prior_summary.as_deref(), &uncompressed);
+
+    // Keep summarization fast and inexpensive (no thinking tokens or tool schemas).
+    config.think = false;
+    config.think_effort = "off".to_string();
+    chat.is_compressing = true;
+    chat.compression_error = None;
+    egui_ctx.request_repaint();
+
+    thread::spawn(move || {
+        let msgs = [
+            OllamaMessage::with_role_and_content("system", compression_system_prompt()),
+            OllamaMessage::with_role_and_content("user", filtered.llm_input),
+        ];
+
+        let llm_res = ActiveClient::from_config(&config)
+            .and_then(|client| client.chat_stream(&msgs, None, |_think, _content| {}));
+
+        let (summary, strategy, fallback_error) = match llm_res {
+            Ok(resp) => {
+                let text = resp.message.content.unwrap_or_default();
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    (
+                        filtered.extractive_fallback,
+                        "extractive-fallback".to_string(),
+                        Some("LLM returned empty summary; used extractive digest.".to_string()),
+                    )
+                } else {
+                    (trimmed.to_string(), "hybrid-llm".to_string(), None)
+                }
+            }
+            Err(err) => (
+                filtered.extractive_fallback,
+                "extractive-fallback".to_string(),
+                Some(err.to_string()),
+            ),
+        };
+
+        let _ = tx.send(AiEvent::CompressionFinished {
+            summary,
+            strategy,
+            covered_count,
+            fallback_error,
+        });
+        egui_ctx.request_repaint();
+    });
 }
 
 /// Queries available models on a background thread (`/api/tags` for Ollama, `/models` for

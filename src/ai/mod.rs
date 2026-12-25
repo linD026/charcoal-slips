@@ -275,4 +275,10 @@ pub enum AiEvent {
     ModelsLoaded {
         models: Result<Vec<String>, String>,
     },
+    CompressionFinished {
+        summary: String,
+        strategy: String,
+        covered_count: usize,
+        fallback_error: Option<String>,
+    },
 }

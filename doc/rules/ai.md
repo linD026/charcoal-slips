@@ -10,7 +10,8 @@ Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat.rs`, `src/ui/windows/too
    - Keep `tool_call_id` / `role: "tool"` for OpenAI-compatible tool turns and never log API keys or `Authorization` headers.
 2. **Strict PMM Memory Boundary & Explicit Context Framing:**
    - Only Chat requests (General Chat and Contextual Chat) read from or append to `ConversationMemory` (`src/ai/pmm/memory.rs`).
-   - Persist `ConversationMemory` to `.ccslips/ccslips.db` (`src/ai/pmm/db.rs`) on app exit **only** when `!memory.is_empty()` (never wipe saved rows when closing with empty PMM).
+   - Persist `ConversationMemory` (and optional `pmm_compression` checkpoint) to `.ccslips/ccslips.db` (`src/ai/pmm/db.rs`) on app exit **only** when `!memory.is_empty()` (never wipe saved rows when closing with empty PMM).
+   - Hybrid compression (`src/ai/pmm/compress.rs`) must never delete or mutate original `ChatState::entries` or `pmm_messages` rows; send `memory.effective_history()` to models while keeping raw history intact for UI and DB.
    - Prompt-only tools with `stateless_by_default == true` (e.g., `Ctrl+I` `grammar`) bypass PMM and expose a manual `+ Add to Memory` button on the completed card.
    - `rerun_entry` drops and replaces the target entry in-place in both `ChatState::entries` and `ConversationMemory` (via `rebuild_memory()`).
    - `AgentContext::with_history` must explicitly mark `[Conversation History]` and `[Current Request]` and protect both `system` (index `0`) and `current_user_idx` during `trim_to_budget()`.

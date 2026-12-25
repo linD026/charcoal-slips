@@ -37,20 +37,20 @@ pub struct AgentRequest {
     pub egui_ctx: egui::Context,
 }
 
-enum ActiveClient {
+pub(crate) enum ActiveClient {
     Ollama(OllamaClient),
     OpenAi(OpenAiClient),
 }
 
 impl ActiveClient {
-    fn from_config(config: &AiConfig) -> Result<Self, OllamaError> {
+    pub(crate) fn from_config(config: &AiConfig) -> Result<Self, OllamaError> {
         match config.api_format {
             AiApiFormat::Ollama => OllamaClient::from_config(config).map(Self::Ollama),
             AiApiFormat::OpenAi => OpenAiClient::from_config(config).map(Self::OpenAi),
         }
     }
 
-    fn chat_stream<F>(
+    pub(crate) fn chat_stream<F>(
         &self,
         messages: &[OllamaMessage],
         tools: Option<&[serde_json::Value]>,

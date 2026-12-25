@@ -18,6 +18,13 @@ CREATE TABLE IF NOT EXISTS pmm_messages (
     thinking   TEXT,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pmm_compression (
+    id               INTEGER PRIMARY KEY CHECK (id = 1),
+    summary          TEXT NOT NULL,
+    compressed_count INTEGER NOT NULL,
+    strategy         TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
 ";
 
 fn open_db(db_path: &Path) -> Result<Connection, String> {
@@ -63,6 +70,17 @@ pub fn save_pmm_if_non_empty(db_path: &Path, memory: &ConversationMemory) -> Res
         }
     }
 
+    tx.execute("DELETE FROM pmm_compression", [])
+        .map_err(|e| format!("Failed to clear old PMM compression: {}", e))?;
+    if let Some(summary) = memory.compressed_summary() {
+        let strategy = memory.compression_strategy().unwrap_or("hybrid-llm");
+        tx.execute(
+            "INSERT INTO pmm_compression (id, summary, compressed_count, strategy, updated_at) VALUES (1, ?1, ?2, ?3, ?4)",
+            params![summary, memory.compressed_count() as i64, strategy, now],
+        )
+        .map_err(|e| format!("Failed to insert PMM compression: {}", e))?;
+    }
+
     tx.commit()
         .map_err(|e| format!("Failed to commit PMM save: {}", e))?;
     Ok(true)
@@ -99,10 +117,22 @@ pub fn load_pmm(db_path: &Path, memory: &mut ConversationMemory) -> Result<usize
         memory.push_message(msg);
         count += 1;
     }
+
+    let comp: Option<(String, i64, String)> = conn
+        .query_row(
+            "SELECT summary, compressed_count, strategy FROM pmm_compression WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .ok();
+    if let Some((summary, covered, strategy)) = comp {
+        memory.set_compression(summary, covered.max(0) as usize, &strategy);
+    }
+
     Ok(count)
 }
 
-/// Permanently deletes all saved PMM rows from `db_path`.
+/// Permanently deletes all saved PMM rows and compression state from `db_path`.
 ///
 /// Returns `Ok(0)` when `db_path` does not yet exist (never creates an empty DB file).
 pub fn clear_pmm(db_path: &Path) -> Result<usize, String> {
@@ -111,6 +141,7 @@ pub fn clear_pmm(db_path: &Path) -> Result<usize, String> {
     }
 
     let conn = open_db(db_path)?;
+    let _ = conn.execute("DELETE FROM pmm_compression", []);
     conn.execute("DELETE FROM pmm_messages", [])
         .map_err(|e| format!("Failed to clear PMM rows: {}", e))
 }
@@ -130,6 +161,7 @@ mod tests {
 
         let mut mem = ConversationMemory::new(10, 4096);
         mem.push_turn("Hello".into(), "Hi there!".into());
+        mem.set_compression("User greeted assistant.".into(), 2, "hybrid-llm");
         assert_eq!(save_pmm_if_non_empty(&db_path, &mem).unwrap(), true);
         assert!(db_path.exists());
 
@@ -140,6 +172,12 @@ mod tests {
         let loaded = load_pmm(&db_path, &mut restored).unwrap();
         assert_eq!(loaded, 2);
         assert_eq!(restored.len(), 2);
+        assert_eq!(
+            restored.compressed_summary(),
+            Some("User greeted assistant.")
+        );
+        assert_eq!(restored.compressed_count(), 2);
+        assert_eq!(restored.compression_strategy(), Some("hybrid-llm"));
         assert_eq!(restored.messages()[0].role, "user");
         assert_eq!(restored.messages()[0].content.as_deref(), Some("Hello"));
         assert_eq!(restored.messages()[1].role, "assistant");

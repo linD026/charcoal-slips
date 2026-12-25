@@ -310,11 +310,35 @@ impl eframe::App for CCslipsApp {
         }
 
         while let Ok(ai_evt) = self.rx_ai.try_recv() {
+            let is_done = matches!(
+                ai_evt,
+                ai::AiEvent::Finished {
+                    status: ai::AiStatus::Done,
+                    ..
+                }
+            );
             if let Some((is_err, msg)) = self.chat.handle_event(ai_evt) {
                 self.append_log(&msg);
                 if is_err && msg.contains("Failed:") {
                     self.config.ui.show_right_panel = true;
                     self.active_right_tab = RightTab::Chat;
+                }
+            }
+            if is_done && !self.chat.is_compressing {
+                let usage = self.chat.context_usage(&self.config.ai);
+                let has_uncompressed = !self.chat.memory.uncompressed_messages().is_empty();
+                if usage.should_auto_compress(has_uncompressed) {
+                    ai::chat::compress_pmm_memory(
+                        &mut self.chat,
+                        self.config.ai.clone(),
+                        self.tx_ai.clone(),
+                        ctx.clone(),
+                    );
+                    self.append_log(&format!(
+                        "[AI] Auto-compressing PMM context ({:.1}% of {} tokens)",
+                        usage.usage_pct,
+                        ai::pmm::memory::format_tokens(usage.limit_tokens)
+                    ));
                 }
             }
         }
@@ -417,6 +441,7 @@ impl eframe::App for CCslipsApp {
         // Render Floating Overlays (Always Last!)
         self.render_help_window(ctx);
         self.render_tools_window(ctx);
+        self.render_context_window(ctx);
         self.render_settings_window(ctx);
         self.render_search_window(ctx);
         self.render_file_operation_modal(ctx);
