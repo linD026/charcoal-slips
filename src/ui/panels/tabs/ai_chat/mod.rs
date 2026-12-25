@@ -450,8 +450,9 @@ impl CCslipsApp {
 
                             ui.add_space(4.0);
 
-                            // Row 2: Clickable PMM/Context pill + Clear menu + Tools.
-                            ui.horizontal(|ui| {
+                            // Row 2: Clickable PMM/Context pill + Clear menu + Tools + Memory.
+                            let mut open_memory_path: Option<std::path::PathBuf> = None;
+                            ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 let usage = self.chat.context_usage(
                                     &self.config.ai,
@@ -552,7 +553,46 @@ impl CCslipsApp {
                                 {
                                     self.show_tools_window = !self.show_tools_window;
                                 }
+                                let wd = self.config.build.working_directory.trim();
+                                let (mem_path, mem_size) = if wd.is_empty() {
+                                    (None, None)
+                                } else {
+                                    let root = std::path::Path::new(wd);
+                                    (
+                                        Some(crate::ai::tools::memory::agent_memory_path(root)),
+                                        self.chat.agent_memory_size(root),
+                                    )
+                                };
+                                let has_mem = mem_size.is_some_and(|n| n > 0);
+                                let mem_tip = match (mem_path.as_ref(), mem_size) {
+                                    (None, _) => {
+                                        "No workspace directory configured.".to_string()
+                                    }
+                                    (Some(_), Some(bytes)) if bytes > 0 => format!(
+                                        "Open .ccslips/AGENT_MEMORY.md ({} / {}) in General Panel Markdown preview (click Edit to modify).\nLoaded only when the agent calls the memory tool.",
+                                        crate::monitor::format_bytes(
+                                            usize::try_from(bytes).unwrap_or(usize::MAX)
+                                        ),
+                                        crate::monitor::format_bytes(
+                                            self.config.ai.memory_max_bytes
+                                        ),
+                                    ),
+                                    (Some(_), _) => {
+                                        "No saved agent memory yet (.ccslips/AGENT_MEMORY.md).\nCreated when the main agent calls the memory tool."
+                                            .to_string()
+                                    }
+                                };
+                                let mem_resp = ui
+                                    .add_enabled(has_mem, egui::Button::new("Memory"))
+                                    .on_hover_text(&mem_tip)
+                                    .on_disabled_hover_text(&mem_tip);
+                                if mem_resp.clicked() {
+                                    open_memory_path = mem_path;
+                                }
                             });
+                            if let Some(path) = open_memory_path {
+                                self.open_markdown_in_general(path);
+                            }
                         },
                     );
 

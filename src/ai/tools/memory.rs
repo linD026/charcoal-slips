@@ -18,6 +18,11 @@ const MEMORY_DIR_NAME: &str = ".ccslips";
 const MEMORY_FILE_NAME: &str = "AGENT_MEMORY.md";
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// Returns the backing path for persistent agent memory under `workspace_root` (UI/internal only).
+pub(crate) fn agent_memory_path(workspace_root: &Path) -> PathBuf {
+    workspace_root.join(MEMORY_DIR_NAME).join(MEMORY_FILE_NAME)
+}
+
 pub const MEMORY_TOOL: ToolSpec = ToolSpec {
     name: "memory",
     label: "Project Memory",

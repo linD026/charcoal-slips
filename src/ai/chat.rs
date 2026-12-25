@@ -18,10 +18,12 @@ use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
+use std::time::{Duration, Instant};
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -167,6 +169,8 @@ pub struct ChatState {
     pub show_context_window: bool,
     /// Cached estimated token usage so per-frame UI bars avoid re-scanning PMM every frame.
     usage_cache: RefCell<Option<(ContextUsageKey, ContextUsageBreakdown)>>,
+    /// Cached `(byte_len, checked_at)` for `.ccslips/AGENT_MEMORY.md` to avoid per-frame `stat` calls.
+    memory_file_cache: RefCell<Option<(Option<u64>, Instant)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +310,9 @@ impl ChatState {
                 step,
                 usage,
             } => {
+                if step.summary == "memory" {
+                    self.memory_file_cache.borrow_mut().take();
+                }
                 if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
                     entry.steps.push(*step);
                     entry.usage = *usage;
@@ -579,6 +586,25 @@ impl ChatState {
             reapply_compression(&mut self.memory, comp);
         }
         *self.usage_cache.borrow_mut() = None;
+    }
+
+    /// Returns the cached byte length of `.ccslips/AGENT_MEMORY.md` under `workspace_root`,
+    /// refreshing at most every 2 seconds (and immediately after any `memory` tool step).
+    pub fn agent_memory_size(&self, workspace_root: &Path) -> Option<u64> {
+        const TTL: Duration = Duration::from_secs(2);
+        let now = Instant::now();
+        if let Some((size, checked_at)) = *self.memory_file_cache.borrow()
+            && now.duration_since(checked_at) < TTL
+        {
+            return size;
+        }
+        let path = crate::ai::tools::memory::agent_memory_path(workspace_root);
+        let size = std::fs::metadata(&path)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        *self.memory_file_cache.borrow_mut() = Some((size, now));
+        size
     }
 
     fn snapshot_compression(&self) -> Option<(String, usize, String)> {

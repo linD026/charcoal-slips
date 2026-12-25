@@ -405,7 +405,11 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("ToolScope").strong().code());
                             ui.label("and");
                             ui.label(egui::RichText::new("Stateless").strong().code());
-                            ui.label("badges, guideline, follow-up prompt, and JSON schema.");
+                            ui.label("badges, guideline, follow-up prompt, and JSON schema. Click");
+                            ui.label(egui::RichText::new("Memory").strong().code());
+                            ui.label("beside it (enabled when non-empty) to open");
+                            ui.label(egui::RichText::new(".ccslips/AGENT_MEMORY.md").strong().code());
+                            ui.label("in the General Panel Markdown preview.");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("3.").strong());
