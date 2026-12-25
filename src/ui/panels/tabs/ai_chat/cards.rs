@@ -4,6 +4,7 @@
 use super::CardActions;
 use crate::CCslipsApp;
 use crate::ai::chat::ChatEntry;
+use crate::ai::pmm::memory::estimate_tokens;
 use crate::ai::response::{
     ParsedResponse, collect_diff_candidates, parse_assistant_response, pick_best_diff_source,
 };
@@ -13,6 +14,219 @@ use crate::ui::markdown::{MarkdownStyle, render_markdown};
 use crate::ui::theme::{UiPalette, format_duration_ms, pill_badge_tip};
 use eframe::egui;
 use std::time::{Duration, Instant};
+
+/// Number of visual lines shown in the collapsed live streaming thinking box.
+const LIVE_THINK_PREVIEW_LINES: usize = 5;
+/// Maximum visual lines when the live thinking box is expanded (scrollable beyond this).
+const LIVE_THINK_EXPANDED_MAX_LINES: usize = 14;
+
+/// Extracts the trailing snippet of `text` fitting approximately `max_lines` wrapped lines
+/// of `chars_per_line` characters each, scanning backward so large thinking buffers stay fast.
+/// Prepends `"..."` when earlier content is omitted.
+fn tail_preview_for_lines(text: &str, max_lines: usize, chars_per_line: usize) -> String {
+    let trimmed = text.trim_end();
+    if trimmed.is_empty() || max_lines == 0 {
+        return String::new();
+    }
+    let width = chars_per_line.max(16);
+    let mut used_lines = 0usize;
+    let mut start_byte = trimmed.len();
+    let mut truncated = false;
+    let mut offset = trimmed.len();
+
+    for line in trimmed.rsplit('\n') {
+        let line_start = offset - line.len();
+        let line_chars = line.chars().count();
+        let wrapped = line_chars.max(1).div_ceil(width);
+        let remaining = max_lines.saturating_sub(used_lines);
+
+        if wrapped <= remaining {
+            start_byte = line_start;
+            used_lines += wrapped;
+            if used_lines >= max_lines {
+                truncated = line_start > 0;
+                break;
+            }
+        } else {
+            let max_tail_chars = remaining.saturating_mul(width).saturating_sub(4).max(12);
+            let mut slice_byte = offset;
+            for (taken, (rel_idx, _)) in line.char_indices().rev().enumerate() {
+                if taken >= max_tail_chars {
+                    break;
+                }
+                slice_byte = line_start + rel_idx;
+            }
+            // Prefer starting on a word boundary when one sits near the front of the tail window.
+            let candidate = &trimmed[slice_byte..offset];
+            if slice_byte > line_start
+                && let Some(ws_rel) = candidate.find(char::is_whitespace)
+                && ws_rel < candidate.len() / 4
+            {
+                let after_ws = candidate[ws_rel..].trim_start();
+                if !after_ws.is_empty() {
+                    slice_byte = offset - after_ws.len();
+                }
+            }
+            start_byte = slice_byte;
+            truncated = true;
+            break;
+        }
+        if line_start == 0 {
+            break;
+        }
+        // Step past the preceding '\n' byte.
+        offset = line_start - 1;
+    }
+
+    let tail = trimmed[start_byte..].trim_start_matches('\n');
+    if truncated {
+        format!("...{}", tail)
+    } else {
+        tail.to_string()
+    }
+}
+
+/// Renders the fixed-height (5-line) expandable live thinking preview box for one active turn.
+#[allow(clippy::too_many_arguments)]
+fn render_live_thinking_box(
+    ui: &mut egui::Ui,
+    job_id: u64,
+    turn_num: usize,
+    step_in_turn: usize,
+    think_text: &str,
+    started_at: Option<Instant>,
+    palette: &UiPalette,
+) {
+    let toggle_id = egui::Id::new(("ai_live_think_expanded", job_id, turn_num));
+    let mut expanded = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<bool>(toggle_id))
+        .unwrap_or(false);
+
+    let est_tokens = estimate_tokens(think_text);
+    let elapsed_secs = started_at.map_or(0.0, |t| t.elapsed().as_secs_f64());
+    // Tick gently while thinking so elapsed seconds advances even between sparse chunks.
+    if started_at.is_some() {
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+
+    let frame = egui::Frame::none()
+        .fill(palette.subtle_bg)
+        .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+        .rounding(6.0)
+        .inner_margin(6.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            let header_resp = ui
+                .horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    pill_badge_tip(
+                        ui,
+                        "Thinking",
+                        palette.info,
+                        false,
+                        AgentStepKind::Reasoning.description(),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "T{} Step {}  ~{} token · {:.1} s",
+                            turn_num, step_in_turn, est_tokens, elapsed_secs
+                        ))
+                        .monospace()
+                        .strong()
+                        .color(palette.body),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let toggle_label = if expanded {
+                            "[-] Collapse"
+                        } else {
+                            "[+] Expand"
+                        };
+                        ui.label(
+                            egui::RichText::new(toggle_label)
+                                .monospace()
+                                .color(palette.muted),
+                        );
+                    });
+                })
+                .response;
+
+            let header_click = ui
+                .interact(
+                    header_resp.rect,
+                    toggle_id.with("hdr"),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if expanded {
+                    "Click to collapse live thinking to 5 lines"
+                } else {
+                    "Click to expand full live thinking"
+                });
+            if header_click.clicked() {
+                expanded = !expanded;
+            }
+
+            ui.add_space(3.0);
+            let font_id = egui::TextStyle::Monospace.resolve(ui.style());
+            let row_h = ui.fonts(|f| f.row_height(&font_id));
+            let char_w = ui.fonts(|f| f.glyph_width(&font_id, 'x')).max(5.0);
+            let inner_w = ui.available_width().max(80.0);
+            let chars_per_line = (inner_w / char_w).floor().max(16.0) as usize;
+
+            if expanded {
+                let max_h = row_h * LIVE_THINK_EXPANDED_MAX_LINES as f32;
+                egui::ScrollArea::vertical()
+                    .id_source(("ai_live_think_scroll", job_id, turn_num))
+                    .max_height(max_h)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(think_text)
+                                    .monospace()
+                                    .color(palette.muted),
+                            )
+                            .wrap(true),
+                        );
+                    });
+            } else {
+                let fixed_h = row_h * LIVE_THINK_PREVIEW_LINES as f32;
+                let preview =
+                    tail_preview_for_lines(think_text, LIVE_THINK_PREVIEW_LINES, chars_per_line);
+                let body_resp = egui::ScrollArea::vertical()
+                    .id_source(("ai_live_think_preview", job_id, turn_num))
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .enable_scrolling(false)
+                    .min_scrolled_height(fixed_h)
+                    .max_height(fixed_h)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(preview)
+                                    .monospace()
+                                    .color(palette.muted),
+                            )
+                            .wrap(true),
+                        );
+                    })
+                    .inner_rect;
+                let body_click = ui
+                    .interact(body_resp, toggle_id.with("body"), egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Click to expand full live thinking");
+                if body_click.clicked() {
+                    expanded = true;
+                }
+            }
+        });
+    let _ = frame;
+    ui.ctx().data_mut(|d| d.insert_temp(toggle_id, expanded));
+}
 
 /// Returns remaining whole seconds (rounded up) until `resume_at`, or `0` once elapsed.
 fn retry_remaining_secs(resume_at: Instant) -> u64 {
@@ -191,43 +405,27 @@ impl CCslipsApp {
                 self.render_assistant_header(ui, entry, palette, actions);
                 ui.add_space(6.0);
 
-                // 2. Inline live reasoning for the active turn only (moves into Debug Details when done).
-                if let Some((turn_num, think_text)) = live_thinking {
-                    pill_badge_tip(
-                        ui,
-                        &format!("T{} Reasoning (live)", turn_num),
-                        palette.info,
-                        false,
-                        AgentStepKind::Reasoning.description(),
-                    );
-                    ui.add_space(2.0);
-                    egui::Frame::none()
-                        .fill(palette.subtle_bg)
-                        .stroke(egui::Stroke::new(1.0, palette.assistant_border))
-                        .rounding(6.0)
-                        .inner_margin(6.0)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(think_text)
-                                        .monospace()
-                                        .color(palette.muted),
-                                )
-                                .wrap(true),
-                            );
-                        });
-                    ui.add_space(6.0);
-                }
-
-                // 3. Grouped per-turn step outputs inside one Assistant card.
+                // 2. Grouped per-turn step outputs inside one Assistant card, keeping all
+                // non-thinking text visible and placing the fixed-height expandable live
+                // thinking box at its chronological turn position.
+                let live_step_in_turn = live_thinking.map_or(1, |(turn_num, _, _)| {
+                    entry.steps.iter().filter(|s| s.turn == turn_num).count() + 1
+                });
+                let mut rendered_live_think = false;
                 let mut copy_text: Option<String> = None;
                 let mut copy_is_improved = false;
                 if visible_count == 0 {
-                    if entry.status == AiStatus::Running
-                        && live_thinking.is_none()
-                        && entry.active_retry.is_none()
-                    {
+                    if let Some((turn_num, think_text, started_at)) = live_thinking {
+                        render_live_thinking_box(
+                            ui,
+                            entry.job_id,
+                            turn_num,
+                            live_step_in_turn,
+                            think_text,
+                            started_at,
+                            palette,
+                        );
+                    } else if entry.status == AiStatus::Running && entry.active_retry.is_none() {
                         ui.label(
                             egui::RichText::new("Generating response...")
                                 .size(msg_font_size)
@@ -241,6 +439,22 @@ impl CCslipsApp {
                             ui.add_space(6.0);
                             ui.separator();
                             ui.add_space(4.0);
+                        }
+                        if !rendered_live_think
+                            && let Some((think_turn, think_text, started_at)) = live_thinking
+                            && think_turn <= turn_out.turn
+                        {
+                            render_live_thinking_box(
+                                ui,
+                                entry.job_id,
+                                think_turn,
+                                live_step_in_turn,
+                                think_text,
+                                started_at,
+                                palette,
+                            );
+                            ui.add_space(6.0);
+                            rendered_live_think = true;
                         }
                         if multi {
                             pill_badge_tip(
@@ -264,6 +478,22 @@ impl CCslipsApp {
                                 && step_copy.as_deref() != Some(turn_out.content.as_str());
                             copy_text = step_copy;
                         }
+                    }
+                    if !rendered_live_think
+                        && let Some((think_turn, think_text, started_at)) = live_thinking
+                    {
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        render_live_thinking_box(
+                            ui,
+                            entry.job_id,
+                            think_turn,
+                            live_step_in_turn,
+                            think_text,
+                            started_at,
+                            palette,
+                        );
                     }
                 }
 
@@ -953,5 +1183,28 @@ impl CCslipsApp {
                 Some(improved.to_string())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_preview_for_lines_keeps_short_text_and_slices_long_tail_safely() {
+        assert_eq!(
+            tail_preview_for_lines("line 1\nline 2", 5, 40),
+            "line 1\nline 2"
+        );
+
+        let many = "L1\nL2\nL3\nL4\nL5\nL6\nL7\n";
+        let tail = tail_preview_for_lines(many, 5, 40);
+        assert_eq!(tail, "...L3\nL4\nL5\nL6\nL7");
+
+        let long_line = format!("prefix {} suffix", "αβγδεζηθ ".repeat(30));
+        let clipped = tail_preview_for_lines(&long_line, 2, 20);
+        assert!(clipped.starts_with("..."));
+        assert!(clipped.ends_with("suffix"));
+        assert!(clipped.chars().count() <= 45);
     }
 }

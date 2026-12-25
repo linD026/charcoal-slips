@@ -90,9 +90,9 @@ impl ChatEntry {
         self.turns.iter().filter(|t| !t.content.trim().is_empty())
     }
 
-    /// Returns the active turn's live thinking text only if that turn has not yet
-    /// recorded a completed `Reasoning` step (preventing duplicate display across turns).
-    pub fn active_turn_thinking(&self) -> Option<(usize, &str)> {
+    /// Returns the active turn's live thinking text and start timestamp only if that turn
+    /// has not yet recorded a completed `Reasoning` step (preventing duplicate display across turns).
+    pub fn active_turn_thinking(&self) -> Option<(usize, &str, Option<std::time::Instant>)> {
         let turn_out = self
             .turns
             .iter()
@@ -105,7 +105,7 @@ impl ChatEntry {
         if already_logged {
             None
         } else {
-            Some((turn_out.turn, turn_out.thinking.trim()))
+            Some((turn_out.turn, turn_out.thinking.trim(), turn_out.started_at))
         }
     }
 
@@ -210,6 +210,7 @@ impl ChatState {
                     turn: 1,
                     thinking,
                     content: response_text.clone(),
+                    started_at: None,
                 }]
             };
             self.entries.push(ChatEntry {
@@ -256,10 +257,14 @@ impl ChatState {
                     } else {
                         entry.turns.push(TurnOutput {
                             turn,
+                            started_at: Some(std::time::Instant::now()),
                             ..TurnOutput::default()
                         });
                         entry.turns.last_mut().unwrap()
                     };
+                    if slot.started_at.is_none() {
+                        slot.started_at = Some(std::time::Instant::now());
+                    }
                     if !thinking_delta.is_empty() {
                         slot.thinking.push_str(&thinking_delta);
                     }
@@ -279,6 +284,7 @@ impl ChatState {
                     if let Some(slot) = entry.turns.iter_mut().rev().find(|t| t.turn == turn) {
                         slot.thinking.clear();
                         slot.content.clear();
+                        slot.started_at = None;
                     }
                 }
                 None
@@ -315,6 +321,7 @@ impl ChatState {
                             turn: next_turn,
                             thinking: String::new(),
                             content: response_text.clone(),
+                            started_at: None,
                         });
                     }
                     let resp_len = response_text.len();

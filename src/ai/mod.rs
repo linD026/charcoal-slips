@@ -66,6 +66,9 @@ pub struct TurnOutput {
     pub thinking: String,
     /// Accumulated user-facing assistant text for this turn.
     pub content: String,
+    /// Wall-clock timestamp when this turn received its first streaming delta (used for
+    /// the live thinking box's elapsed seconds counter).
+    pub started_at: Option<std::time::Instant>,
 }
 
 impl TurnOutput {
