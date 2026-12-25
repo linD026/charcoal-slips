@@ -18,6 +18,7 @@ cp ./target/release/ccslips <your-location>
 
 ccslips supports a minimal agentic system that is able to fetch the context to check the writing.
 By default, it supports the one-shot and stateless grammar checking skill, while also provide the chat session with basic prompt memory management.
+Moreover, ccslips supports agent memory, subagents, etc, allowing the user to have more customization and efficiency.
 ccslips also support Ollama and OpenAi endpoints, which tested with Gemma 4, Qwen 3.8, and gpt-oss:120b.
 
 ## Configuration
