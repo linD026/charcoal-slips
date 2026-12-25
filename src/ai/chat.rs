@@ -241,10 +241,7 @@ impl ChatState {
                         self.models_error = None;
                         Some((
                             false,
-                            format!(
-                                "[AI] 📦 Loaded {} Ollama model(s)",
-                                self.available_models.len()
-                            ),
+                            format!("[AI] 📦 Loaded {} model(s)", self.available_models.len()),
                         ))
                     }
                     Err(err) => {

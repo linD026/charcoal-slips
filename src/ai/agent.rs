@@ -224,6 +224,20 @@ pub fn run_agent_request(req: AgentRequest) {
                     final_text = reason;
                     status = AiStatus::Failed;
                 }
+            } else if content.trim().is_empty()
+                && resp.message.thinking.as_deref().is_none_or(|t| t.trim().is_empty())
+            {
+                let stop = resp.done_reason.as_deref().unwrap_or("none");
+                let note = format!(
+                    "Endpoint returned empty content ({} output token(s), stop={}). The model may have emitted hidden reasoning or an unsupported chunk format.",
+                    resp.eval_count, stop
+                );
+                emit_step(
+                    AgentStep::new(turn_num, AgentStepKind::Error, "Empty output", note.clone()),
+                    &usage,
+                );
+                final_text = note;
+                status = AiStatus::Failed;
             }
             break;
         }

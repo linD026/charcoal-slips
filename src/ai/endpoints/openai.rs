@@ -449,6 +449,8 @@ struct SseStreamAssembler {
     finish_reason: Option<String>,
     usage: Option<OpenAiUsage>,
     saw_done: bool,
+    /// Unrecognized field names seen under `choices[0].delta` (for diagnosing empty outputs).
+    unknown_delta_keys: Vec<String>,
 }
 
 impl SseStreamAssembler {
@@ -490,7 +492,30 @@ impl SseStreamAssembler {
             {
                 self.finish_reason = Some(reason.to_string());
             }
-            if let Some(delta) = choice.get("delta").filter(|d| !d.is_null()) {
+            // Prefer `delta`, falling back to `message` if a gateway sends a full message chunk.
+            let payload = choice
+                .get("delta")
+                .filter(|d| !d.is_null())
+                .or_else(|| choice.get("message").filter(|m| !m.is_null()));
+            if let Some(delta) = payload {
+                if let Some(obj) = delta.as_object() {
+                    for k in obj.keys() {
+                        if !matches!(
+                            k.as_str(),
+                            "role"
+                                | "content"
+                                | "reasoning_content"
+                                | "reasoning"
+                                | "thinking"
+                                | "tool_calls"
+                                | "refusal"
+                        ) && !self.unknown_delta_keys.iter().any(|existing| existing == k)
+                            && self.unknown_delta_keys.len() < 8
+                        {
+                            self.unknown_delta_keys.push(k.clone());
+                        }
+                    }
+                }
                 if let Some(role) = delta
                     .get("role")
                     .and_then(Value::as_str)
@@ -503,6 +528,7 @@ impl SseStreamAssembler {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let r = delta.get("reasoning").and_then(Value::as_str).unwrap_or("");
+                let th = delta.get("thinking").and_then(Value::as_str).unwrap_or("");
                 let content_delta = delta.get("content").and_then(Value::as_str).unwrap_or("");
                 let think_delta = if !rc.is_empty() {
                     self.reasoning_content.push_str(rc);
@@ -510,11 +536,22 @@ impl SseStreamAssembler {
                 } else if !r.is_empty() {
                     self.reasoning.push_str(r);
                     r
+                } else if !th.is_empty() {
+                    self.reasoning.push_str(th);
+                    th
                 } else {
                     ""
                 };
                 if !content_delta.is_empty() {
                     self.content.push_str(content_delta);
+                } else if let Some(refusal) = delta
+                    .get("refusal")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.content.push_str(refusal);
+                    on_delta(think_delta, refusal);
+                    return Ok(false);
                 }
                 if !think_delta.is_empty() || !content_delta.is_empty() {
                     on_delta(think_delta, content_delta);
@@ -840,7 +877,17 @@ fn consume_sse_reader<R: BufRead, F: FnMut(&str, &str)>(
             "SSE stream ended before [DONE] or finish_reason".to_string(),
         ));
     }
-    to_ollama_response(assembler.into_response())
+    let unknown_keys = assembler.unknown_delta_keys.clone();
+    let mut resp = to_ollama_response(assembler.into_response())?;
+    let empty_content = resp.message.content.as_deref().is_none_or(|c| c.trim().is_empty());
+    let empty_thinking = resp.message.thinking.as_deref().is_none_or(|t| t.trim().is_empty());
+    if empty_content && empty_thinking && resp.message.tool_calls.is_none() && !unknown_keys.is_empty() {
+        resp.message.thinking = Some(format!(
+            "[diagnostic] Empty content/thinking; unrecognized delta keys seen: {}",
+            unknown_keys.join(", ")
+        ));
+    }
+    Ok(resp)
 }
 
 #[cfg(test)]
@@ -1004,6 +1051,33 @@ mod tests {
             parse_models_list("null").unwrap_err(),
             OllamaError::RateLimitExceeded(_)
         ));
+    }
+
+    #[test]
+    fn sse_reads_thinking_field_and_flags_unknown_empty_delta_keys() {
+        let raw = "data: {\"choices\":[{\"index\":0,\"delta\":{\"thinking\":\"step 1\"}}]}\n\
+                   data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"delta\":{}}]}\n\
+                   data: [DONE]\n";
+        let mut reader = BufReader::new(raw.as_bytes());
+        let mut think_seen = String::new();
+        let mut cb = |t: &str, _c: &str| think_seen.push_str(t);
+        let resp = consume_sse_reader(&mut reader, None, &mut cb).unwrap();
+        assert_eq!(think_seen, "step 1");
+        assert_eq!(resp.message.thinking.as_deref(), Some("step 1"));
+
+        let weird = "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"delta\":{\"custom_text\":\"hi\"}}]}\n\
+                     data: [DONE]\n";
+        let mut reader2 = BufReader::new(weird.as_bytes());
+        let mut cb2 = |_t: &str, _c: &str| {};
+        let resp2 = consume_sse_reader(&mut reader2, None, &mut cb2).unwrap();
+        assert!(
+            resp2
+                .message
+                .thinking
+                .as_deref()
+                .unwrap()
+                .contains("custom_text")
+        );
     }
 
     #[test]
