@@ -377,9 +377,10 @@ impl CCslipsApp {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 ui.label("Name:");
+                                let field_w = (ui.available_width() - 52.0).max(160.0);
                                 let response = ui.add(
                                     egui::TextEdit::singleline(&mut self.file_op_input)
-                                        .desired_width(f32::INFINITY),
+                                        .desired_width(field_w),
                                 );
                                 response.request_focus();
                                 if response.lost_focus()

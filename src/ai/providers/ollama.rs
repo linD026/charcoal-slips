@@ -250,9 +250,20 @@ fn classify_http_error(status: StatusCode, error_text: String) -> OllamaError {
     }
 }
 
+/// Resolves the active Bearer API key from config, falling back to `env_key` when unset or blank.
+fn resolve_api_key(config_key: Option<&str>, env_key: Option<&str>) -> Option<String> {
+    config_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| env_key.map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string)
+}
+
 /// Lightweight blocking client for the configured Ollama generative endpoint.
 pub struct OllamaClient {
     pub endpoint: String,
+    /// Optional Bearer token (never logged or included in error strings).
+    api_key: Option<String>,
     pub model: String,
     pub num_ctx: usize,
     pub max_tokens: u32,
@@ -269,9 +280,12 @@ impl OllamaClient {
             .timeout(Duration::from_secs(timeout_secs))
             .build()
             .map_err(|e| OllamaError::Transport(format!("Failed to build HTTP client: {}", e)))?;
+        let env_key = std::env::var("OLLAMA_API_KEY").ok();
+        let api_key = resolve_api_key(config.api_key.as_deref(), env_key.as_deref());
 
         Ok(Self {
             endpoint: config.url.trim().to_string(),
+            api_key,
             model: config.model.clone(),
             num_ctx: config.num_ctx,
             max_tokens: config.max_tokens,
@@ -280,6 +294,17 @@ impl OllamaClient {
             timeout_secs,
             client,
         })
+    }
+
+    /// Attaches `Authorization: Bearer <api_key>` when an API key is configured.
+    fn apply_auth(
+        &self,
+        req: reqwest::blocking::RequestBuilder,
+    ) -> reqwest::blocking::RequestBuilder {
+        match self.api_key.as_deref() {
+            Some(key) if !key.is_empty() => req.bearer_auth(key),
+            _ => req,
+        }
     }
 
     fn build_request(
@@ -326,9 +351,7 @@ impl OllamaClient {
         })?;
         let tags_url = format!("{}/api/tags", origin);
         let res = self
-            .client
-            .get(&tags_url)
-            .timeout(Duration::from_secs(5))
+            .apply_auth(self.client.get(&tags_url).timeout(Duration::from_secs(5)))
             .send()
             .map_err(|e| self.map_send_error(e))?;
 
@@ -361,9 +384,7 @@ impl OllamaClient {
     {
         let req = self.build_request(messages, tools, true);
         let res = self
-            .client
-            .post(&self.endpoint)
-            .json(&req)
+            .apply_auth(self.client.post(&self.endpoint).json(&req))
             .send()
             .map_err(|e| self.map_send_error(e))?;
 
@@ -479,6 +500,20 @@ mod tests {
             Some("https://ollama.example.com".into())
         );
         assert_eq!(origin_from_endpoint("invalid-url"), None);
+    }
+
+    #[test]
+    fn resolve_api_key_prefers_config_and_falls_back_to_env() {
+        assert_eq!(
+            resolve_api_key(Some("  cfg-key  "), Some("env-key")),
+            Some("cfg-key".into())
+        );
+        assert_eq!(
+            resolve_api_key(Some("   "), Some(" env-key ")),
+            Some("env-key".into())
+        );
+        assert_eq!(resolve_api_key(None, Some("   ")), None);
+        assert_eq!(resolve_api_key(None, None), None);
     }
 
     #[test]

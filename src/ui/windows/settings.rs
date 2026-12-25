@@ -100,15 +100,21 @@ impl CCslipsApp {
         crate::ui::windows::floating_window(ctx, "⚙ Settings")
             .open(&mut window_open)
             .default_width(600.0)
-            .default_height(460.0)
+            .default_height(480.0)
+            .min_width(440.0)
             .show(ctx, |ui| {
+                // Capture bounded window inner width before grids/scroll areas so no tab
+                // (especially `AI`, `Build`, `Editor`, or `Raw JSON`) can widen the window.
+                let inner_w = ui.available_width().max(320.0);
+                let field_w = (inner_w - 165.0).max(160.0);
+
                 // --- Config File Management Bar ---
                 ui.group(|ui| {
                     ui.horizontal(|ui| {
                         ui.label("Config:");
                         ui.add(
                             egui::TextEdit::singleline(&mut st.path_input)
-                                .desired_width((ui.available_width() - 255.0).max(120.0)),
+                                .desired_width((inner_w - 255.0).max(120.0)),
                         );
                         if ui
                             .selectable_label(st.show_browser, "📂 Browse")
@@ -215,15 +221,15 @@ impl CCslipsApp {
                     .id_source("settings_tab_body")
                     .max_height(body_height)
                     .show(ui, |ui| match st.active_tab {
-                        SettingsTab::Build => render_build_tab(ui, &mut st.draft),
-                        SettingsTab::Editor => render_editor_tab(ui, &mut st.draft),
-                        SettingsTab::Ai => render_ai_tab(ui, &mut st.draft),
+                        SettingsTab::Build => render_build_tab(ui, &mut st.draft, field_w),
+                        SettingsTab::Editor => render_editor_tab(ui, &mut st.draft, field_w),
+                        SettingsTab::Ai => render_ai_tab(ui, &mut st.draft, inner_w, field_w),
                         SettingsTab::Ui => render_ui_tab(ui, &mut st.draft),
                         SettingsTab::RawJson => {
                             let resp = ui.add(
                                 egui::TextEdit::multiline(&mut st.raw_json)
                                     .code_editor()
-                                    .desired_width(f32::INFINITY)
+                                    .desired_width((inner_w - 12.0).max(240.0))
                                     .desired_rows(16),
                             );
                             if resp.changed() {
@@ -241,7 +247,7 @@ impl CCslipsApp {
                     } else {
                         egui::Color32::from_rgb(110, 210, 130)
                     };
-                    ui.label(egui::RichText::new(msg).color(color));
+                    ui.add(egui::Label::new(egui::RichText::new(msg).color(color)).wrap(true));
                 }
 
                 ui.horizontal(|ui| {
@@ -321,7 +327,7 @@ impl CCslipsApp {
     }
 }
 
-fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
+fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, field_w: f32) {
     ui.label(
         egui::RichText::new("Configure how Ctrl/Cmd+S compiles your LaTeX project and which built PDF is shown.")
             .weak()
@@ -338,7 +344,7 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
             ui.add(
                 egui::TextEdit::singleline(&mut draft.build.command)
                     .hint_text("e.g. make")
-                    .desired_width(f32::INFINITY),
+                    .desired_width(field_w),
             );
             ui.end_row();
 
@@ -346,7 +352,7 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
                 .on_hover_text("Project root used for builds, workspace file tree, and relative paths.");
             ui.add(
                 egui::TextEdit::singleline(&mut draft.build.working_directory)
-                    .desired_width(f32::INFINITY),
+                    .desired_width(field_w),
             );
             ui.end_row();
 
@@ -357,7 +363,7 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
                 .add(
                     egui::TextEdit::singleline(&mut pdf_buf)
                         .hint_text("e.g. main.pdf (empty = unset)")
-                        .desired_width(f32::INFINITY),
+                        .desired_width(field_w),
                 )
                 .changed()
             {
@@ -373,7 +379,7 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
                 .add(
                     egui::TextEdit::singleline(&mut lib_buf)
                         .hint_text("Optional (leave empty to use embedded PDFium)")
-                        .desired_width(f32::INFINITY),
+                        .desired_width(field_w),
                 )
                 .changed()
             {
@@ -389,7 +395,7 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
         });
 }
 
-fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
+fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, field_w: f32) {
     ui.label(
         egui::RichText::new("Applies to both Central and General Panel Editor tabs. Font size scales with UI zoom.")
             .weak()
@@ -409,7 +415,7 @@ fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
             ui.label("BibTeX Directory:")
                 .on_hover_text("Directory containing .bib files indexed for \\cite autocomplete and hover cards.");
             ui.add(
-                egui::TextEdit::singleline(&mut draft.editor.bib_dir).desired_width(f32::INFINITY),
+                egui::TextEdit::singleline(&mut draft.editor.bib_dir).desired_width(field_w),
             );
             ui.end_row();
 
@@ -417,7 +423,7 @@ fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
                 .on_hover_text("Comma-separated LaTeX commands highlighted and indexed as references/labels.");
             let mut labels_csv = draft.editor.label_cmds.join(", ");
             if ui
-                .add(egui::TextEdit::singleline(&mut labels_csv).desired_width(f32::INFINITY))
+                .add(egui::TextEdit::singleline(&mut labels_csv).desired_width(field_w))
                 .changed()
             {
                 draft.editor.label_cmds = labels_csv
@@ -440,7 +446,7 @@ fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
         });
 }
 
-fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
+fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, inner_w: f32, field_w: f32) {
     ui.label(
         egui::RichText::new("Direct Ollama /api/chat settings (endpoint URL is sent verbatim and never rewritten).")
             .weak()
@@ -457,13 +463,46 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
             ui.add(
                 egui::TextEdit::singleline(&mut draft.ai.url)
                     .hint_text("http://localhost:11434/api/chat")
-                    .desired_width(f32::INFINITY),
+                    .desired_width(field_w),
             );
+            ui.end_row();
+
+            ui.label("API Key:")
+                .on_hover_text("Optional Bearer token sent as Authorization: Bearer <key>. Leave empty to use the OLLAMA_API_KEY env var (or no auth for local Ollama).");
+            ui.horizontal(|ui| {
+                let reveal_id = egui::Id::new("settings_ai_reveal_api_key");
+                let mut reveal = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp::<bool>(reveal_id))
+                    .unwrap_or(false);
+                let mut key_buf = draft.ai.api_key.clone().unwrap_or_default();
+                let btn_w = 48.0;
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut key_buf)
+                            .password(!reveal)
+                            .hint_text("Optional (or set OLLAMA_API_KEY env var)")
+                            .desired_width((field_w - btn_w - 6.0).max(100.0)),
+                    )
+                    .changed()
+                {
+                    let trimmed = key_buf.trim();
+                    draft.ai.api_key = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                }
+                if ui
+                    .add_sized([btn_w, 20.0], egui::Button::new(if reveal { "Hide" } else { "Show" }))
+                    .on_hover_text("Toggle API key visibility")
+                    .clicked()
+                {
+                    reveal = !reveal;
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(reveal_id, reveal));
+            });
             ui.end_row();
 
             ui.label("Model:")
                 .on_hover_text("Ollama model identifier (also selectable directly in the Chat panel).");
-            ui.add(egui::TextEdit::singleline(&mut draft.ai.model).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut draft.ai.model).desired_width(field_w));
             ui.end_row();
 
             ui.label("Think Mode:");
@@ -557,7 +596,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
         .on_hover_text("Base instructions combined with workflow rules and tool guidelines.");
     ui.add(
         egui::TextEdit::multiline(&mut draft.ai.system_prompt)
-            .desired_width(f32::INFINITY)
+            .desired_width((inner_w - 12.0).max(240.0))
             .desired_rows(6),
     );
 }

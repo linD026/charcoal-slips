@@ -58,6 +58,7 @@ flowchart LR
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `url` | `"http://localhost:11434/api/chat"` | Exact generative chat endpoint URL (never rewritten). |
+| `api_key` | `None` | Optional Bearer token (`Authorization: Bearer <key>`); falls back to `OLLAMA_API_KEY` env var when unset/empty. Never logged. |
 | `model` | `"gemma4:e2b"` | Ollama model identifier. |
 | `system_prompt` | Agentic LaTeX assistant prompt | Base system prompt combined with Workflow Rules and tool guidelines. |
 | `think` | `false` | Enables reasoning mode in `OllamaRequest::think`. |

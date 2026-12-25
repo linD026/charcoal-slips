@@ -123,6 +123,10 @@ fn default_pmm_max_chars() -> usize {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AiConfig {
     pub url: String,
+    /// Optional Bearer API key sent as `Authorization: Bearer <key>`.
+    /// Falls back to the `OLLAMA_API_KEY` environment variable when unset/empty.
+    #[serde(default)]
+    pub api_key: Option<String>,
     pub model: String,
     pub system_prompt: String,
     pub think: bool,
@@ -589,6 +593,7 @@ impl Default for CCslipsConfig {
         Self {
             ai: AiConfig {
                 url: "http://localhost:11434/api/chat".into(),
+                api_key: None,
                 model: "gemma4:e2b".into(),
                 system_prompt: "You are an expert academic LaTeX writing and research assistant. Help the user reason about their paper, answer questions clearly, and execute requested editing actions accurately while preserving LaTeX commands and meaning.".into(),
                 think: false,
