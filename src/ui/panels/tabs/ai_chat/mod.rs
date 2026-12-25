@@ -9,9 +9,9 @@ mod cards;
 use crate::CCslipsApp;
 use crate::ai::SelectionContext;
 use crate::ai::chat::{refresh_models, rerun_entry, run_tool, send_chat_message};
-use crate::ai::providers::ollama::ThinkMode;
+use crate::ai::endpoints::ollama::ThinkMode;
 use crate::ai::tools::chip_tools;
-use crate::ui::theme::{UiPalette, pill_badge, pill_badge_tip};
+use crate::ui::theme::{UiPalette, pill_badge_tip};
 use eframe::egui;
 
 /// Actions emitted by rendered chat cards and executed after the scroll loop borrows end.
@@ -294,9 +294,32 @@ impl CCslipsApp {
                             // never flicker between 1 and 2 lines when typing triggers repaints.
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                pill_badge(ui, "Ollama", palette.info, false);
+                                let fmt_label = self.config.ai.api_format.label();
+                                let prev_fmt = self.config.ai.api_format;
+                                egui::ComboBox::from_id_source("ai_chat_endpoint_format")
+                                    .selected_text(fmt_label)
+                                    .width(64.0)
+                                    .show_ui(ui, |ui| {
+                                        for fmt in crate::config::AiApiFormat::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.config.ai.api_format,
+                                                    fmt,
+                                                    fmt.label(),
+                                                )
+                                                .changed()
+                                                && self.config.ai.api_format != prev_fmt
+                                            {
+                                                self.chat.available_models.clear();
+                                                self.chat.models_error = None;
+                                                config_changed = true;
+                                            }
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(crate::config::AiApiFormat::COMPARISON_TOOLTIP);
 
-                                let model_w = (left_w - 176.0).clamp(64.0, 140.0);
+                                let model_w = (left_w - 192.0).clamp(60.0, 140.0);
                                 let current_model = self.config.ai.model.clone();
                                 egui::ComboBox::from_id_source("ai_chat_model_select")
                                     .selected_text(if current_model.is_empty() {
@@ -360,7 +383,7 @@ impl CCslipsApp {
                                 );
                                 ui.label(egui::RichText::new("Think:").color(palette.muted))
                                     .on_hover_text(
-                                        "Enable reasoning/thinking mode and choose effort level (for supported Ollama models).",
+                                        "Enable reasoning/thinking mode and choose effort level (Ollama think / OpenAI reasoning_effort).",
                                     );
                                 egui::ComboBox::from_id_source("ai_chat_think_mode")
                                     .selected_text(mode.label())
@@ -390,13 +413,6 @@ impl CCslipsApp {
                                 } else {
                                     palette.info
                                 };
-                                pill_badge_tip(
-                                    ui,
-                                    self.config.ai.api_format.label(),
-                                    palette.muted,
-                                    false,
-                                    crate::config::AiApiFormat::COMPARISON_TOOLTIP,
-                                );
                                 pill_badge_tip(
                                     ui,
                                     &format!("PMM: {} msg", self.chat.memory.len()),

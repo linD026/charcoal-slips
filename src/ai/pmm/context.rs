@@ -1,6 +1,6 @@
 //! Conversation context, deduplicated paragraph-fetch tracking, and budget trimming.
 
-use crate::ai::providers::ollama::OllamaMessage;
+use crate::ai::endpoints::ollama::OllamaMessage;
 use std::collections::HashSet;
 
 /// Manages message history, char budget, explicit history framing, and tool-fetch deduplication.

@@ -4,8 +4,8 @@
 use crate::ai::agent::{AgentRequest, run_agent_request};
 use crate::ai::pmm::memory::ConversationMemory;
 use crate::ai::pmm::prompts::build_user_prompt;
-use crate::ai::providers::ollama::{OllamaClient, OllamaMessage};
-use crate::ai::providers::openai::OpenAiClient;
+use crate::ai::endpoints::ollama::{OllamaClient, OllamaMessage};
+use crate::ai::endpoints::openai::OpenAiClient;
 use crate::ai::tools::ToolSpec;
 use crate::ai::{AgentStep, AiEvent, AiStatus, SelectionContext, TokenUsage, TurnOutput};
 use crate::config::AiConfig;

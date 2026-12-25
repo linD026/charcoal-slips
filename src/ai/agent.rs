@@ -7,8 +7,8 @@
 
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
-use crate::ai::providers::ollama::{OllamaClient, OllamaError, OllamaMessage, OllamaResponse};
-use crate::ai::providers::openai::OpenAiClient;
+use crate::ai::endpoints::ollama::{OllamaClient, OllamaError, OllamaMessage, OllamaResponse};
+use crate::ai::endpoints::openai::OpenAiClient;
 use crate::ai::tools::grep_para::{
     IndexedParagraph, PREVIEW_MAX_CHARS, index_paragraphs, parse_para_ids_arg,
 };

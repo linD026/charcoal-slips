@@ -6,7 +6,7 @@
 //! and converts responses directly into the shared `OllamaMessage` / `OllamaResponse` types
 //! used by `src/ai/agent.rs` and `src/ai/pmm/` so no extra provider trait layer is needed.
 
-use crate::ai::providers::ollama::{
+use crate::ai::endpoints::ollama::{
     OllamaError, OllamaMessage, OllamaResponse, OllamaToolCall, OllamaToolCallFunction, ThinkMode,
     classify_http_error, origin_from_endpoint, preview_snippet, resolve_api_key,
 };

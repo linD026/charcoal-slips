@@ -4,7 +4,7 @@
 //! [`ConversationMemory`]. Stateless builtin actions (such as `Ctrl+I` Grammar)
 //! bypass PMM by default unless the user explicitly clicks "Add to Memory".
 
-use crate::ai::providers::ollama::OllamaMessage;
+use crate::ai::endpoints::ollama::OllamaMessage;
 use std::mem::size_of;
 
 /// Bounded in-memory chat history attached to stateful Chat requests.

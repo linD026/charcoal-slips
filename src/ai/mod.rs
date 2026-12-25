@@ -1,6 +1,7 @@
 //! Modular AI chat, unified tools, PMM memory, and Ollama provider (`src/ai/`).
 //!
-//! - `providers/ollama.rs`: Direct Ollama `/api/chat` (NDJSON streaming) & `/api/tags` client.
+//! - `endpoints/ollama.rs`: Direct Ollama `/api/chat` (NDJSON streaming) & `/api/tags` client.
+//! - `endpoints/openai.rs`: Direct OpenAI-compatible `/chat/completions` (SSE/JSON) & `/models` client.
 //! - `tools/`: Unified tool & skill registry (`grep_para`, `grammar`) with guidelines and follow-up prompts.
 //! - `pmm/{prompts,context,memory}.rs`: Agentic system prompt, turn context, and session PMM history.
 //! - `response.rs`: Structured response parsing (`Errors found:` / `Improved Text:`) and diff-target matching.
@@ -10,11 +11,11 @@
 pub mod agent;
 pub mod chat;
 pub mod pmm;
-pub mod providers;
+pub mod endpoints;
 pub mod response;
 pub mod tools;
 
-use crate::ai::providers::ollama::OllamaResponse;
+use crate::ai::endpoints::ollama::OllamaResponse;
 use crate::config::AiConfig;
 use std::mem::size_of;
 use std::path::PathBuf;

@@ -3,7 +3,7 @@
 Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat.rs`, `src/ui/windows/tools.rs`, or `src/ui/markdown.rs` must follow these rules:
 
 1. **Direct Endpoint & Simple Provider Layer:**
-   - Treat `AiConfig::url` as the exact chat endpoint URL in `src/ai/providers/ollama.rs` and `src/ai/providers/openai.rs`. Do not add legacy `/api/generate` rewriting or abstract cross-provider trait normalization layers.
+   - Treat `AiConfig::url` as the exact chat endpoint URL in `src/ai/endpoints/ollama.rs` and `src/ai/endpoints/openai.rs`. Do not add legacy `/api/generate` rewriting or abstract cross-provider trait normalization layers.
    - Select the client directly via `AiConfig::api_format` (`"ollama"` vs. `"openai"`); do not add host- or vendor-specific branches.
    - For model listing, derive `GET {origin}/api/tags` for Ollama (`origin_from_endpoint`) and sibling `GET {base}/models` for OpenAI-compatible endpoints (`models_url_from_endpoint`).
    - Report response JSON decode failures as `OllamaError::Decode` with a truncated snippet (never as `ServerError(500)`).

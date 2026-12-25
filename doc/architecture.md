@@ -16,7 +16,7 @@
 | **PDF Viewer & SyncTeX** | `src/pdf/` (`state.rs`, `worker.rs`, `transform.rs`, `synctex.rs`) | Embedded PDFium worker thread, LRU GPU texture cache, direct `last_scroll_offset` zoom anchoring, coordinate transforms, visual-line `FloatHint` & `section_hint` extraction, text selection, and SyncTeX forward/inverse lookup. |
 | **Performance Profiler** | `src/perf/mod.rs`, `src/ui/panels/tabs/perf.rs` | Two-level disjoint frame/burst profiler and `RightTab::Perf` live UI (`doc/perf.md`). |
 | **Memory Monitor** | `src/monitor.rs` | Unified `MonitoredResource` trait and cleanup UI in `RightTab::Monitor` (covering editor, logs, `WorkspaceIntelState`, `TagStack`, `OpenFileSyncState`, PDF/SyncTeX caches, search, AI index, PDFium, and profiler). |
-| **Configuration & AI** | `src/config.rs`, `src/ai/` (`mod.rs`, `chat.rs`, `agent.rs`, `providers/ollama.rs`, `tools/{mod,grep_para,grammar}.rs`, `pmm/{prompts,context,memory}.rs`) | JSON config schema/themes (`doc/config.md`), streaming Ollama `/api/chat` + `/api/tags` chat subsystem, session PMM memory, unified `ToolSpec` registry, and in-place rerun (`doc/ai.md`). |
+| **Configuration & AI** | `src/config.rs`, `src/ai/` (`mod.rs`, `chat.rs`, `agent.rs`, `endpoints/{ollama,openai}.rs`, `tools/{mod,grep_para,grammar}.rs`, `pmm/{prompts,context,memory}.rs`) | JSON config schema/themes (`doc/config.md`), streaming Ollama `/api/chat` and OpenAI-compatible `/chat/completions` chat subsystem, session PMM memory, unified `ToolSpec` registry, and in-place rerun (`doc/ai.md`). |
 
 ## Frame & Threading Boundaries
 
