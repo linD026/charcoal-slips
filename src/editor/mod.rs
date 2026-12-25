@@ -46,6 +46,15 @@ struct UndoEntry {
     can_coalesce: bool,
 }
 
+/// Column-selection update emitted during an `Alt + drag` gesture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AltDragUpdate {
+    pub anchor_line: usize,
+    pub active_line: usize,
+    pub col: usize,
+    pub stopped: bool,
+}
+
 /// Output returned by [`VirtualCodeEditor::show`] for overlays and autocomplete.
 pub struct VirtualEditorOutput {
     pub response: egui::Response,
@@ -57,6 +66,7 @@ pub struct VirtualEditorOutput {
     pub line_height: f32,
     pub text_origin: egui::Pos2,
     pub visible_lines: std::ops::RangeInclusive<usize>,
+    pub alt_drag: Option<AltDragUpdate>,
 }
 
 /// Virtualized LaTeX editor backed by [`ropey::Rope`] and per-line `Arc<egui::Galley>` caches.
@@ -92,6 +102,9 @@ pub struct VirtualCodeEditor {
     pub last_caret_screen_pos: Option<egui::Pos2>,
     pub(crate) preferred_x: Option<f32>,
     pub(crate) is_dragging_selection: bool,
+    pub(crate) is_alt_dragging: bool,
+    /// `(anchor_line, active_line, last_col)` for the active `Alt + drag` gesture.
+    pub(crate) alt_drag_state: Option<(usize, usize, usize)>,
     last_gutter_digits: usize,
     last_gutter_font_bits: u32,
     cached_gutter_width: f32,
@@ -131,6 +144,8 @@ impl VirtualCodeEditor {
             last_caret_screen_pos: None,
             preferred_x: None,
             is_dragging_selection: false,
+            is_alt_dragging: false,
+            alt_drag_state: None,
             last_gutter_digits: 0,
             last_gutter_font_bits: 0,
             cached_gutter_width: 30.0,

@@ -1,6 +1,6 @@
 //! Vim-style vertical (column) multi-line editing and line/column coordinate helpers.
 
-use super::VirtualCodeEditor;
+use super::{AltDragUpdate, VirtualCodeEditor};
 use crate::shortcuts::AppAction;
 use crate::{CCslipsApp, VerticalCursor};
 use eframe::egui;
@@ -74,7 +74,9 @@ impl CCslipsApp {
                         pressed: true,
                         ..
                     } => {
-                        clear_vc = true;
+                        if !i.modifiers.alt {
+                            clear_vc = true;
+                        }
                     }
                     egui::Event::Key {
                         key, pressed: true, ..
@@ -165,6 +167,52 @@ impl CCslipsApp {
         }
     }
 
+    /// Applies an `Alt + drag` column-selection update emitted by [`VirtualCodeEditor`].
+    ///
+    /// Keeps vertical edit mode active when a multi-line drag completes, and collapses
+    /// back to a normal single caret if the drag stayed on a single line.
+    pub fn apply_alt_drag_update(
+        &mut self,
+        ctx: &egui::Context,
+        editor_id: egui::Id,
+        update: Option<AltDragUpdate>,
+    ) {
+        let Some(update) = update else {
+            return;
+        };
+
+        let was_multiline = self
+            .vertical_cursor
+            .is_some_and(|v| v.anchor_line != v.active_line);
+        let is_multiline = update.anchor_line != update.active_line;
+
+        if update.stopped && !is_multiline {
+            let active_idx = self.line_col_to_char_index(update.active_line, update.col);
+            self.editor.set_cursor(active_idx, active_idx, false);
+            self.vertical_cursor = None;
+            if was_multiline {
+                self.append_log("[SYSTEM] Vertical edit mode deactivated.");
+            }
+            return;
+        }
+
+        self.vertical_cursor = Some(VerticalCursor {
+            anchor_line: update.anchor_line,
+            active_line: update.active_line,
+            col: update.col,
+        });
+        self.last_vc_action_time = ctx.input(|i| i.time);
+        let active_idx = self.line_col_to_char_index(update.active_line, update.col);
+        self.editor.set_cursor(active_idx, active_idx, false);
+
+        if is_multiline && !was_multiline {
+            self.append_log("[SYSTEM] Vertical edit mode activated.");
+        }
+        if update.stopped {
+            ctx.memory_mut(|mem| mem.request_focus(editor_id));
+        }
+    }
+
     fn apply_vertical_line_edit(
         &mut self,
         vc: &VerticalCursor,
@@ -203,5 +251,49 @@ impl CCslipsApp {
             }
         });
         vc.col.saturating_sub(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alt_drag_preserves_column_across_blank_and_short_lines() {
+        let ctx = egui::Context::default();
+        let mut editor = VirtualCodeEditor::new();
+        editor.set_text("abcdefghij\n\nxy\n0123456789");
+        let origin = egui::pos2(0.0, 0.0);
+        let theme = crate::config::SyntaxTheme {
+            normal: "#D4D4D4".into(),
+            command: "#56B6C2".into(),
+            comment: "#98C379".into(),
+            bracket: "#E5C07B".into(),
+            math: "#C678DD".into(),
+            label: "#5C6370".into(),
+        };
+
+        let mut results = Vec::new();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor.sync_style(14.0, ctx.pixels_per_point(), 600.0, 18.0, true, &theme, &[]);
+                editor.ensure_offsets();
+                let x_col6 = editor.rect_for_char(ui, origin, editor.row_height, 6).left();
+                let y_line1 = origin.y + editor.line_y_offsets[1] + 2.0;
+                let y_line2 = origin.y + editor.line_y_offsets[2] + 2.0;
+                let y_line3 = origin.y + editor.line_y_offsets[3] + 2.0;
+                let x_col1 = editor.rect_for_char(ui, origin, editor.row_height, 1).left();
+
+                // Over blank line and shorter line past EOL: keep fallback_col = 6.
+                results.push(editor.line_col_for_alt_drag(ui, origin, egui::pos2(x_col6, y_line1), 6));
+                results.push(editor.line_col_for_alt_drag(ui, origin, egui::pos2(x_col6, y_line2), 6));
+                // Over long line: resolves to the hit column (6).
+                results.push(editor.line_col_for_alt_drag(ui, origin, egui::pos2(x_col6, y_line3), 6));
+                // Over shorter line *inside* its text: tracks the pointer horizontally (col 1).
+                results.push(editor.line_col_for_alt_drag(ui, origin, egui::pos2(x_col1, y_line2), 6));
+            });
+        });
+
+        assert_eq!(results, vec![(1, 6), (2, 6), (3, 6), (2, 1)]);
     }
 }

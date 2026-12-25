@@ -140,7 +140,12 @@ impl VirtualCodeEditor {
                 .is_some_and(|pos| self.is_in_inline_spacer(text_origin, pos));
 
             if response.hovered() && !pointer_in_spacer {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                let icon = if self.is_alt_dragging || ui.input(|i| i.modifiers.alt) {
+                    egui::CursorIcon::Crosshair
+                } else {
+                    egui::CursorIcon::Text
+                };
+                ui.ctx().set_cursor_icon(icon);
             }
 
             if (response.clicked() || response.drag_started()) && !pointer_in_spacer {
@@ -149,44 +154,114 @@ impl VirtualCodeEditor {
 
             let has_focus = response.has_focus();
             let mut drag_scroll_to_pointer = false;
+            let mut alt_drag: Option<super::AltDragUpdate> = None;
 
-            if !pointer_in_spacer && let Some(pointer_pos) = response.interact_pointer_pos() {
-                let hit_char = self.char_at_pos(ui, text_origin, row_height, pointer_pos);
-                if response.triple_clicked() {
-                    let line_idx = self.char_to_line(hit_char);
-                    let ls = self.line_to_char(line_idx);
-                    let le = ls + self.line_len_chars_trimmed(line_idx);
-                    self.set_cursor(ls, le, false);
-                } else if response.double_clicked() {
-                    let (ws, we) = self.word_bounds_at(hit_char);
-                    self.set_cursor(ws, we, false);
-                } else if response.drag_started() {
-                    self.is_dragging_selection = true;
-                    let shift = ui.input(|i| i.modifiers.shift);
-                    if shift {
-                        self.head_char = hit_char;
-                    } else {
-                        self.set_cursor(hit_char, hit_char, false);
-                    }
-                } else if response.dragged() && self.is_dragging_selection {
-                    self.head_char = hit_char;
-                    self.preferred_x = None;
+            if let Some(pointer_pos) = response.interact_pointer_pos() {
+                if self.is_alt_dragging && response.dragged() {
+                    let (anchor_line, _, fallback_col) =
+                        self.alt_drag_state.unwrap_or_else(|| {
+                            let hit = self.char_at_pos(ui, text_origin, row_height, pointer_pos);
+                            let line = self.char_to_line(hit);
+                            let col = hit.saturating_sub(self.line_to_char(line));
+                            (line, line, col)
+                        });
+                    let (active_line, col) =
+                        self.line_col_for_alt_drag(ui, text_origin, pointer_pos, fallback_col);
+                    self.alt_drag_state = Some((anchor_line, active_line, col));
+                    let active_char = self.line_col_to_char(active_line, col);
+                    self.set_cursor(active_char, active_char, false);
+                    alt_drag = Some(super::AltDragUpdate {
+                        anchor_line,
+                        active_line,
+                        col,
+                        stopped: false,
+                    });
                     let rel_y = pointer_pos.y - text_origin.y;
                     if rel_y < viewport.min.y || rel_y > viewport.max.y {
                         drag_scroll_to_pointer = true;
                     }
-                } else if response.clicked() {
-                    let shift = ui.input(|i| i.modifiers.shift);
-                    if shift {
+                } else if !pointer_in_spacer {
+                    let hit_char = self.char_at_pos(ui, text_origin, row_height, pointer_pos);
+                    if response.triple_clicked() {
+                        let line_idx = self.char_to_line(hit_char);
+                        let ls = self.line_to_char(line_idx);
+                        let le = ls + self.line_len_chars_trimmed(line_idx);
+                        self.set_cursor(ls, le, false);
+                    } else if response.double_clicked() {
+                        let (ws, we) = self.word_bounds_at(hit_char);
+                        self.set_cursor(ws, we, false);
+                    } else if response.drag_started() {
+                        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
+                        if alt {
+                            self.is_alt_dragging = true;
+                            self.is_dragging_selection = false;
+                            let press_pos = ui
+                                .input(|i| i.pointer.press_origin())
+                                .unwrap_or(pointer_pos);
+                            let anchor_char =
+                                self.char_at_pos(ui, text_origin, row_height, press_pos);
+                            let anchor_line = self.char_to_line(anchor_char);
+                            let anchor_col =
+                                anchor_char.saturating_sub(self.line_to_char(anchor_line));
+                            let (active_line, col) = self.line_col_for_alt_drag(
+                                ui,
+                                text_origin,
+                                pointer_pos,
+                                anchor_col,
+                            );
+                            self.alt_drag_state = Some((anchor_line, active_line, col));
+                            let active_char = self.line_col_to_char(active_line, col);
+                            self.set_cursor(active_char, active_char, false);
+                            alt_drag = Some(super::AltDragUpdate {
+                                anchor_line,
+                                active_line,
+                                col,
+                                stopped: false,
+                            });
+                            let rel_y = pointer_pos.y - text_origin.y;
+                            if rel_y < viewport.min.y || rel_y > viewport.max.y {
+                                drag_scroll_to_pointer = true;
+                            }
+                        } else {
+                            self.is_dragging_selection = true;
+                            if shift {
+                                self.head_char = hit_char;
+                            } else {
+                                self.set_cursor(hit_char, hit_char, false);
+                            }
+                        }
+                    } else if response.dragged() && self.is_dragging_selection {
                         self.head_char = hit_char;
-                    } else {
-                        self.set_cursor(hit_char, hit_char, false);
+                        self.preferred_x = None;
+                        let rel_y = pointer_pos.y - text_origin.y;
+                        if rel_y < viewport.min.y || rel_y > viewport.max.y {
+                            drag_scroll_to_pointer = true;
+                        }
+                    } else if response.clicked() {
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        if shift {
+                            self.head_char = hit_char;
+                        } else {
+                            self.set_cursor(hit_char, hit_char, false);
+                        }
                     }
                 }
             }
             if response.drag_stopped() {
                 self.is_dragging_selection = false;
+                if self.is_alt_dragging {
+                    self.is_alt_dragging = false;
+                    if let Some((anchor_line, active_line, col)) = self.alt_drag_state.take() {
+                        alt_drag = Some(super::AltDragUpdate {
+                            anchor_line,
+                            active_line,
+                            col,
+                            stopped: true,
+                        });
+                    }
+                }
             }
+            let hide_caret_and_selection = hide_caret_and_selection || self.is_alt_dragging;
 
             let changed =
                 self.handle_keyboard_and_clipboard(ui, editor_id, has_focus, visible_lines_count);
@@ -355,6 +430,7 @@ impl VirtualCodeEditor {
                 line_height: row_height,
                 text_origin,
                 visible_lines: first_vis..=last_vis,
+                alt_drag,
             });
         });
 
@@ -386,6 +462,45 @@ impl VirtualCodeEditor {
             .index
             .min(self.line_len_chars_trimmed(line_idx));
         self.line_to_char(line_idx) + col
+    }
+
+    /// Maps a pointer position during an `Alt + drag` gesture to `(line_idx, col)`.
+    ///
+    /// Preserves `fallback_col` when the pointer sits past the end of a shorter or
+    /// blank line so dragging straight down maintains the column alignment.
+    pub fn line_col_for_alt_drag(
+        &mut self,
+        ui: &egui::Ui,
+        text_origin: egui::Pos2,
+        pos: egui::Pos2,
+        fallback_col: usize,
+    ) -> (usize, usize) {
+        self.ensure_offsets();
+        let total = self.line_count();
+        if total == 0 {
+            return (0, 0);
+        }
+        let rel_y = (pos.y - text_origin.y).max(0.0);
+        let line_idx = self
+            .line_y_offsets
+            .partition_point(|&y| y <= rel_y)
+            .saturating_sub(1)
+            .min(total.saturating_sub(1));
+        let local_y = (rel_y - self.line_y_offsets[line_idx]).max(0.0);
+        let rel_x = (pos.x - text_origin.x).max(0.0);
+        let line_len = self.line_len_chars_trimmed(line_idx);
+        if line_len == 0 {
+            return (line_idx, fallback_col);
+        }
+        let galley = self.ensure_line_galley(ui, line_idx);
+        let ccursor = galley.cursor_from_pos(egui::vec2(rel_x, local_y));
+        let col = ccursor.ccursor.index.min(line_len);
+        if let Some(row) = galley.rows.get(ccursor.rcursor.row)
+            && rel_x > row.rect.max.x + 1.0
+        {
+            return (line_idx, fallback_col);
+        }
+        (line_idx, col)
     }
 
     fn is_in_inline_spacer(&self, text_origin: egui::Pos2, pos: egui::Pos2) -> bool {

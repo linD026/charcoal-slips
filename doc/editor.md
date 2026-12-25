@@ -21,3 +21,6 @@
 - **`src/editor/input.rs`:**
   - Installs `egui::EventFilter` (`tab`, `horizontal_arrows`, `vertical_arrows`) when focused.
   - Handles `Event::Copy`, `Event::Cut`, `Event::Paste`, `Event::Text`, `Ctrl+A/Z/Y`, visual-row `ArrowUp`/`ArrowDown` across soft-wrapped lines, word/line navigation, and pointer click/drag/double-click/triple-click selection.
+- **`src/editor/vertical.rs`:**
+  - Supports multi-line column editing entered via either `Alt + V` (keyboard toggle) or `Alt + Drag` (Overleaf-style column drag via `AltDragUpdate` and `line_col_for_alt_drag`, preserving column across shorter/blank lines).
+  - Keeps vertical edit mode active after releasing a multi-line `Alt + Drag`, collapses single-line drags back to a normal caret, and exits on `Escape`, `Alt + V`, or clicking in the editor.

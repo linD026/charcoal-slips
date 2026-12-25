@@ -521,6 +521,12 @@ impl CCslipsApp {
                 self.discard_conflict_block(id);
             }
 
+            self.apply_alt_drag_update(ctx, editor_id, output.alt_drag);
+            if output.response.clicked() && output.alt_drag.is_none() && self.vertical_cursor.is_some()
+            {
+                self.vertical_cursor = None;
+                self.append_log("[SYSTEM] Vertical edit mode deactivated.");
+            }
             self.render_vertical_cursors(ui, &output);
 
             // Intercept text changes to trigger synchronous paired environment updating.
