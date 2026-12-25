@@ -193,6 +193,13 @@ impl AgentContext {
                 for removed in self.messages.drain(start..end) {
                     total = total.saturating_sub(message_chars(&removed));
                 }
+                // Evicted tool outputs are no longer visible; allow re-fetching if needed.
+                self.listed_paras = false;
+                self.fetched_para_ids.clear();
+                self.read_file_keys.clear();
+                self.listed_dir_keys.clear();
+                self.memory_read = false;
+                self.memory_read_unchanged = false;
             } else {
                 break;
             }

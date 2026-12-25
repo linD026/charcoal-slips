@@ -246,6 +246,7 @@ fn run_single_subagent(
                 }
             },
             |notice| {
+                saw_delta.store(false, Ordering::Relaxed);
                 let text = format!("Retrying ({}/{})...", notice.attempt, notice.max_attempts);
                 set_status(text, Some(notice));
             },

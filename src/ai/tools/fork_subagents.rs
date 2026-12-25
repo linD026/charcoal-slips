@@ -80,7 +80,7 @@ pub fn parse_fork_subagents_arg(
         let mut name = raw_name.to_string();
         if !seen_names.insert(name.to_ascii_lowercase()) {
             let mut suffix = 2usize;
-            while !seen_names.insert(format!("{}_{}", raw_name.to_ascii_lowercase(), suffix)) {
+            while !seen_names.insert(format!("{} {}", raw_name.to_ascii_lowercase(), suffix)) {
                 suffix += 1;
             }
             name = format!("{} {}", raw_name, suffix);

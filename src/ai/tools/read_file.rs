@@ -10,8 +10,8 @@ use crate::ai::pmm::context::AgentContext;
 use crate::fileops::workspace::resolve_workspace_path;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 pub const READ_FILE_TOOL: ToolSpec = ToolSpec {
@@ -131,34 +131,20 @@ pub(crate) fn execute_read_file(
         rel_path.to_string_lossy().into_owned()
     };
 
-    let meta = match fs::metadata(&canon_path) {
-        Ok(m) => m,
-        Err(err) => return format!("Failed to inspect '{}': {}", display_rel, err),
-    };
-    if meta.is_dir() {
-        return format!(
-            "Path '{}' is a directory; specify a file path (or use `list_dir`).",
-            display_rel
-        );
-    }
-    if !meta.is_file() {
-        return format!("Path '{}' is not a regular file.", display_rel);
-    }
-
     let cap_lines = max_lines.max(1);
     let cap_bytes = max_bytes.max(1);
     let capped_end = start_line.saturating_add(cap_lines.saturating_sub(1));
     let effective_end = req_end_line.map_or(capped_end, |e| e.min(capped_end));
-    let dedup_key = (canon_path.clone(), start_line, effective_end);
 
-    if agent_ctx.already_read_file(&dedup_key) {
-        return format!(
-            "[File: {} | Lines {}-{}]\n(already read)",
-            display_rel, start_line, effective_end
-        );
-    }
-
+    // Check live open-buffer snapshot before touching disk metadata.
     let result = if let Some(snapshot) = open_buffers.get(&canon_path) {
+        let dedup_key = (canon_path.clone(), start_line, effective_end);
+        if agent_ctx.already_read_file(&dedup_key) {
+            return format!(
+                "[File: {} | requested Lines {}-{}]\n(already read; pass a later start_line if truncated)",
+                display_rel, start_line, effective_end
+            );
+        }
         read_from_snapshot(
             snapshot,
             &display_rel,
@@ -169,6 +155,13 @@ pub(crate) fn execute_read_file(
             cap_bytes,
         )
     } else {
+        let dedup_key = (canon_path.clone(), start_line, effective_end);
+        if agent_ctx.already_read_file(&dedup_key) {
+            return format!(
+                "[File: {} | requested Lines {}-{}]\n(already read; pass a later start_line if truncated)",
+                display_rel, start_line, effective_end
+            );
+        }
         read_from_disk(
             &canon_path,
             &display_rel,
@@ -181,10 +174,15 @@ pub(crate) fn execute_read_file(
     };
 
     match result {
-        Ok(formatted) => {
-            agent_ctx.mark_read_file(dedup_key);
+        Ok((formatted, Some(actual_end))) => {
+            agent_ctx.mark_read_file((canon_path.clone(), start_line, actual_end));
+            // Also record the requested effective_end when identical to avoid duplicate hits.
+            if actual_end != effective_end {
+                agent_ctx.mark_read_file((canon_path, start_line, effective_end));
+            }
             formatted
         }
+        Ok((formatted, None)) => formatted,
         Err(err) => err,
     }
 }
@@ -196,6 +194,7 @@ struct ReadSlice {
     total_lines_if_eof: Option<usize>,
     has_more: bool,
     truncated_by_bytes: bool,
+    truncated_mid_line: bool,
     is_live: bool,
 }
 
@@ -205,6 +204,11 @@ pub(super) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     &s[..end]
+}
+
+fn strip_line_ending(line: &str) -> &str {
+    let no_lf = line.strip_suffix('\n').unwrap_or(line);
+    no_lf.strip_suffix('\r').unwrap_or(no_lf)
 }
 
 fn push_numbered_line(
@@ -224,9 +228,15 @@ fn push_numbered_line(
     if out.is_empty() {
         let prefix = format!("{}: ", line_no);
         let suffix = " ... [line truncated]";
-        let budget = cap_bytes.saturating_sub(prefix.len());
-        let clipped = truncate_utf8_bytes(line_text, budget);
-        out.push(format!("{}{}{}", prefix, clipped, suffix));
+        if cap_bytes > prefix.len() + suffix.len() {
+            let budget = cap_bytes - prefix.len() - suffix.len();
+            let clipped = truncate_utf8_bytes(line_text, budget);
+            out.push(format!("{}{}{}", prefix, clipped, suffix));
+        } else {
+            let budget = cap_bytes.saturating_sub(prefix.len());
+            let clipped = truncate_utf8_bytes(line_text, budget);
+            out.push(format!("{}{} [truncated]", prefix, clipped));
+        }
         *used_bytes = cap_bytes;
         return (true, true);
     }
@@ -268,12 +278,16 @@ fn format_read_slice(
     let hit_line_cap = req_end_line.is_none_or(|e| e > slice.last_line)
         && slice.lines.len() >= cap_lines
         && slice.has_more;
-    let note = if slice.truncated_by_bytes {
+    let note = if slice.truncated_mid_line {
+        format!(" | single line truncated at {} bytes", cap_bytes)
+    } else if slice.truncated_by_bytes && slice.has_more {
         format!(
             " | truncated at {} bytes — pass start_line={} to continue",
             cap_bytes,
             slice.last_line + 1
         )
+    } else if slice.truncated_by_bytes {
+        format!(" | truncated at {} bytes (end of file)", cap_bytes)
     } else if hit_line_cap {
         format!(
             " | truncated at {} lines — pass start_line={} to continue",
@@ -306,34 +320,30 @@ fn read_from_snapshot(
     req_end_line: Option<usize>,
     cap_lines: usize,
     cap_bytes: usize,
-) -> Result<String, String> {
+) -> Result<(String, Option<usize>), String> {
     if snapshot.as_bytes().contains(&0) {
         return Err(format!(
             "File '{}' appears to be binary or non-UTF-8 and cannot be read as text.",
             display_rel
         ));
     }
-    let all_lines: Vec<&str> = if snapshot.is_empty() {
-        Vec::new()
-    } else {
-        let mut iter = snapshot.split('\n').collect::<Vec<&str>>();
-        if snapshot.ends_with('\n') {
-            iter.pop();
-        }
-        iter
-    };
-    let total = all_lines.len();
     let mut out = Vec::new();
     let mut used_bytes = 0usize;
     let mut first_line = 0usize;
     let mut last_line = 0usize;
+    let mut total = 0usize;
     let mut truncated_by_bytes = false;
 
-    if start_line <= total {
-        for (offset, raw) in all_lines[(start_line - 1)..].iter().enumerate() {
-            let line_no = start_line + offset;
-            if line_no > effective_end {
-                break;
+    if !snapshot.is_empty() {
+        let trimmed_snap = snapshot.strip_suffix('\n').unwrap_or(snapshot);
+        for (idx, raw) in trimmed_snap.split('\n').enumerate() {
+            let line_no = idx + 1;
+            total = line_no;
+            if line_no < start_line {
+                continue;
+            }
+            if line_no > effective_end || truncated_by_bytes {
+                continue;
             }
             let text = raw.strip_suffix('\r').unwrap_or(raw);
             let (pushed, byte_hit) =
@@ -346,28 +356,67 @@ fn read_from_snapshot(
             }
             if byte_hit {
                 truncated_by_bytes = true;
-                break;
             }
         }
     }
 
     let has_more = last_line > 0 && last_line < total;
-    Ok(format_read_slice(
-        display_rel,
-        start_line,
-        req_end_line,
-        cap_lines,
-        cap_bytes,
-        ReadSlice {
-            lines: out,
-            first_line,
-            last_line,
-            total_lines_if_eof: Some(total),
-            has_more,
-            truncated_by_bytes,
-            is_live: true,
-        },
+    let actual_end = (!out.is_empty()).then_some(last_line);
+    Ok((
+        format_read_slice(
+            display_rel,
+            start_line,
+            req_end_line,
+            cap_lines,
+            cap_bytes,
+            ReadSlice {
+                lines: out,
+                first_line,
+                last_line,
+                total_lines_if_eof: Some(total),
+                has_more,
+                truncated_by_bytes,
+                truncated_mid_line: false,
+                is_live: true,
+            },
+        ),
+        actual_end,
     ))
+}
+
+/// Reads up to `max_bytes` bytes (stopping at `b'\n'`) so unbounded lines never exhaust RAM.
+fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<(usize, bool)> {
+    buf.clear();
+    let limit = (max_bytes as u64).saturating_add(1);
+    let n = reader.take(limit).read_until(b'\n', buf)?;
+    let hit_cap = n as u64 == limit && !buf.ends_with(b"\n");
+    Ok((n, hit_cap))
+}
+
+fn validate_line_utf8(bytes: &[u8], hit_cap: bool, display_rel: &str) -> Result<String, String> {
+    if bytes.contains(&0) {
+        return Err(format!(
+            "File '{}' appears to be binary or non-UTF-8 and cannot be read as text.",
+            display_rel
+        ));
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Ok(s.to_string()),
+        Err(err) if hit_cap && bytes.len().saturating_sub(err.valid_up_to()) < 4 => {
+            // Avoid failing when a bounded read splits a valid multi-byte UTF-8 sequence.
+            Ok(std::str::from_utf8(&bytes[..err.valid_up_to()])
+                .unwrap_or_default()
+                .to_string())
+        }
+        Err(_) => Err(format!(
+            "File '{}' appears to be binary or non-UTF-8 and cannot be read as text.",
+            display_rel
+        )),
+    }
 }
 
 fn read_from_disk(
@@ -378,9 +427,22 @@ fn read_from_disk(
     req_end_line: Option<usize>,
     cap_lines: usize,
     cap_bytes: usize,
-) -> Result<String, String> {
+) -> Result<(String, Option<usize>), String> {
     let file = File::open(canon_path)
         .map_err(|err| format!("Failed to open '{}': {}", display_rel, err))?;
+    let meta = file
+        .metadata()
+        .map_err(|err| format!("Failed to inspect '{}': {}", display_rel, err))?;
+    if meta.is_dir() {
+        return Err(format!(
+            "Path '{}' is a directory; specify a file path (or use `list_dir`).",
+            display_rel
+        ));
+    }
+    if !meta.is_file() {
+        return Err(format!("Path '{}' is not a regular file.", display_rel));
+    }
+
     let mut reader = BufReader::new(file);
     let mut raw_buf = Vec::with_capacity(256);
     let mut out = Vec::new();
@@ -391,43 +453,47 @@ fn read_from_disk(
     let mut reached_eof = false;
     let mut has_more = false;
     let mut truncated_by_bytes = false;
+    let skip_chunk_limit = cap_bytes.max(65_536);
 
     loop {
-        raw_buf.clear();
-        let bytes = reader
-            .read_until(b'\n', &mut raw_buf)
+        if line_no + 1 < start_line {
+            let (bytes, hit_cap) =
+                read_line_bounded(&mut reader, &mut raw_buf, skip_chunk_limit)
+                    .map_err(|err| format!("Failed to read '{}': {}", display_rel, err))?;
+            if bytes == 0 {
+                reached_eof = true;
+                break;
+            }
+            if raw_buf.contains(&0) {
+                return Err(format!(
+                    "File '{}' appears to be binary or non-UTF-8 and cannot be read as text.",
+                    display_rel
+                ));
+            }
+            if !hit_cap {
+                line_no += 1;
+            }
+            continue;
+        }
+
+        if line_no >= effective_end {
+            has_more = reader.fill_buf().is_ok_and(|b| !b.is_empty());
+            if !has_more {
+                reached_eof = true;
+            }
+            break;
+        }
+
+        let (bytes, hit_cap) = read_line_bounded(&mut reader, &mut raw_buf, cap_bytes)
             .map_err(|err| format!("Failed to read '{}': {}", display_rel, err))?;
         if bytes == 0 {
             reached_eof = true;
             break;
         }
-        if raw_buf.contains(&0) {
-            return Err(format!(
-                "File '{}' appears to be binary or non-UTF-8 and cannot be read as text.",
-                display_rel
-            ));
-        }
-        let line_str = std::str::from_utf8(&raw_buf).map_err(|_| {
-            format!(
-                "File '{}' appears to be binary or non-UTF-8 and cannot be read as text.",
-                display_rel
-            )
-        })?;
+        let line_str = validate_line_utf8(&raw_buf, hit_cap, display_rel)?;
         line_no += 1;
 
-        if line_no < start_line {
-            continue;
-        }
-        if line_no > effective_end {
-            has_more = true;
-            break;
-        }
-
-        let trimmed = line_str
-            .strip_suffix('\n')
-            .unwrap_or(line_str)
-            .strip_suffix('\r')
-            .unwrap_or_else(|| line_str.strip_suffix('\n').unwrap_or(line_str));
+        let trimmed = strip_line_ending(&line_str);
         let (pushed, byte_hit) =
             push_numbered_line(&mut out, &mut used_bytes, line_no, trimmed, cap_bytes);
         if pushed {
@@ -436,17 +502,13 @@ fn read_from_disk(
             }
             last_line = line_no;
         }
-        if byte_hit {
+        if byte_hit || hit_cap {
             truncated_by_bytes = true;
-            // Probe whether at least one byte remains so continuation guidance is accurate.
             if !pushed {
                 has_more = true;
-            } else {
-                raw_buf.clear();
-                let next = reader.read_until(b'\n', &mut raw_buf).unwrap_or(0);
-                if next > 0 {
-                    has_more = true;
-                } else {
+            } else if !hit_cap {
+                has_more = reader.fill_buf().is_ok_and(|b| !b.is_empty());
+                if !has_more {
                     reached_eof = true;
                 }
             }
@@ -454,27 +516,34 @@ fn read_from_disk(
         }
     }
 
-    Ok(format_read_slice(
-        display_rel,
-        start_line,
-        req_end_line,
-        cap_lines,
-        cap_bytes,
-        ReadSlice {
-            lines: out,
-            first_line,
-            last_line,
-            total_lines_if_eof: reached_eof.then_some(line_no),
-            has_more,
-            truncated_by_bytes,
-            is_live: false,
-        },
+    let truncated_mid_line = truncated_by_bytes && !has_more && !reached_eof;
+    let actual_end = (!out.is_empty()).then_some(last_line);
+    Ok((
+        format_read_slice(
+            display_rel,
+            start_line,
+            req_end_line,
+            cap_lines,
+            cap_bytes,
+            ReadSlice {
+                lines: out,
+                first_line,
+                last_line,
+                total_lines_if_eof: reached_eof.then_some(line_no),
+                has_more,
+                truncated_by_bytes,
+                truncated_mid_line,
+                is_live: false,
+            },
+        ),
+        actual_end,
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn new_ctx() -> AgentContext {
         AgentContext::with_history("sys".into(), &[], "u".into(), 4096)
@@ -648,6 +717,8 @@ mod tests {
             12,
             &mut ctx,
         );
-        assert!(wide.contains("[line truncated]"));
+        assert!(wide.contains("[truncated]"));
+        assert!(wide.contains("single line truncated at 12 bytes"));
+        assert!(!wide.contains("start_line="));
     }
 }

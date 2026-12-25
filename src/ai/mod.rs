@@ -2,8 +2,8 @@
 //!
 //! - `endpoints/{mod,ollama,openai}.rs`: Direct Ollama & OpenAI-compatible clients, shared
 //!   `ActiveClient`, `RetryPolicy`, and `EndpointCooldown`.
-//! - `tools/`: Role-scoped `ToolSpec` registry (`list_paras`, `grep_para`, `grammar`,
-//!   `fork_subagents`, `report_status`).
+//! - `tools/`: Role-scoped `ToolSpec` registry (`list_paras`, `grep_para`, `read_file`,
+//!   `list_dir`, `memory`, `grammar`, `fork_subagents`, `report_status`).
 //! - `pmm/{prompts,context,memory,compress,db}.rs`: Phase prompts, turn context, session PMM
 //!   history, hybrid compression, and SQLite persistence (`.ccslips/ccslips.db`).
 //! - `response.rs`: Structured response parsing (`Errors found:` / `Improved Text:`) and diff matching.
@@ -137,15 +137,15 @@ impl AgentStep {
         self
     }
 
-    /// Approximate heap bytes owned by this step (for `RightTab::Monitor`).
+    /// Approximate heap bytes owned by this step (excluding `size_of::<Self>()`, which
+    /// owners account for via `steps.capacity() * size_of::<AgentStep>()`).
     pub fn approx_bytes(&self) -> usize {
         let preview_bytes: usize = self
             .previews
             .iter()
             .map(|(id, p)| id.capacity() + p.capacity())
             .sum();
-        size_of::<Self>()
-            + self.summary.capacity()
+        self.summary.capacity()
             + self.detail.capacity()
             + self.previews.capacity() * size_of::<(String, String)>()
             + preview_bytes

@@ -688,6 +688,23 @@ pub(crate) fn execute_common_tool(
         );
     }
 
+    let mut unavail = Vec::new();
+    push_unavailable_tools(
+        &mut unavail,
+        doc_index.has_document(),
+        workspace.has_workspace(),
+    );
+    if unavail.contains(&spec.name) {
+        return (
+            format!(
+                "Tool '{}' is unavailable because its required document or workspace context is absent.",
+                spec.name
+            ),
+            None,
+            Vec::new(),
+        );
+    }
+
     if !spec.has_executor {
         return (
             format!(
@@ -708,7 +725,10 @@ pub(crate) fn execute_common_tool(
             ws_limits.read_file_max_bytes,
             agent_ctx,
         );
-        return (out, Some(spec.followup_prompt), Vec::new());
+        let follow = out.starts_with("[File: ")
+            && !out.ends_with("\n(already read)")
+            && !out.contains("exceeds total");
+        return (out, follow.then_some(spec.followup_prompt), Vec::new());
     }
 
     if spec.name == "list_dir" {
@@ -718,7 +738,8 @@ pub(crate) fn execute_common_tool(
             ws_limits.list_dir_max_entries,
             agent_ctx,
         );
-        return (out, Some(spec.followup_prompt), Vec::new());
+        let follow = out.starts_with("[Dir: ") && !out.ends_with("\n(already listed)");
+        return (out, follow.then_some(spec.followup_prompt), Vec::new());
     }
 
     if spec.name == "memory" {
@@ -728,7 +749,10 @@ pub(crate) fn execute_common_tool(
             ws_limits.memory_max_bytes,
             agent_ctx,
         );
-        return (out, Some(spec.followup_prompt), Vec::new());
+        let follow = out.starts_with("[Project Memory")
+            && !out.contains("Refused")
+            && !out.ends_with("\n(already read above; unchanged)");
+        return (out, follow.then_some(spec.followup_prompt), Vec::new());
     }
 
     let paragraphs = doc_index.paragraphs();

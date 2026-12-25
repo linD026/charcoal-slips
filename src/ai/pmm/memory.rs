@@ -271,8 +271,10 @@ impl ConversationMemory {
         let tail_chars: usize = self
             .uncompressed_messages()
             .iter()
-            .filter_map(|m| m.content.as_deref())
-            .map(|c| c.chars().count())
+            .map(|m| {
+                m.content.as_deref().map_or(0, |c| c.chars().count())
+                    + m.thinking.as_deref().map_or(0, |t| t.chars().count())
+            })
             .sum();
         let summary_chars = self.compressed_summary().map_or(0, |s| s.chars().count());
         tail_chars + summary_chars

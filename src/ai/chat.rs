@@ -7,7 +7,7 @@ use crate::ai::endpoints::{ActiveClient, EndpointCooldown};
 use crate::ai::pmm::compress::build_filtered_context;
 use crate::ai::pmm::memory::{ContextUsageBreakdown, ConversationMemory, estimate_tokens};
 use crate::ai::pmm::prompts::{build_user_prompt, compression_system_prompt, plan_phase_prompt};
-use crate::ai::tools::{ToolCaller, ToolSpec, tool_guidelines_for};
+use crate::ai::tools::{ToolCaller, ToolSpec, push_unavailable_tools, tool_guidelines_for};
 use crate::ai::{
     AgentStep, AiEvent, AiStatus, RetryNotice, SelectionContext, SubagentState, TokenUsage,
     TurnOutput,
@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -169,18 +169,20 @@ pub struct ChatState {
     pub show_context_window: bool,
     /// Cached estimated token usage so per-frame UI bars avoid re-scanning PMM every frame.
     usage_cache: RefCell<Option<(ContextUsageKey, ContextUsageBreakdown)>>,
-    /// Cached `(byte_len, checked_at)` for `.ccslips/AGENT_MEMORY.md` to avoid per-frame `stat` calls.
-    memory_file_cache: RefCell<Option<(Option<u64>, Instant)>>,
+    /// Cached `(workspace_root, byte_len, checked_at)` for `.ccslips/AGENT_MEMORY.md`.
+    memory_file_cache: RefCell<Option<(PathBuf, Option<u64>, Instant)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ContextUsageKey {
     mem_len: usize,
+    mem_gen: u64,
     compressed_count: usize,
     summary_len: usize,
     last_msg_len: usize,
     num_ctx: usize,
     has_document: bool,
+    has_workspace: bool,
     sys_prompt_hash: u64,
     active_tool_bytes: usize,
 }
@@ -485,7 +487,12 @@ impl ChatState {
     ///
     /// Only counts `Tool` step tokens from currently `Running` entries because completed
     /// prior turns' tool outputs are kept only in debug UI and never re-sent in PMM.
-    pub fn context_usage(&self, config: &AiConfig, has_document: bool) -> ContextUsageBreakdown {
+    pub fn context_usage(
+        &self,
+        config: &AiConfig,
+        has_document: bool,
+        has_workspace: bool,
+    ) -> ContextUsageBreakdown {
         let active_tool_bytes: usize = self
             .entries
             .iter()
@@ -498,6 +505,7 @@ impl ChatState {
         config.system_prompt.hash(&mut hasher);
         let key = ContextUsageKey {
             mem_len: self.memory.len(),
+            mem_gen: self.memory.generation(),
             compressed_count: self.memory.compressed_count(),
             summary_len: self.memory.compressed_summary().map_or(0, str::len),
             last_msg_len: self
@@ -508,6 +516,7 @@ impl ChatState {
                 .map_or(0, str::len),
             num_ctx: config.num_ctx,
             has_document,
+            has_workspace,
             sys_prompt_hash: hasher.finish(),
             active_tool_bytes,
         };
@@ -518,8 +527,10 @@ impl ChatState {
         }
 
         let sys_prompt = plan_phase_prompt(&config.system_prompt, None, false, false);
-        let sys_tools = if has_document {
-            tool_guidelines_for(ToolCaller::Main, None, &[])
+        let sys_tools = if has_document || has_workspace {
+            let mut excl = Vec::new();
+            push_unavailable_tools(&mut excl, has_document, has_workspace);
+            tool_guidelines_for(ToolCaller::Main, None, &excl)
         } else {
             String::new()
         };
@@ -589,11 +600,12 @@ impl ChatState {
     }
 
     /// Returns the cached byte length of `.ccslips/AGENT_MEMORY.md` under `workspace_root`,
-    /// refreshing at most every 2 seconds (and immediately after any `memory` tool step).
+    /// refreshing on workspace change, immediately after any `memory` tool step, or every 2 s.
     pub fn agent_memory_size(&self, workspace_root: &Path) -> Option<u64> {
         const TTL: Duration = Duration::from_secs(2);
         let now = Instant::now();
-        if let Some((size, checked_at)) = *self.memory_file_cache.borrow()
+        if let Some((ref cached_root, size, checked_at)) = *self.memory_file_cache.borrow()
+            && cached_root == workspace_root
             && now.duration_since(checked_at) < TTL
         {
             return size;
@@ -603,7 +615,7 @@ impl ChatState {
             .ok()
             .filter(|m| m.is_file())
             .map(|m| m.len());
-        *self.memory_file_cache.borrow_mut() = Some((size, now));
+        *self.memory_file_cache.borrow_mut() = Some((workspace_root.to_path_buf(), size, now));
         size
     }
 
@@ -627,6 +639,11 @@ impl ChatState {
             + self.input.capacity()
             + self.models_error.as_ref().map_or(0, String::capacity)
             + self.compression_error.as_ref().map_or(0, String::capacity)
+            + self
+                .memory_file_cache
+                .borrow()
+                .as_ref()
+                .map_or(0, |(p, _, _)| p.capacity())
             + self.entries.capacity() * size_of::<ChatEntry>()
             + self.available_models.capacity() * size_of::<String>();
         for model in &self.available_models {

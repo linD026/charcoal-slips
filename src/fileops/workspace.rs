@@ -37,6 +37,17 @@ pub(crate) fn is_ignored_workspace_component(name: &str, extra_ignored: &[&str])
         || extra_ignored.contains(&name)
 }
 
+/// Returns `true` when any normal component in `rel` is ignored (hidden dot, `.git`, `.ccslips`,
+/// `target`, or in `extra_ignored`).
+pub(crate) fn has_ignored_component(rel: &Path, extra_ignored: &[&str]) -> bool {
+    rel.components().any(|c| match c {
+        std::path::Component::Normal(part) => {
+            is_ignored_workspace_component(&part.to_string_lossy(), extra_ignored)
+        }
+        _ => false,
+    })
+}
+
 /// Resolves `raw_path` (relative to `canon_root` or absolute inside it) to `(canonical_path, rel_path)`.
 ///
 /// Rejects empty paths, paths escaping `canon_root` via `..` or symlinks, and paths whose
@@ -67,12 +78,7 @@ pub(crate) fn resolve_workspace_path(
         .strip_prefix(canon_root)
         .map(Path::to_path_buf)
         .unwrap_or_default();
-    if rel.components().any(|c| match c {
-        std::path::Component::Normal(part) => {
-            is_ignored_workspace_component(&part.to_string_lossy(), &[])
-        }
-        _ => false,
-    }) {
+    if has_ignored_component(&rel, &[]) {
         return Err(format!(
             "Path '{}' is ignored by workspace rules (hidden/dot, .git, .ccslips, or target).",
             trimmed

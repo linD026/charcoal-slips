@@ -6,7 +6,9 @@
 
 use super::ToolSpec;
 use crate::ai::pmm::context::AgentContext;
-use crate::fileops::workspace::{is_ignored_workspace_component, resolve_workspace_path};
+use crate::fileops::workspace::{
+    has_ignored_component, is_ignored_workspace_component, resolve_workspace_path,
+};
 use crate::monitor::format_bytes;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -138,7 +140,7 @@ pub(crate) fn execute_list_dir(
     let mut visited = HashSet::new();
     visited.insert(canon_dir.clone());
 
-    collect_dir_entries(
+    if let Err(err) = collect_dir_entries(
         root,
         &canon_dir,
         &canon_dir,
@@ -148,7 +150,9 @@ pub(crate) fn execute_list_dir(
         &mut visited,
         &mut entries,
         &mut truncated,
-    );
+    ) {
+        return format!("Failed to list directory '{}': {}", display_rel, err);
+    }
 
     agent_ctx.mark_listed_dir(dedup_key);
 
@@ -195,9 +199,11 @@ fn collect_dir_entries(
     visited: &mut HashSet<PathBuf>,
     out: &mut Vec<String>,
     truncated: &mut bool,
-) {
-    let Ok(read_dir) = fs::read_dir(current_dir) else {
-        return;
+) -> std::io::Result<()> {
+    let read_dir = match fs::read_dir(current_dir) {
+        Ok(rd) => rd,
+        Err(err) if current_depth == 1 => return Err(err),
+        Err(_) => return Ok(()),
     };
 
     let mut dirs: Vec<(String, PathBuf, PathBuf)> = Vec::new();
@@ -222,12 +228,7 @@ fn collect_dir_entries(
             let rel_root = canon_target
                 .strip_prefix(canon_root)
                 .unwrap_or(Path::new(""));
-            if rel_root.components().any(|c| match c {
-                std::path::Component::Normal(part) => {
-                    is_ignored_workspace_component(&part.to_string_lossy(), &[])
-                }
-                _ => false,
-            }) {
+            if has_ignored_component(rel_root, &[]) {
                 continue;
             }
             let Ok(meta) = fs::metadata(&canon_target) else {
@@ -235,7 +236,11 @@ fn collect_dir_entries(
             };
             (canon_target, meta.is_dir(), meta.len())
         } else if file_type.is_dir() {
-            let canon_target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            let canon_target = if current_depth < max_depth {
+                fs::canonicalize(&path).unwrap_or_else(|_| path.clone())
+            } else {
+                path.clone()
+            };
             (canon_target, true, 0)
         } else if file_type.is_file() {
             let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -262,11 +267,11 @@ fn collect_dir_entries(
     for (rel_display, entry_path, canon_target) in dirs {
         if out.len() >= cap {
             *truncated = true;
-            return;
+            return Ok(());
         }
         out.push(format!("{}/", rel_display));
-        if current_depth < max_depth && visited.insert(canon_target) {
-            collect_dir_entries(
+        if current_depth < max_depth && visited.insert(canon_target.clone()) {
+            let _ = collect_dir_entries(
                 canon_root,
                 base_dir,
                 &entry_path,
@@ -277,8 +282,10 @@ fn collect_dir_entries(
                 out,
                 truncated,
             );
+            // Pop on backtrack so symlinked subtrees visited deeper don't hide shallower occurrences.
+            visited.remove(&canon_target);
             if *truncated {
-                return;
+                return Ok(());
             }
         }
     }
@@ -286,11 +293,12 @@ fn collect_dir_entries(
     for (rel_display, size) in files {
         if out.len() >= cap {
             *truncated = true;
-            return;
+            return Ok(());
         }
         let len = usize::try_from(size).unwrap_or(usize::MAX);
         out.push(format!("{} ({})", rel_display, format_bytes(len)));
     }
+    Ok(())
 }
 
 #[cfg(test)]

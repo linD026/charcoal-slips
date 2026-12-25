@@ -10,7 +10,7 @@ use super::read_file::truncate_utf8_bytes;
 use crate::ai::pmm::context::AgentContext;
 use serde_json::{Value, json};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -112,47 +112,84 @@ pub fn parse_memory_args(args: &Value) -> Result<MemoryAction, String> {
     }
 }
 
-/// Resolves the private storage dir/file inside `canon_root`, rejecting symlink escapes.
+/// Resolves the private storage dir/file inside `canon_root`, rejecting any symlink
+/// (even in-workspace targets) so writes/clears can never redirect to another file.
 fn resolve_memory_storage(canon_root: &Path) -> Result<(PathBuf, PathBuf), String> {
     let dir_candidate = canon_root.join(MEMORY_DIR_NAME);
-    let resolved_dir = if fs::symlink_metadata(&dir_candidate).is_ok() {
-        let canon_dir = fs::canonicalize(&dir_candidate)
-            .map_err(|_| "Persistent project memory storage is inaccessible.".to_string())?;
-        if !canon_dir.starts_with(canon_root) || !canon_dir.is_dir() {
-            return Err("Persistent project memory storage is outside the workspace.".to_string());
+    let resolved_dir = match fs::symlink_metadata(&dir_candidate) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("Persistent project memory storage is invalid.".to_string());
+            }
+            let canon_dir = fs::canonicalize(&dir_candidate)
+                .map_err(|_| "Persistent project memory storage is inaccessible.".to_string())?;
+            if !canon_dir.starts_with(canon_root) || !canon_dir.is_dir() {
+                return Err(
+                    "Persistent project memory storage is outside the workspace.".to_string(),
+                );
+            }
+            canon_dir
         }
-        canon_dir
-    } else {
-        dir_candidate
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => dir_candidate,
+        Err(_) => return Err("Persistent project memory storage is inaccessible.".to_string()),
     };
 
     let file_candidate = resolved_dir.join(MEMORY_FILE_NAME);
-    let resolved_file = if fs::symlink_metadata(&file_candidate).is_ok() {
-        let canon_file = fs::canonicalize(&file_candidate)
-            .map_err(|_| "Persistent project memory storage is inaccessible.".to_string())?;
-        if !canon_file.starts_with(canon_root) || !canon_file.is_file() {
-            return Err("Persistent project memory storage is invalid.".to_string());
+    let resolved_file = match fs::symlink_metadata(&file_candidate) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err("Persistent project memory storage is invalid.".to_string());
+            }
+            let canon_file = fs::canonicalize(&file_candidate)
+                .map_err(|_| "Persistent project memory storage is inaccessible.".to_string())?;
+            if !canon_file.starts_with(canon_root) || !canon_file.is_file() {
+                return Err("Persistent project memory storage is invalid.".to_string());
+            }
+            canon_file
         }
-        canon_file
-    } else {
-        file_candidate
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => file_candidate,
+        Err(_) => return Err("Persistent project memory storage is inaccessible.".to_string()),
     };
 
     Ok((resolved_dir, resolved_file))
 }
 
-fn read_existing_memory(file_path: &Path) -> Result<Option<String>, String> {
-    if !file_path.exists() {
-        return Ok(None);
+/// Reads at most `cap_bytes + 1` bytes from `file_path`, returning `(text, total_file_bytes)`.
+fn read_existing_memory_bounded(
+    file_path: &Path,
+    cap_bytes: usize,
+) -> Result<Option<(String, u64)>, String> {
+    let file = match File::open(file_path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Failed to read persistent project memory.".to_string()),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|_| "Failed to inspect persistent project memory.".to_string())?;
+    if !meta.is_file() {
+        return Err("Persistent project memory storage is invalid.".to_string());
     }
-    let bytes =
-        fs::read(file_path).map_err(|_| "Failed to read persistent project memory.".to_string())?;
+    let total_len = meta.len();
+    let limit = (cap_bytes as u64).saturating_add(1);
+    let mut bytes = Vec::with_capacity(total_len.min(limit) as usize);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Failed to read persistent project memory.".to_string())?;
     if bytes.contains(&0) {
         return Err("Persistent project memory contains invalid binary data.".to_string());
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| "Persistent project memory contains invalid UTF-8.".to_string())?;
-    Ok(Some(text))
+    let text = match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(err) if total_len > cap_bytes as u64 => {
+            let valid = err.utf8_error().valid_up_to();
+            let mut raw = err.into_bytes();
+            raw.truncate(valid);
+            String::from_utf8(raw).unwrap_or_default()
+        }
+        Err(_) => return Err("Persistent project memory contains invalid UTF-8.".to_string()),
+    };
+    Ok(Some((text, total_len)))
 }
 
 fn atomic_write_memory(
@@ -213,23 +250,23 @@ pub(crate) fn execute_memory(
             if agent_ctx.is_memory_read_unchanged() {
                 return "[Project Memory]\n(already read above; unchanged)".to_string();
             }
-            match read_existing_memory(&file_path) {
+            match read_existing_memory_bounded(&file_path, cap_bytes) {
                 Ok(None) => {
                     agent_ctx.mark_memory_read();
                     "[Project Memory]\n(empty — no saved project memory yet)".to_string()
                 }
-                Ok(Some(text)) if text.trim().is_empty() => {
+                Ok(Some((text, _))) if text.trim().is_empty() => {
                     agent_ctx.mark_memory_read();
                     "[Project Memory]\n(empty — no saved project memory yet)".to_string()
                 }
-                Ok(Some(text)) => {
+                Ok(Some((text, total_len))) => {
                     agent_ctx.mark_memory_read();
-                    if text.len() > cap_bytes {
+                    if total_len > cap_bytes as u64 {
                         let clipped = truncate_utf8_bytes(&text, cap_bytes);
                         format!(
                             "[Project Memory | truncated at {} of {} bytes — condense with action=\"write\"]\n{}",
                             clipped.len(),
-                            text.len(),
+                            total_len,
                             clipped
                         )
                     } else {
@@ -241,12 +278,23 @@ pub(crate) fn execute_memory(
                         )
                     }
                 }
-                Err(err) => err,
+                Err(err) => {
+                    // Mark read so the model can recover via `write` or `clear` after seeing the error.
+                    agent_ctx.mark_memory_mutated(true);
+                    err
+                }
             }
         }
         MemoryAction::Append(addition) => {
-            let existing = match read_existing_memory(&file_path) {
-                Ok(opt) => opt.unwrap_or_default(),
+            let existing = match read_existing_memory_bounded(&file_path, cap_bytes) {
+                Ok(Some((_, total_len))) if total_len > cap_bytes as u64 => {
+                    return format!(
+                        "[Project Memory]\nRefused append: existing memory ({} bytes) already exceeds limit ({} bytes). Call `read` and condense with `write`.",
+                        total_len, cap_bytes
+                    );
+                }
+                Ok(Some((text, _))) => text,
+                Ok(None) => String::new(),
                 Err(err) => return err,
             };
             let combined = if existing.trim().is_empty() {
@@ -272,8 +320,8 @@ pub(crate) fn execute_memory(
             )
         }
         MemoryAction::Write(content) => {
-            let existing_non_empty = match read_existing_memory(&file_path) {
-                Ok(Some(text)) => !text.trim().is_empty(),
+            let existing_non_empty = match read_existing_memory_bounded(&file_path, cap_bytes) {
+                Ok(Some((text, total_len))) => total_len > 0 && !text.trim().is_empty(),
                 Ok(None) => false,
                 Err(_) => true,
             };
@@ -298,16 +346,18 @@ pub(crate) fn execute_memory(
             )
         }
         MemoryAction::Clear => {
-            let existing_non_empty = match read_existing_memory(&file_path) {
-                Ok(Some(text)) => !text.trim().is_empty(),
+            let existing_non_empty = match read_existing_memory_bounded(&file_path, cap_bytes) {
+                Ok(Some((text, total_len))) => total_len > 0 && !text.trim().is_empty(),
                 Ok(None) => false,
                 Err(_) => true,
             };
             if existing_non_empty && !agent_ctx.has_read_memory() {
                 return "[Project Memory]\nRefused to clear existing project memory before reading it. Call `memory` with `action: \"read\"` first.".to_string();
             }
-            if file_path.exists() && fs::remove_file(&file_path).is_err() {
-                return "Failed to clear persistent project memory.".to_string();
+            match fs::remove_file(&file_path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return "Failed to clear persistent project memory.".to_string(),
             }
             agent_ctx.mark_memory_mutated(true);
             "[Project Memory]\nCleared.".to_string()

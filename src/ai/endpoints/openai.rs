@@ -818,7 +818,10 @@ impl OpenAiClient {
             }
         }
         let first_trimmed = first_line.trim_start();
-        if first_trimmed.starts_with("data:") || first_trimmed.starts_with(':') {
+        if first_trimmed.starts_with("data:")
+            || first_trimmed.starts_with(':')
+            || first_trimmed.starts_with("event:")
+        {
             return Ok(consume_sse_reader(
                 &mut reader,
                 Some(&first_line),
