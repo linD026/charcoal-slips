@@ -16,6 +16,7 @@ use crate::ai::tools::grep_para::{
     IndexedParagraph, PREVIEW_MAX_CHARS, index_paragraphs, parse_para_ids_arg,
 };
 use crate::ai::tools::list_dir::execute_list_dir;
+use crate::ai::tools::memory::execute_memory;
 use crate::ai::tools::read_file::execute_read_file;
 use crate::ai::tools::{ToolCaller, find_tool, push_unavailable_tools, tool_schemas_for};
 use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, RetryNotice, TokenUsage};
@@ -113,6 +114,7 @@ pub(crate) struct WorkspaceToolLimits {
     pub read_file_max_lines: usize,
     pub read_file_max_bytes: usize,
     pub list_dir_max_entries: usize,
+    pub memory_max_bytes: usize,
 }
 
 impl WorkspaceToolLimits {
@@ -121,6 +123,7 @@ impl WorkspaceToolLimits {
             read_file_max_lines: config.read_file_max_lines,
             read_file_max_bytes: config.read_file_max_bytes,
             list_dir_max_entries: config.list_dir_max_entries,
+            memory_max_bytes: config.memory_max_bytes,
         }
     }
 }
@@ -640,8 +643,8 @@ pub(crate) fn assign_tool_call_ids(
     }
 }
 
-/// Dispatches shared document, workspace, and skill tools (`list_paras`, `grep_para`,
-/// `read_file`, `list_dir`, `grammar`) with strict [`ToolScope`] and optional allowlist checks.
+/// Dispatches shared document, workspace, memory, and skill tools (`list_paras`, `grep_para`,
+/// `read_file`, `list_dir`, `memory`, `grammar`) with strict [`ToolScope`] and optional allowlist checks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_common_tool(
     caller: ToolCaller,
@@ -713,6 +716,16 @@ pub(crate) fn execute_common_tool(
             args,
             workspace.canon_root(),
             ws_limits.list_dir_max_entries,
+            agent_ctx,
+        );
+        return (out, Some(spec.followup_prompt), Vec::new());
+    }
+
+    if spec.name == "memory" {
+        let out = execute_memory(
+            args,
+            workspace.canon_root(),
+            ws_limits.memory_max_bytes,
             agent_ctx,
         );
         return (out, Some(spec.followup_prompt), Vec::new());
@@ -809,6 +822,7 @@ mod tests {
             read_file_max_lines: 400,
             read_file_max_bytes: 24_576,
             list_dir_max_entries: 200,
+            memory_max_bytes: 16_384,
         };
 
         let (bad, bad_guide, _) = execute_common_tool(
@@ -847,6 +861,18 @@ mod tests {
             &mut ctx,
         );
         assert!(main_status.contains("SubagentOnly"));
+
+        let (sub_mem, _, _) = execute_common_tool(
+            ToolCaller::Subagent,
+            None,
+            "memory",
+            &json!({ "action": "read" }),
+            &doc_index,
+            &ws,
+            ws_limits,
+            &mut ctx,
+        );
+        assert!(sub_mem.contains("MainOnly"));
 
         let (list_out, list_guide, previews) = execute_common_tool(
             ToolCaller::Main,

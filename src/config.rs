@@ -156,6 +156,10 @@ fn default_ai_list_dir_max_entries() -> usize {
     200
 }
 
+fn default_ai_memory_max_bytes() -> usize {
+    16_384
+}
+
 /// Wire protocol used by the configured generative chat endpoint.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -270,6 +274,9 @@ pub struct AiConfig {
     /// Maximum entries returned by one `list_dir` tool call.
     #[serde(default = "default_ai_list_dir_max_entries")]
     pub list_dir_max_entries: usize,
+    /// Maximum UTF-8 bytes allowed in persistent agent memory (`.ccslips/AGENT_MEMORY.md`).
+    #[serde(default = "default_ai_memory_max_bytes")]
+    pub memory_max_bytes: usize,
 }
 
 /// Default built PDF filename used when `build.pdf_path` is omitted from config JSON.
@@ -731,6 +738,7 @@ impl Default for CCslipsConfig {
                 read_file_max_lines: default_ai_read_file_max_lines(),
                 read_file_max_bytes: default_ai_read_file_max_bytes(),
                 list_dir_max_entries: default_ai_list_dir_max_entries(),
+                memory_max_bytes: default_ai_memory_max_bytes(),
             },
             build: BuildConfig {
                 command: "make".into(),

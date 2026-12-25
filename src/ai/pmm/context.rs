@@ -14,6 +14,8 @@ pub struct AgentContext {
     pub fetched_para_ids: HashSet<usize>,
     read_file_keys: HashSet<(PathBuf, usize, usize)>,
     listed_dir_keys: HashSet<(PathBuf, usize)>,
+    memory_read: bool,
+    memory_read_unchanged: bool,
 }
 
 impl AgentContext {
@@ -55,6 +57,8 @@ impl AgentContext {
             fetched_para_ids: HashSet::new(),
             read_file_keys: HashSet::new(),
             listed_dir_keys: HashSet::new(),
+            memory_read: false,
+            memory_read_unchanged: false,
         };
         ctx.trim_to_budget();
         ctx
@@ -82,6 +86,28 @@ impl AgentContext {
 
     pub fn mark_listed_dir(&mut self, key: (PathBuf, usize)) {
         self.listed_dir_keys.insert(key);
+    }
+
+    pub fn has_read_memory(&self) -> bool {
+        self.memory_read
+    }
+
+    pub fn is_memory_read_unchanged(&self) -> bool {
+        self.memory_read_unchanged
+    }
+
+    pub fn mark_memory_read(&mut self) {
+        self.memory_read = true;
+        self.memory_read_unchanged = true;
+    }
+
+    /// Invalidates consecutive-read dedup after any mutation; `knows_full_state` is `true`
+    /// after `write` or `clear` (not `append`, which leaves unseen prior lines unread).
+    pub fn mark_memory_mutated(&mut self, knows_full_state: bool) {
+        if knows_full_state {
+            self.memory_read = true;
+        }
+        self.memory_read_unchanged = false;
     }
 
     pub fn push_assistant(&mut self, msg: OllamaMessage) {

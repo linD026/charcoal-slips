@@ -199,7 +199,7 @@ struct ReadSlice {
     is_live: bool,
 }
 
-fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+pub(super) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     let mut end = max_bytes.min(s.len());
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;

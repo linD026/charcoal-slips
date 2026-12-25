@@ -167,6 +167,8 @@ mod tests {
         assert!(plan.contains("- `fork_subagents`"));
         assert!(plan.contains("- `read_file`"));
         assert!(plan.contains("- `list_dir`"));
+        assert!(plan.contains("- `memory`"));
+        assert!(!plan.contains("AGENT_MEMORY"));
         assert!(!plan.contains("- `report_status`"));
 
         let join = join_phase_prompt("Custom base.", true, true);
@@ -181,6 +183,7 @@ mod tests {
         let ws_only = plan_phase_prompt("Custom base.", None, false, true);
         assert!(ws_only.contains("- `read_file`"));
         assert!(ws_only.contains("- `list_dir`"));
+        assert!(ws_only.contains("- `memory`"));
         assert!(ws_only.contains("- `fork_subagents`"));
         assert!(!ws_only.contains("- `list_paras`"));
         assert!(!ws_only.contains("- `grep_para`"));
@@ -205,6 +208,7 @@ mod tests {
         assert!(sub.contains("`grep_para`"));
         assert!(sub.contains("`read_file`"));
         assert!(!sub.contains("`fork_subagents`"));
+        assert!(!sub.contains("- `memory`"));
 
         let sub_no_doc = subagent_system_prompt(
             "Reader",

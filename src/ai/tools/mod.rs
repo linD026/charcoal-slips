@@ -10,6 +10,7 @@ pub mod grammar;
 pub mod grep_para;
 pub mod list_dir;
 pub mod list_paras;
+pub mod memory;
 pub mod read_file;
 pub mod report_status;
 
@@ -90,6 +91,7 @@ pub fn all_tools() -> &'static [ToolSpec] {
         grep_para::GREP_PARA_TOOL,
         read_file::READ_FILE_TOOL,
         list_dir::LIST_DIR_TOOL,
+        memory::MEMORY_TOOL,
         grammar::GRAMMAR_TOOL,
         fork_subagents::FORK_SUBAGENTS_TOOL,
         report_status::REPORT_STATUS_TOOL,
@@ -113,7 +115,7 @@ pub fn push_unavailable_tools(out: &mut Vec<&str>, has_document: bool, has_works
         out.extend(["list_paras", "grep_para", "grammar"]);
     }
     if !has_workspace {
-        out.extend(["read_file", "list_dir"]);
+        out.extend(["read_file", "list_dir", "memory"]);
     }
 }
 

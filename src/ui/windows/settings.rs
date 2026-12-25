@@ -835,6 +835,16 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
                         .speed(10.0),
                 )
                 .on_hover_text("Maximum entries returned per list_dir call (depth 1-3).");
+                ui.add_space(8.0);
+                ui.label("Memory Bytes:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.memory_max_bytes)
+                        .clamp_range(512..=262_144)
+                        .speed(512.0),
+                )
+                .on_hover_text(
+                    "Maximum UTF-8 bytes allowed in .ccslips/AGENT_MEMORY.md (main agent `memory` tool; path hidden from the agent).",
+                );
             });
             ui.end_row();
         });

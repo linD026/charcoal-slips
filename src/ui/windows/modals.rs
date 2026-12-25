@@ -389,7 +389,11 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("target").strong().code());
                             ui.label("and dotfiles, even with no file open);");
                             ui.label(egui::RichText::new("fork_subagents").strong().code());
-                            ui.label("is MainOnly and");
+                            ui.label("and");
+                            ui.label(egui::RichText::new("memory").strong().code());
+                            ui.label("(stores cross-session notes in");
+                            ui.label(egui::RichText::new(".ccslips/AGENT_MEMORY.md").strong().code());
+                            ui.label("; path hidden from the agent) are MainOnly, and");
                             ui.label(egui::RichText::new("report_status").strong().code());
                             ui.label("is SubagentOnly.");
                         });
