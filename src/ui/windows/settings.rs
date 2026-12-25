@@ -103,73 +103,10 @@ impl CCslipsApp {
             .default_height(480.0)
             .min_width(440.0)
             .show(ctx, |ui| {
-                // Capture bounded window inner width before grids/scroll areas so no tab
-                // (especially `AI`, `Build`, `Editor`, or `Raw JSON`) can widen the window.
-                let inner_w = ui.available_width().max(320.0);
-                let field_w = (inner_w - 165.0).max(160.0);
-
                 // --- Config File Management Bar ---
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("Config:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut st.path_input)
-                                .desired_width((inner_w - 255.0).max(120.0)),
-                        );
-                        if ui
-                            .selectable_label(st.show_browser, "📂 Browse")
-                            .on_hover_text("Browse .json config files in workspace")
-                            .clicked()
-                        {
-                            st.show_browser = !st.show_browser;
-                            if st.show_browser {
-                                st.browser_root = PathBuf::from(&st.draft.build.working_directory);
-                            }
-                        }
-                        if ui
-                            .button("📥 Load")
-                            .on_hover_text("Load config from specified path")
-                            .clicked()
-                        {
-                            let p = PathBuf::from(st.path_input.trim());
-                            load_requested = Some(p);
-                        }
-                        if ui
-                            .button("🔄 Reload")
-                            .on_hover_text("Reload active config from disk")
-                            .clicked()
-                        {
-                            load_requested = Some(self.config_path.clone());
-                        }
-                    });
-
-                    if st.show_browser {
-                        ui.separator();
-                        let root = st.browser_root.clone();
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!("Root: {}", root.display())).weak(),
-                            );
-                            if let Some(parent) = root.parent()
-                                && ui.small_button("Up").clicked()
-                            {
-                                st.browser_root = parent.to_path_buf();
-                            }
-                        });
-                        egui::ScrollArea::vertical()
-                            .id_source("settings_json_browser")
-                            .max_height(130.0)
-                            .show(ui, |ui| {
-                                if let Some(picked) =
-                                    render_json_file_browser(ui, &root, &st.path_input)
-                                {
-                                    st.path_input = picked.to_string_lossy().into_owned();
-                                    load_requested = Some(picked);
-                                    st.show_browser = false;
-                                }
-                            });
-                    }
-                });
+                if let Some(p) = render_config_bar(ui, &mut st, &self.config_path) {
+                    load_requested = Some(p);
+                }
 
                 if let Some(path) = load_requested.take() {
                     match self.load_config_from_path(path, Some(ctx)) {
@@ -216,27 +153,7 @@ impl CCslipsApp {
                 ui.separator();
 
                 // --- Tab Body ---
-                let body_height = (ui.available_height() - 62.0).max(160.0);
-                egui::ScrollArea::vertical()
-                    .id_source("settings_tab_body")
-                    .max_height(body_height)
-                    .show(ui, |ui| match st.active_tab {
-                        SettingsTab::Build => render_build_tab(ui, &mut st.draft, field_w),
-                        SettingsTab::Editor => render_editor_tab(ui, &mut st.draft, field_w),
-                        SettingsTab::Ai => render_ai_tab(ui, &mut st.draft, inner_w, field_w),
-                        SettingsTab::Ui => render_ui_tab(ui, &mut st.draft),
-                        SettingsTab::RawJson => {
-                            let resp = ui.add(
-                                egui::TextEdit::multiline(&mut st.raw_json)
-                                    .code_editor()
-                                    .desired_width((inner_w - 12.0).max(240.0))
-                                    .desired_rows(16),
-                            );
-                            if resp.changed() {
-                                st.raw_json_dirty = true;
-                            }
-                        }
-                    });
+                render_tab_body(ui, &mut st);
 
                 ui.separator();
 
@@ -327,17 +244,159 @@ impl CCslipsApp {
     }
 }
 
-fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, field_w: f32) {
-    ui.label(
-        egui::RichText::new("Configure how Ctrl/Cmd+S compiles your LaTeX project and which built PDF is shown.")
-            .weak()
-            .small(),
+/// Renders the config file selector bar and optional collapsible `.json` browser.
+///
+/// Right-aligns action buttons first so the path `TextEdit` fills only the exact remaining
+/// width without a magic subtraction that can feed back into window auto-sizing.
+fn render_config_bar(
+    ui: &mut egui::Ui,
+    st: &mut SettingsState,
+    active_config_path: &Path,
+) -> Option<PathBuf> {
+    let mut load_requested = None;
+    ui.group(|ui| {
+        ui.horizontal(|ui| {
+            ui.label("Config:");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("🔄 Reload")
+                    .on_hover_text("Reload active config from disk")
+                    .clicked()
+                {
+                    load_requested = Some(active_config_path.to_path_buf());
+                }
+                if ui
+                    .button("📥 Load")
+                    .on_hover_text("Load config from specified path")
+                    .clicked()
+                {
+                    load_requested = Some(PathBuf::from(st.path_input.trim()));
+                }
+                if ui
+                    .selectable_label(st.show_browser, "📂 Browse")
+                    .on_hover_text("Browse .json config files in workspace")
+                    .clicked()
+                {
+                    st.show_browser = !st.show_browser;
+                    if st.show_browser {
+                        st.browser_root = PathBuf::from(&st.draft.build.working_directory);
+                    }
+                }
+                let input_w = (ui.available_width() - 2.0).max(80.0);
+                ui.add(egui::TextEdit::singleline(&mut st.path_input).desired_width(input_w));
+            });
+        });
+
+        if st.show_browser {
+            ui.separator();
+            let root = st.browser_root.clone();
+            ui.horizontal(|ui| {
+                if let Some(parent) = root.parent()
+                    && ui.small_button("Up").clicked()
+                {
+                    st.browser_root = parent.to_path_buf();
+                }
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("Root: {}", root.display())).weak(),
+                    )
+                    .truncate(true),
+                );
+            });
+            egui::ScrollArea::vertical()
+                .id_source("settings_json_browser")
+                .max_height(130.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if let Some(picked) = render_json_file_browser(ui, &root, &st.path_input) {
+                        st.path_input = picked.to_string_lossy().into_owned();
+                        load_requested = Some(picked);
+                        st.show_browser = false;
+                    }
+                });
+        }
+    });
+    load_requested
+}
+
+/// Renders the scrollable body for the active Settings tab with pre-reserved scrollbar width
+/// so widgets keep the exact same finite width whether or not the vertical scrollbar shows.
+fn render_tab_body(ui: &mut egui::Ui, st: &mut SettingsState) {
+    let body_height = (ui.available_height() - 62.0).max(160.0);
+    let scroll_style = ui.spacing().scroll;
+    let scroll_reserve = scroll_style.bar_width
+        + scroll_style.bar_inner_margin
+        + scroll_style.bar_outer_margin
+        + 6.0;
+    let body_w = (ui.available_width() - scroll_reserve).max(260.0);
+    egui::ScrollArea::vertical()
+        .id_source("settings_tab_body")
+        .max_height(body_height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| match st.active_tab {
+            SettingsTab::Build => render_build_tab(ui, &mut st.draft, body_w),
+            SettingsTab::Editor => render_editor_tab(ui, &mut st.draft, body_w),
+            SettingsTab::Ai => render_ai_tab(ui, &mut st.draft, body_w),
+            SettingsTab::Ui => render_ui_tab(ui, &mut st.draft),
+            SettingsTab::RawJson => {
+                let resp = ui.add(
+                    egui::TextEdit::multiline(&mut st.raw_json)
+                        .code_editor()
+                        .desired_width(body_w)
+                        .desired_rows(16),
+                );
+                if resp.changed() {
+                    st.raw_json_dirty = true;
+                }
+            }
+        });
+}
+
+/// Computes the exact finite width for value-column inputs inside a two-column settings grid
+/// by measuring the widest label in column 0 with the active UI font and subtracting spacing.
+fn grid_field_width(ui: &egui::Ui, body_w: f32, col0_labels: &[&str], col_spacing: f32) -> f32 {
+    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let max_label_w = ui.fonts(|fonts| {
+        col0_labels
+            .iter()
+            .map(|label| {
+                fonts
+                    .layout_no_wrap((*label).to_string(), font_id.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max)
+    });
+    (body_w - max_label_w - col_spacing - 8.0).max(120.0)
+}
+
+fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
+    let col_spacing = 12.0;
+    let field_w = grid_field_width(
+        ui,
+        body_w,
+        &[
+            "Build Command:",
+            "Working Directory:",
+            "Built PDF Path:",
+            "Custom PDFium Path:",
+            "Auto-save Before Build:",
+        ],
+        col_spacing,
+    );
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new("Configure how Ctrl/Cmd+S compiles your LaTeX project and which built PDF is shown.")
+                .weak()
+                .small(),
+        )
+        .wrap(true),
     );
     ui.add_space(6.0);
 
     egui::Grid::new("settings_build_grid")
         .num_columns(2)
-        .spacing([12.0, 8.0])
+        .spacing([col_spacing, 8.0])
         .show(ui, |ui| {
             ui.label("Build Command:")
                 .on_hover_text("Shell command run asynchronously on Ctrl/Cmd+S from Central (e.g. make, latexmk -pdf main.tex).");
@@ -395,17 +454,32 @@ fn render_build_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, field_w: f32) 
         });
 }
 
-fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, field_w: f32) {
-    ui.label(
-        egui::RichText::new("Applies to both Central and General Panel Editor tabs. Font size scales with UI zoom.")
-            .weak()
-            .small(),
+fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
+    let col_spacing = 12.0;
+    let field_w = grid_field_width(
+        ui,
+        body_w,
+        &[
+            "Font Size:",
+            "BibTeX Directory:",
+            "Label Commands:",
+            "Autocomplete Rules:",
+        ],
+        col_spacing,
+    );
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new("Applies to both Central and General Panel Editor tabs. Font size scales with UI zoom.")
+                .weak()
+                .small(),
+        )
+        .wrap(true),
     );
     ui.add_space(6.0);
 
     egui::Grid::new("settings_editor_grid")
         .num_columns(2)
-        .spacing([12.0, 8.0])
+        .spacing([col_spacing, 8.0])
         .show(ui, |ui| {
             ui.label("Font Size:");
             ui.add(egui::Slider::new(&mut draft.editor.font_size, 8.0..=32.0).step_by(0.5))
@@ -446,17 +520,36 @@ fn render_editor_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, field_w: f32)
         });
 }
 
-fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, inner_w: f32, field_w: f32) {
-    ui.label(
-        egui::RichText::new("Direct Ollama /api/chat settings (endpoint URL is sent verbatim and never rewritten).")
-            .weak()
-            .small(),
+fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
+    let col_spacing = 12.0;
+    let field_w = grid_field_width(
+        ui,
+        body_w,
+        &[
+            "Endpoint URL:",
+            "API Key:",
+            "Model:",
+            "Think Mode:",
+            "Token Limits:",
+            "Agent Limits:",
+            "Temperature:",
+            "PMM Memory:",
+        ],
+        col_spacing,
+    );
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new("Direct Ollama /api/chat settings (endpoint URL is sent verbatim and never rewritten).")
+                .weak()
+                .small(),
+        )
+        .wrap(true),
     );
     ui.add_space(6.0);
 
     egui::Grid::new("settings_ai_grid")
         .num_columns(2)
-        .spacing([12.0, 8.0])
+        .spacing([col_spacing, 8.0])
         .show(ui, |ui| {
             ui.label("Endpoint URL:")
                 .on_hover_text("Exact Ollama chat URL (e.g. http://localhost:11434/api/chat).");
@@ -477,12 +570,13 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, inner_w: f32, fie
                     .unwrap_or(false);
                 let mut key_buf = draft.ai.api_key.clone().unwrap_or_default();
                 let btn_w = 48.0;
+                let key_input_w = (field_w - btn_w - ui.spacing().item_spacing.x).max(100.0);
                 if ui
                     .add(
                         egui::TextEdit::singleline(&mut key_buf)
                             .password(!reveal)
                             .hint_text("Optional (or set OLLAMA_API_KEY env var)")
-                            .desired_width((field_w - btn_w - 6.0).max(100.0)),
+                            .desired_width(key_input_w),
                     )
                     .changed()
                 {
@@ -596,16 +690,19 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, inner_w: f32, fie
         .on_hover_text("Base instructions combined with workflow rules and tool guidelines.");
     ui.add(
         egui::TextEdit::multiline(&mut draft.ai.system_prompt)
-            .desired_width((inner_w - 12.0).max(240.0))
+            .desired_width(body_w)
             .desired_rows(6),
     );
 }
 
 fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
-    ui.label(
-        egui::RichText::new("Panel layout and visual theme settings. Toggle panels anytime from their headers.")
-            .weak()
-            .small(),
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new("Panel layout and visual theme settings. Toggle panels anytime from their headers.")
+                .weak()
+                .small(),
+        )
+        .wrap(true),
     );
     ui.add_space(6.0);
 
@@ -695,4 +792,96 @@ fn render_json_file_browser(ui: &mut egui::Ui, dir: &Path, selected_path: &str) 
     }
 
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_tab_width_test(tab: SettingsTab, show_browser: bool, zoom: f32) {
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(zoom);
+        let mut st = SettingsState::default();
+        st.is_open = true;
+        st.active_tab = tab;
+        st.show_browser = show_browser;
+        st.browser_root = PathBuf::from(
+            "very/long/nested/workspace/directory/path/that/should/truncate/instead/of/widening",
+        );
+        st.path_input =
+            "very/long/path/to/some/nested/config/directory/config_charcoal_slips.json".into();
+        st.draft.ai.url =
+            "https://example.invalid/very/long/endpoint/path/with/many/segments/api/chat/completions"
+                .into();
+        st.draft.ai.api_key = Some("sk-example-very-long-api-key-value-0123456789abcdef".repeat(3));
+        st.draft.ai.system_prompt = "Line one of a fairly long system prompt designed to exercise multiline wrapping inside the floating Settings window without widening it.\nLine two continues with additional text.".into();
+        st.sync_raw_from_draft();
+        st.raw_json.push_str(&format!("\n// {}", "x".repeat(220)));
+
+        let active_cfg = PathBuf::from("config.json");
+        let raw_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+
+        let mut widths = Vec::new();
+        for _ in 0..20 {
+            let mut w = 0.0_f32;
+            let _ = ctx.run(raw_input.clone(), |ctx| {
+                let mut open = true;
+                if let Some(resp) = crate::ui::windows::floating_window(ctx, "⚙ Settings")
+                    .open(&mut open)
+                    .default_width(600.0)
+                    .default_height(480.0)
+                    .min_width(440.0)
+                    .show(ctx, |ui| {
+                        let _ = render_config_bar(ui, &mut st, &active_cfg);
+                        render_tab_body(ui, &mut st);
+                    })
+                {
+                    w = resp.response.rect.width();
+                }
+            });
+            widths.push(w);
+        }
+
+        let w2 = widths[2];
+        let w_last = *widths.last().unwrap();
+        assert!(
+            (w_last - w2).abs() < 1.0,
+            "Settings window width grew on tab {:?} (browser={}, zoom={}): frame2={:.1}, frame19={:.1}, all={:?}",
+            tab,
+            show_browser,
+            zoom,
+            w2,
+            w_last,
+            widths
+        );
+        assert!(
+            w_last < 700.0,
+            "Settings window width expanded too wide on tab {:?} (zoom={}): {:.1}",
+            tab,
+            zoom,
+            w_last
+        );
+    }
+
+    #[test]
+    fn settings_window_width_stays_bounded_across_all_tabs() {
+        for zoom in [1.0, 1.5] {
+            for tab in [
+                SettingsTab::Build,
+                SettingsTab::Editor,
+                SettingsTab::Ai,
+                SettingsTab::Ui,
+                SettingsTab::RawJson,
+            ] {
+                run_tab_width_test(tab, false, zoom);
+            }
+            run_tab_width_test(SettingsTab::Ai, true, zoom);
+        }
+    }
 }
