@@ -392,10 +392,14 @@ impl PdfViewerState {
                     if generation < self.doc_generation {
                         continue;
                     }
-                    // Snapshot one texture per page from the previous generation for flicker-free swap.
+                    // Snapshot only pages near the active viewport from the previous generation
+                    // for flicker-free reload without retaining off-screen GPU textures.
                     if self.loaded_generation > 0 && !page_sizes.is_empty() {
+                        let keep_start = self.current_page.saturating_sub(1);
+                        let keep_end = self.current_page.saturating_add(2);
                         for ((g, page_idx, _), handle) in self.texture_cache.textures.iter() {
                             if *g == self.loaded_generation
+                                && (*page_idx >= keep_start && *page_idx <= keep_end)
                                 && !self.texture_cache.prev_gen_textures.contains_key(page_idx)
                             {
                                 self.texture_cache
