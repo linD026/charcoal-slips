@@ -93,11 +93,52 @@ impl CCslipsApp {
                         continue;
                     }
 
+                    let removed_ok = if path.is_dir() {
+                        match fs::remove_dir_all(&path) {
+                            Ok(_) => {
+                                self.append_log(&format!(
+                                    "[FILE] 🗑 Deleted directory: {}",
+                                    path.display()
+                                ));
+                                true
+                            }
+                            Err(e) => {
+                                self.append_log(&format!(
+                                    "[ERROR] ❌ Failed to delete directory: {}",
+                                    e
+                                ));
+                                false
+                            }
+                        }
+                    } else {
+                        match fs::remove_file(&path) {
+                            Ok(_) => {
+                                self.append_log(&format!(
+                                    "[FILE] 🗑 Deleted file: {}",
+                                    path.display()
+                                ));
+                                true
+                            }
+                            Err(e) => {
+                                self.append_log(&format!(
+                                    "[ERROR] ❌ Failed to delete file: {}",
+                                    e
+                                ));
+                                false
+                            }
+                        }
+                    };
+                    if !removed_ok {
+                        continue;
+                    }
+                    deleted_any = true;
+
                     if let Some(current) = &self.current_file
                         && current.starts_with(&path)
                     {
                         self.editor.clear();
                         self.current_file = None;
+                        self.vertical_cursor = None;
                         self.file_sync.reset();
                         self.config.editor.last_opened_file = None;
                         self.save_config();
@@ -119,35 +160,6 @@ impl CCslipsApp {
                     if self.general_panel.active_editor_tab_idx().is_none() {
                         self.general_panel.focused_editor =
                             crate::ui::panels::general::FocusedEditor::Central;
-                    }
-
-                    if path.is_dir() {
-                        match fs::remove_dir_all(&path) {
-                            Ok(_) => {
-                                deleted_any = true;
-                                self.append_log(&format!(
-                                    "[FILE] 🗑 Deleted directory: {}",
-                                    path.display()
-                                ));
-                            }
-                            Err(e) => self.append_log(&format!(
-                                "[ERROR] ❌ Failed to delete directory: {}",
-                                e
-                            )),
-                        }
-                    } else {
-                        match fs::remove_file(&path) {
-                            Ok(_) => {
-                                deleted_any = true;
-                                self.append_log(&format!(
-                                    "[FILE] 🗑 Deleted file: {}",
-                                    path.display()
-                                ));
-                            }
-                            Err(e) => {
-                                self.append_log(&format!("[ERROR] ❌ Failed to delete file: {}", e))
-                            }
-                        }
                     }
                 }
                 if deleted_any {
@@ -191,12 +203,11 @@ impl CCslipsApp {
         {
             return true;
         }
-        self.write_current_file_unchecked();
-        true
+        self.write_current_file_unchecked()
     }
 
     /// Writes the active editor buffer to disk unconditionally and refreshes the sync snapshot.
-    pub(crate) fn write_current_file_unchecked(&mut self) {
+    pub(crate) fn write_current_file_unchecked(&mut self) -> bool {
         if let Some(path) = self.current_file.clone() {
             let content = self.editor.flat_text().to_string();
             let text_gen = self.editor.text_generation();
@@ -204,9 +215,15 @@ impl CCslipsApp {
             match fs::write(&path, &content) {
                 Ok(_) => {
                     self.finish_file_save(&path, &content, text_gen, &shared_buf, "Saved");
+                    true
                 }
-                Err(e) => self.append_log(&format!("[ERROR] ❌ Save Failed: {}", e)),
+                Err(e) => {
+                    self.append_log(&format!("[ERROR] ❌ Save Failed: {}", e));
+                    false
+                }
             }
+        } else {
+            true
         }
     }
 

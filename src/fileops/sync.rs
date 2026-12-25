@@ -167,6 +167,10 @@ impl MonitoredResource for OpenFileSyncState {
         ResourceCategory::Buffers
     }
 
+    fn is_clearable(&self) -> bool {
+        self.external_state == ExternalFileState::Clean
+    }
+
     fn metrics(&self) -> ResourceMetrics {
         let block_bytes: usize = self
             .conflict_blocks

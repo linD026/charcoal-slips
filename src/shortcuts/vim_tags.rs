@@ -77,6 +77,9 @@ impl MonitoredResource for TagStack {
 
 impl CCslipsApp {
     pub(crate) fn handle_vim_tag_shortcuts(&mut self, ctx: &egui::Context, editor_id: egui::Id) {
+        if !ctx.memory(|m| m.has_focus(editor_id)) {
+            return;
+        }
         let ctrl_bracket = self.shortcuts.check_action(ctx, AppAction::JumpToTag)
             || consume_ctrl_close_bracket_fallback(ctx);
 
@@ -123,7 +126,6 @@ impl CCslipsApp {
         };
 
         if let Some(loc) = resolved {
-            self.tag_stack.push(TagLocation { file, char_idx });
             self.jump_to_symbol_location(&loc, ctx);
             return true;
         }

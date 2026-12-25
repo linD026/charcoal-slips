@@ -215,7 +215,7 @@ impl CCslipsApp {
         }
 
         self.handle_search_abort_shortcut(ctx, editor_id);
-        self.handle_editor_format_shortcuts(ctx);
+        self.handle_editor_format_shortcuts(ctx, editor_id);
         self.handle_vim_tag_shortcuts(ctx, editor_id);
     }
 }

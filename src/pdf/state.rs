@@ -441,10 +441,20 @@ impl PdfViewerState {
                     scale_key,
                     image,
                 } => {
-                    self.texture_cache
+                    if self
+                        .texture_cache
                         .in_flight_renders
-                        .remove(&(generation, page_index));
+                        .get(&(generation, page_index))
+                        == Some(&scale_key)
+                    {
+                        self.texture_cache
+                            .in_flight_renders
+                            .remove(&(generation, page_index));
+                    }
                     if generation == self.loaded_generation {
+                        self.texture_cache
+                            .pending_uploads
+                            .retain(|(g, p, _, _)| !(*g == generation && *p == page_index));
                         self.texture_cache
                             .pending_uploads
                             .push_back((generation, page_index, scale_key, image));
@@ -584,6 +594,11 @@ impl PdfViewerState {
             .in_flight_renders
             .get(&(doc_gen, page_index))
             == Some(&scale_key)
+            || self
+                .texture_cache
+                .pending_uploads
+                .iter()
+                .any(|(g, p, s, _)| *g == doc_gen && *p == page_index && *s == scale_key)
         {
             return;
         }

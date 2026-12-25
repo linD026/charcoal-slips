@@ -369,7 +369,8 @@ impl eframe::App for CCslipsApp {
             }
             if is_done && !self.chat.is_compressing {
                 let has_doc = self.focused_editor_refs().0.is_some();
-                let usage = self.chat.context_usage(&self.config.ai, has_doc);
+                let has_ws = !self.config.build.working_directory.trim().is_empty();
+                let usage = self.chat.context_usage(&self.config.ai, has_doc, has_ws);
                 let has_uncompressed = !self.chat.memory.uncompressed_messages().is_empty();
                 if usage.should_auto_compress(has_uncompressed) {
                     ai::chat::compress_pmm_memory(

@@ -5,7 +5,14 @@ use crate::shortcuts::AppAction;
 use eframe::egui;
 
 impl CCslipsApp {
-    pub(crate) fn handle_editor_format_shortcuts(&mut self, ctx: &egui::Context) {
+    pub(crate) fn handle_editor_format_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        editor_id: egui::Id,
+    ) {
+        if !ctx.memory(|m| m.has_focus(editor_id)) {
+            return;
+        }
         if self.shortcuts.check_action(ctx, AppAction::BoldText) {
             let (start_char, end_char) = self.editor.selection_bounds();
             let new_char_pos = if start_char != end_char {

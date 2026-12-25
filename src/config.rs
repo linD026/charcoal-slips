@@ -388,7 +388,6 @@ impl Default for CCslipsConfig {
             "\\autoref",
             "\\nameref",
             "\\bibliographystyle",
-            "\\bibliography",
             "\\input",
             // custom
             "\\para",
@@ -840,28 +839,36 @@ impl CCslipsApp {
         ctx: Option<&egui::Context>,
         save_to_disk: bool,
     ) -> Result<(), String> {
-        let prev_cfg = std::mem::replace(&mut self.config, new_cfg);
         if save_to_disk {
-            let mtime = write_config_to_path(&self.config_path, &self.config)?;
+            let mtime = write_config_to_path(&self.config_path, &new_cfg)?;
             self.config_mtime = mtime;
             self.append_log(&format!(
                 "[CONFIG] 💾 Saved: {}",
                 self.config_path.display()
             ));
         }
+        let prev_cfg = std::mem::replace(&mut self.config, new_cfg);
         self.finish_config_update(&prev_cfg, ctx);
         Ok(())
     }
 
-    /// Persists `new_cfg` to `new_path` and switches `self.config_path` to `new_path`.
+    /// Persists `new_cfg` to `new_path` and switches `self.config_path` to `new_path` only on success.
     pub fn save_config_as(
         &mut self,
         new_path: PathBuf,
         new_cfg: CCslipsConfig,
         ctx: Option<&egui::Context>,
     ) -> Result<(), String> {
+        let mtime = write_config_to_path(&new_path, &new_cfg)?;
         self.config_path = new_path;
-        self.apply_config(new_cfg, ctx, true)
+        self.config_mtime = mtime;
+        let prev_cfg = std::mem::replace(&mut self.config, new_cfg);
+        self.append_log(&format!(
+            "[CONFIG] 💾 Saved: {}",
+            self.config_path.display()
+        ));
+        self.finish_config_update(&prev_cfg, ctx);
+        Ok(())
     }
 
     /// Reloads the active `self.config_path` if its modification time changed on disk.

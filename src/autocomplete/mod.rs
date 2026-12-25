@@ -277,6 +277,8 @@ impl MonitoredResource for WorkspaceIntelState {
         self.hydrated = false;
         self.just_hydrated = false;
         self.workspace_scan_needed = false;
+        self.rx_scan = None;
+        self.scan_generation = self.scan_generation.saturating_add(1);
     }
 }
 
@@ -412,15 +414,19 @@ struct MacroCandidate<'a> {
 impl CCslipsApp {
     /// Jumps editor focus and cursor to `loc`, saving the current position on `tag_stack` for `Ctrl+T`.
     pub fn jump_to_symbol_location(&mut self, loc: &SymbolLocation, ctx: &egui::Context) {
-        if let Some(cur_file) = self.current_file.clone() {
-            let (_, cur_char) = self.editor.cursor_range();
-            self.tag_stack
-                .push(crate::shortcuts::vim_tags::TagLocation {
-                    file: cur_file,
-                    char_idx: cur_char,
-                });
+        let prev = self
+            .current_file
+            .clone()
+            .map(|file| crate::shortcuts::vim_tags::TagLocation {
+                file,
+                char_idx: self.editor.cursor_range().1,
+            });
+        if !self.open_file(loc.file.clone(), true) {
+            return;
         }
-        self.open_file(loc.file.clone(), true);
+        if let Some(prev_loc) = prev {
+            self.tag_stack.push(prev_loc);
+        }
         let char_idx = if loc.char_start > 0 {
             loc.char_start
         } else {

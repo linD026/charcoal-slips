@@ -216,13 +216,16 @@ pub(crate) fn run_workspace_search(
 
     if state.search_all_files {
         let candidates = collect_workspace_files(working_dir, None, &[]);
+        let canon_active = active_file.and_then(|p| fs::canonicalize(p).ok());
         let mut new_summaries = Vec::new();
         let mut new_zero_files = Vec::new();
         let mut scanned = 0usize;
 
         for path in candidates {
             // Read live memory buffer for the currently open editor file instead of stale disk content.
-            let content = if active_file == Some(path.as_path()) {
+            let is_active = active_file == Some(path.as_path())
+                || (canon_active.is_some() && fs::canonicalize(&path).ok() == canon_active);
+            let content = if is_active {
                 Some(active_text.to_string())
             } else {
                 fs::read_to_string(&path).ok()
@@ -434,9 +437,19 @@ impl CCslipsApp {
         let replace_with = self.search_state.replace_query.clone();
 
         if self.search_state.search_all_files {
-            // Flush live buffer via `save_current_file` so external conflicts are respected.
+            // Flush Central and every dirty General Editor tab so external conflicts are respected.
             if self.current_file.is_some() && !self.save_current_file() {
                 return;
+            }
+            for tab_idx in 0..self.general_panel.tabs.len() {
+                let needs_save = matches!(
+                    self.general_panel.tabs.get(tab_idx),
+                    Some(crate::ui::panels::general::GeneralTabItem::Editor(pane))
+                        if pane.file.is_some() && pane.is_dirty()
+                );
+                if needs_save && !self.save_general_editor_at(tab_idx) {
+                    return;
+                }
             }
 
             let files =
@@ -456,16 +469,19 @@ impl CCslipsApp {
                         ));
                         continue;
                     }
-                    if self.current_file.as_ref() == Some(&path) {
-                        self.editor.set_text(&new_content);
+                    let is_central = self.current_file.as_ref() == Some(&path);
+                    if is_central {
+                        let total = self.editor.len_chars();
+                        self.editor.replace_char_range(0, total, &new_content, true);
                         self.record_open_file_snapshot(&path, &new_content);
                     }
                     if let Some(tab_idx) = self.general_panel.find_editor_tab(&path)
                         && let Some(crate::ui::panels::general::GeneralTabItem::Editor(pane)) =
                             self.general_panel.tabs.get_mut(tab_idx)
                     {
-                        if self.current_file.as_ref() != Some(&path) {
-                            pane.editor.set_text(&new_content);
+                        if !is_central {
+                            let total = pane.editor.len_chars();
+                            pane.editor.replace_char_range(0, total, &new_content, true);
                         }
                         pane.file_sync.record_snapshot(
                             &path,
