@@ -204,6 +204,34 @@ fn spans_contain_math(spans: &[InlineSpan<'_>]) -> bool {
     })
 }
 
+/// Builds a [`egui::TextFormat`] for inline prose combining active bold/italic/strike flags.
+fn build_inline_text_format(
+    prop: &egui::FontId,
+    style: &MarkdownStyle,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+) -> egui::TextFormat {
+    let color = if strike {
+        style.muted
+    } else if bold {
+        style.heading
+    } else {
+        style.body
+    };
+    let mut fmt = egui::TextFormat::simple(prop.clone(), color);
+    if bold {
+        fmt.extra_letter_spacing = 0.15;
+    }
+    if italic {
+        fmt.italics = true;
+    }
+    if strike {
+        fmt.strikethrough = egui::Stroke::new(1.0, style.muted);
+    }
+    fmt
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_inline_spans_to_job(
     job: &mut LayoutJob,
@@ -217,28 +245,11 @@ fn append_inline_spans_to_job(
 ) {
     let prop = egui::FontId::proportional(size);
     let mono = egui::FontId::monospace((size - 0.5).max(11.0));
-    let color = if strike {
-        style.muted
-    } else if bold {
-        style.heading
-    } else {
-        style.body
-    };
 
     for span in spans {
         match span {
             InlineSpan::Plain(s) => {
-                let mut fmt = egui::TextFormat::simple(prop.clone(), color);
-                if bold {
-                    fmt.extra_letter_spacing = 0.15;
-                }
-                if italic {
-                    fmt.italics = true;
-                }
-                if strike {
-                    fmt.strikethrough = egui::Stroke::new(1.0, style.muted);
-                }
-                job.append(s, 0.0, fmt);
+                job.append(s, 0.0, build_inline_text_format(&prop, style, bold, italic, strike));
             }
             InlineSpan::Bold(s) => {
                 append_inline_spans_to_job(
@@ -281,9 +292,8 @@ fn append_inline_spans_to_job(
                 fmt.background = style.code_bg;
                 job.append(s, 0.0, fmt);
             }
-            InlineSpan::Math(tex) => {
-                crate::ui::math::append_inline_math(job, Some(ui), tex, size, style.heading);
-            }
+            // Invariant: callers check `!spans_contain_math(&spans)` before taking this fast path.
+            InlineSpan::Math(_) => unreachable!("math spans route through render_inline_spans_flow"),
         }
     }
 }
@@ -300,13 +310,6 @@ fn render_inline_spans_flow(
 ) {
     let prop = egui::FontId::proportional(size);
     let mono = egui::FontId::monospace((size - 0.5).max(11.0));
-    let color = if strike {
-        style.muted
-    } else if bold {
-        style.heading
-    } else {
-        style.body
-    };
 
     for span in spans {
         match span {
@@ -321,18 +324,12 @@ fn render_inline_spans_flow(
                         .map(|(off, _)| idx + off)
                         .unwrap_or(s.len());
                     let chunk = &s[idx..next];
-                    let mut fmt = egui::TextFormat::simple(prop.clone(), color);
-                    if bold {
-                        fmt.extra_letter_spacing = 0.15;
-                    }
-                    if italic {
-                        fmt.italics = true;
-                    }
-                    if strike {
-                        fmt.strikethrough = egui::Stroke::new(1.0, style.muted);
-                    }
                     let mut job = LayoutJob::default();
-                    job.append(chunk, 0.0, fmt);
+                    job.append(
+                        chunk,
+                        0.0,
+                        build_inline_text_format(&prop, style, bold, italic, strike),
+                    );
                     ui.label(job);
                     idx = next;
                 }

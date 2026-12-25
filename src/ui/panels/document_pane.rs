@@ -104,6 +104,45 @@ pub fn format_workspace_rel_label(working_dir: &Path, path: &Path) -> String {
     }
 }
 
+/// Shared rounded frame wrapper for tab chips (PDF, Markdown, and Editor tabs).
+/// Returns the foreground color matching the chip's active/inactive state.
+pub fn render_tab_chip_frame(
+    ui: &mut egui::Ui,
+    palette: &UiPalette,
+    is_active: bool,
+    stroke_override: Option<egui::Color32>,
+    fg_override: Option<egui::Color32>,
+    add_contents: impl FnOnce(&mut egui::Ui, egui::Color32),
+) {
+    let fill = if is_active {
+        palette.assistant_bg
+    } else {
+        palette.panel_bg
+    };
+    let stroke = stroke_override.unwrap_or(if is_active {
+        palette.info
+    } else {
+        palette.assistant_border
+    });
+    let fg = fg_override.unwrap_or(if is_active {
+        palette.body
+    } else {
+        palette.muted
+    });
+
+    egui::Frame::none()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
+        .rounding(4.0)
+        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                add_contents(ui, fg);
+            });
+        });
+}
+
 /// Renders one VS Code-style file tab chip with icon, relative label, vector dirty dot,
 /// optional active highlight, and `×` close button.
 pub fn render_file_tab_chip(
@@ -117,35 +156,18 @@ pub fn render_file_tab_chip(
     close_tooltip: &str,
 ) -> TabChipAction {
     let label = format_workspace_rel_label(working_dir, path);
-    let (fg, stroke_color, tip_extra) = match ext_state {
-        ExternalFileState::Clean => (
-            if is_active {
-                palette.body
-            } else {
-                palette.muted
-            },
-            if is_active {
-                palette.info
-            } else {
-                palette.assistant_border
-            },
-            None,
-        ),
+    let (fg_override, stroke_override, tip_extra) = match ext_state {
+        ExternalFileState::Clean => (None, None, None),
         ExternalFileState::Conflict => (
-            palette.warn,
-            palette.warn,
+            Some(palette.warn),
+            Some(palette.warn),
             Some("External conflict — resolve inline conflict boxes before saving."),
         ),
         ExternalFileState::Deleted => (
-            palette.err,
-            palette.err,
+            Some(palette.err),
+            Some(palette.err),
             Some("File was deleted on disk."),
         ),
-    };
-    let fill = if is_active {
-        palette.assistant_bg
-    } else {
-        palette.panel_bg
     };
     let icon = match ext_state {
         ExternalFileState::Clean => "📄",
@@ -158,36 +180,35 @@ pub fn render_file_tab_chip(
     };
 
     let mut action = TabChipAction::None;
-    egui::Frame::none()
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, stroke_color))
-        .rounding(4.0)
-        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let text = egui::RichText::new(format!("{} {}", icon, label)).color(fg);
-                let label_resp = ui
-                    .add(egui::Button::new(text).frame(false))
-                    .on_hover_text(tooltip);
-                if label_resp.clicked() {
-                    action = TabChipAction::Select;
-                }
+    render_tab_chip_frame(
+        ui,
+        palette,
+        is_active,
+        stroke_override,
+        fg_override,
+        |ui, fg| {
+            let text = egui::RichText::new(format!("{} {}", icon, label)).color(fg);
+            let label_resp = ui
+                .add(egui::Button::new(text).frame(false))
+                .on_hover_text(tooltip);
+            if label_resp.clicked() {
+                action = TabChipAction::Select;
+            }
 
-                if is_dirty {
-                    // Paint a crisp vector dot instead of `●` (missing in egui default fonts).
-                    let (dot_rect, dot_resp) =
-                        ui.allocate_exact_size(egui::vec2(10.0, 12.0), egui::Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 3.5, palette.info);
-                    dot_resp.on_hover_text("Unsaved changes");
-                }
+            if is_dirty {
+                // Paint a crisp vector dot instead of `●` (missing in egui default fonts).
+                let (dot_rect, dot_resp) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 12.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 3.5, palette.info);
+                dot_resp.on_hover_text("Unsaved changes");
+            }
 
-                if ui.small_button("×").on_hover_text(close_tooltip).clicked() {
-                    action = TabChipAction::Close;
-                }
-            });
-        });
+            if ui.small_button("×").on_hover_text(close_tooltip).clicked() {
+                action = TabChipAction::Close;
+            }
+        },
+    );
     action
 }
 

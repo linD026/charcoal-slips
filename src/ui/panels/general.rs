@@ -8,13 +8,12 @@
 use crate::CCslipsApp;
 use crate::config::parse_hex;
 use crate::editor::vertical::{apply_alt_drag_update_for, handle_vertical_edit_input_for};
-use crate::fileops::FileEventKind;
 use crate::fileops::workspace::{collect_workspace_files, sort_paths_by_workspace_priority};
 use crate::ui::panels::document_pane::{
     DeletedNoticeAction, DocumentPane, TabChipAction, apply_sync_env_edits_for,
     format_workspace_rel_label, render_bracket_matches_for, render_conflict_bottom_bar,
     render_deleted_file_notice_bar, render_editor_with_conflicts, render_file_tab_chip,
-    render_search_matches_for, render_vertical_cursors_for,
+    render_search_matches_for, render_tab_chip_frame, render_vertical_cursors_for,
 };
 use crate::ui::panels::tabs::markdown_view::{
     MarkdownTabAction, MarkdownTabState, render_markdown_tab,
@@ -211,32 +210,36 @@ impl CCslipsApp {
     }
 
     /// Saves the General Editor tab at `tab_idx` without triggering a LaTeX build.
+    ///
+    /// Skips redundant disk writes when the buffer is clean (matching Central's
+    /// `save_current_file` policy), and updates sibling split-view snapshots via
+    /// [`CCslipsApp::finish_file_save`].
     pub fn save_general_editor_at(&mut self, tab_idx: usize) -> bool {
-        let Some(GeneralTabItem::Editor(pane)) = self.general_panel.tabs.get_mut(tab_idx) else {
-            return false;
+        let (path, content, text_gen, shared_buf) = {
+            let Some(GeneralTabItem::Editor(pane)) = self.general_panel.tabs.get_mut(tab_idx)
+            else {
+                return false;
+            };
+            let Some(path) = pane.file.clone() else {
+                return false;
+            };
+            if pane.file_sync.external_state != crate::fileops::ExternalFileState::Clean {
+                return false;
+            }
+            if !pane.is_dirty() {
+                return true;
+            }
+            (
+                path,
+                pane.editor.flat_text().to_string(),
+                pane.editor.text_generation(),
+                pane.editor.shared_buffer(),
+            )
         };
-        let Some(path) = pane.file.clone() else {
-            return false;
-        };
-        if pane.file_sync.external_state != crate::fileops::ExternalFileState::Clean {
-            return false;
-        }
-
-        let content = pane.editor.flat_text().to_string();
-        let text_gen = pane.editor.text_generation();
-        let shares_central = pane.editor.shares_buffer_with(&self.editor);
 
         match fs::write(&path, &content) {
             Ok(()) => {
-                pane.file_sync.record_snapshot(&path, &content, text_gen);
-                if shares_central {
-                    self.file_sync.record_snapshot(&path, &content, text_gen);
-                }
-                self.append_log(&format!("[FILE] Saved (General): {}", path.display()));
-                if path == self.config_path || path.file_name() == self.config_path.file_name() {
-                    self.sync_config_from_disk_if_modified(None);
-                }
-                self.notify_file_event(FileEventKind::Saved, Some(&path));
+                self.finish_file_save(&path, &content, text_gen, &shared_buf, "Saved (General)");
                 true
             }
             Err(err) => {
@@ -429,105 +432,66 @@ impl CCslipsApp {
 
                             // Pinned PDF tab: `[main.pdf 🔄]`
                             let is_pdf_sel = active_tab_snapshot == 0;
-                            let pdf_fill = if is_pdf_sel {
-                                palette.assistant_bg
-                            } else {
-                                palette.panel_bg
-                            };
-                            let pdf_stroke = if is_pdf_sel {
-                                palette.info
-                            } else {
-                                palette.assistant_border
-                            };
-                            let pdf_fg = if is_pdf_sel {
-                                palette.body
-                            } else {
-                                palette.muted
-                            };
-                            egui::Frame::none()
-                                .fill(pdf_fill)
-                                .stroke(egui::Stroke::new(1.0, pdf_stroke))
-                                .rounding(4.0)
-                                .inner_margin(egui::Margin::symmetric(8.0, 2.0))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new(format!("📄 {}", pdf_name))
-                                                        .color(pdf_fg),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .on_hover_text("PDF Preview")
-                                            .clicked()
-                                        {
-                                            select_tab = Some(0);
-                                        }
-                                        if ui
-                                            .small_button("🔄")
-                                            .on_hover_text("Reload Built PDF (Ctrl+R)")
-                                            .clicked()
-                                        {
-                                            reload_pdf = true;
-                                        }
-                                    });
-                                });
+                            render_tab_chip_frame(ui, &palette, is_pdf_sel, None, None, |ui, fg| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(format!("📄 {}", pdf_name))
+                                                .color(fg),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text("PDF Preview")
+                                    .clicked()
+                                {
+                                    select_tab = Some(0);
+                                }
+                                if ui
+                                    .small_button("🔄")
+                                    .on_hover_text("Reload Built PDF (Ctrl+R)")
+                                    .clicked()
+                                {
+                                    reload_pdf = true;
+                                }
+                            });
 
                             // Dynamic tabs (`Markdown` and `Editor`).
                             for (idx, is_md, path, is_dirty, ext_state) in &tab_headers {
                                 let is_active = active_tab_snapshot == *idx;
                                 if *is_md {
                                     let label = format_workspace_rel_label(wd, path);
-                                    let fill = if is_active {
-                                        palette.assistant_bg
-                                    } else {
-                                        palette.panel_bg
-                                    };
-                                    let stroke = if is_active {
-                                        palette.info
-                                    } else {
-                                        palette.assistant_border
-                                    };
-                                    let fg = if is_active {
-                                        palette.body
-                                    } else {
-                                        palette.muted
-                                    };
-                                    egui::Frame::none()
-                                        .fill(fill)
-                                        .stroke(egui::Stroke::new(1.0, stroke))
-                                        .rounding(4.0)
-                                        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 4.0;
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            egui::RichText::new(format!(
-                                                                "📝 {}",
-                                                                label
-                                                            ))
-                                                            .color(fg),
-                                                        )
-                                                        .frame(false),
+                                    render_tab_chip_frame(
+                                        ui,
+                                        &palette,
+                                        is_active,
+                                        None,
+                                        None,
+                                        |ui, fg| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(format!(
+                                                            "📝 {}",
+                                                            label
+                                                        ))
+                                                        .color(fg),
                                                     )
-                                                    .on_hover_text(path.display().to_string())
-                                                    .clicked()
-                                                {
-                                                    select_tab = Some(*idx);
-                                                }
-                                                if ui
-                                                    .small_button("×")
-                                                    .on_hover_text("Close tab")
-                                                    .clicked()
-                                                {
-                                                    close_tab = Some(*idx);
-                                                }
-                                            });
-                                        });
+                                                    .frame(false),
+                                                )
+                                                .on_hover_text(path.display().to_string())
+                                                .clicked()
+                                            {
+                                                select_tab = Some(*idx);
+                                            }
+                                            if ui
+                                                .small_button("×")
+                                                .on_hover_text("Close tab")
+                                                .clicked()
+                                            {
+                                                close_tab = Some(*idx);
+                                            }
+                                        },
+                                    );
                                 } else {
                                     match render_file_tab_chip(
                                         ui,

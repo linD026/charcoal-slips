@@ -1,11 +1,10 @@
-//! Lightweight pure-`egui` LaTeX math parser and renderer.
+//! Lightweight pure-`egui` LaTeX math parser and 2D box renderer.
 //!
-//! Renders display math (`$$...$$`, `\[...\]`) with vertical fractions, vector
+//! Renders both inline math (`$...$`) and display math (`$$...$$`, `\[...\]`)
+//! through a single shared [`MathBox`] pipeline with vertical fractions, vector
 //! square-root radicals, stacked operator limits (`\sum`, `\prod`, `\int`, `\lim`),
-//! superscripts/subscripts, and safe font-glyph fallbacks (preventing tofu boxes on
-//! `egui`'s default built-in fonts). Inline math (`$...$`) formats into a wrapped
-//! `egui::text::LayoutJob` using upright operators, italic variables, and offset
-//! super/subscripts.
+//! true vertical superscripts/subscripts (avoiding `epaint 0.27`'s `Align::Max`
+//! baseline limitation), and safe font-glyph fallbacks via `Fonts::has_glyphs`.
 
 use eframe::egui;
 use eframe::egui::text::LayoutJob;
@@ -622,116 +621,11 @@ fn resolve_glyph<'a>(
 }
 
 // ==========================================
-// INLINE MATH -> LayoutJob
+// 2D Box Layout + Painter (Inline & Display)
 // ==========================================
-
-/// Appends inline LaTeX math (`$...$`) to `job`, using upright operators, italic
-/// variables, offset super/subscripts, and glyph-safe Unicode symbol fallbacks.
-pub fn append_inline_math(
-    job: &mut LayoutJob,
-    ui: Option<&egui::Ui>,
-    tex: &str,
-    size: f32,
-    color: egui::Color32,
-) {
-    let nodes = parse_math(tex);
-    append_inline_nodes(job, ui, &nodes, size, color, egui::Align::Center);
-}
-
-fn append_inline_nodes(
-    job: &mut LayoutJob,
-    ui: Option<&egui::Ui>,
-    nodes: &[MathNode],
-    size: f32,
-    color: egui::Color32,
-    valign: egui::Align,
-) {
-    let prop = egui::FontId::proportional(size);
-    let make_fmt = |style: MathTextStyle| -> egui::TextFormat {
-        let mut fmt = egui::TextFormat::simple(prop.clone(), color);
-        fmt.valign = valign;
-        match style {
-            MathTextStyle::Italic => fmt.italics = true,
-            MathTextStyle::Bold => fmt.extra_letter_spacing = 0.12,
-            MathTextStyle::Upright | MathTextStyle::Operator => {}
-        }
-        fmt
-    };
-
-    for node in nodes {
-        match node {
-            MathNode::Symbol {
-                unicode,
-                fallback,
-                style,
-                ..
-            } => {
-                let text = match ui {
-                    Some(u) => resolve_glyph(u, &prop, unicode, fallback),
-                    None => fallback.as_str(),
-                };
-                job.append(text, 0.0, make_fmt(*style));
-            }
-            MathNode::Space(px) => {
-                if *px > 0.0 {
-                    job.append(" ", 0.0, make_fmt(MathTextStyle::Upright));
-                }
-            }
-            MathNode::Group(inner) => append_inline_nodes(job, ui, inner, size, color, valign),
-            MathNode::Frac { num, den } => {
-                let small = (size * 0.88).max(9.5);
-                append_inline_nodes(job, ui, num, small, color, egui::Align::TOP);
-                job.append("/", 0.0, make_fmt(MathTextStyle::Upright));
-                append_inline_nodes(job, ui, den, small, color, egui::Align::BOTTOM);
-            }
-            MathNode::Sqrt { index, body } => {
-                if let Some(idx) = index {
-                    append_inline_nodes(
-                        job,
-                        ui,
-                        idx,
-                        (size * 0.65).max(8.5),
-                        color,
-                        egui::Align::TOP,
-                    );
-                }
-                let rad = match ui {
-                    Some(u) => resolve_glyph(u, &prop, "√", "sqrt"),
-                    None => "sqrt",
-                };
-                job.append(rad, 0.0, make_fmt(MathTextStyle::Upright));
-                job.append("(", 0.0, make_fmt(MathTextStyle::Upright));
-                append_inline_nodes(job, ui, body, size, color, valign);
-                job.append(")", 0.0, make_fmt(MathTextStyle::Upright));
-            }
-            MathNode::SupSub {
-                base, sup, sub, ..
-            } => {
-                append_inline_nodes(job, ui, base, size, color, valign);
-                let script_size = (size * 0.72).max(9.0);
-                if let Some(s) = sub {
-                    append_inline_nodes(job, ui, s, script_size, color, egui::Align::BOTTOM);
-                }
-                if let Some(s) = sup {
-                    append_inline_nodes(job, ui, s, script_size, color, egui::Align::TOP);
-                }
-            }
-            MathNode::Delim { left, right, body } => {
-                if !left.is_empty() {
-                    job.append(left, 0.0, make_fmt(MathTextStyle::Upright));
-                }
-                append_inline_nodes(job, ui, body, size, color, valign);
-                if !right.is_empty() {
-                    job.append(right, 0.0, make_fmt(MathTextStyle::Upright));
-                }
-            }
-        }
-    }
-}
-
-// ==========================================
-// DISPLAY MATH -> 2D Box Layout + Painter
-// ==========================================
+//
+// Coordinate invariant: inside every `MathBox`, `y = 0.0` is the math baseline;
+// negative `y` extends upward (`ascent`) and positive `y` extends downward (`descent`).
 
 enum DrawOp {
     Text {
@@ -1245,15 +1139,12 @@ mod tests {
                     egui::Color32::BLACK,
                     egui::Color32::GRAY,
                 );
-                let mut job = LayoutJob::default();
-                append_inline_math(
-                    &mut job,
-                    Some(ui),
-                    r"\alpha + \beta \leq \gamma^2",
+                render_inline_math(
+                    ui,
+                    r"\alpha + \beta \leq \gamma^2 + FOO_{a/b}",
                     14.0,
                     egui::Color32::WHITE,
                 );
-                ui.label(job);
             });
         });
     }

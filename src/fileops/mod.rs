@@ -171,19 +171,42 @@ impl CCslipsApp {
     pub(crate) fn write_current_file_unchecked(&mut self) {
         if let Some(path) = self.current_file.clone() {
             let content = self.editor.flat_text().to_string();
+            let text_gen = self.editor.text_generation();
+            let shared_buf = self.editor.shared_buffer();
             match fs::write(&path, &content) {
                 Ok(_) => {
-                    self.record_open_file_snapshot(&path, &content);
-                    self.append_log(&format!("[FILE] 💾 Saved: {}", path.display()));
-                    if path == self.config_path || path.file_name() == self.config_path.file_name()
-                    {
-                        self.sync_config_from_disk_if_modified(None);
-                    }
-                    self.notify_file_event(FileEventKind::Saved, Some(&path));
+                    self.finish_file_save(&path, &content, text_gen, &shared_buf, "Saved");
                 }
                 Err(e) => self.append_log(&format!("[ERROR] ❌ Save Failed: {}", e)),
             }
         }
+    }
+
+    /// Synchronizes `OpenFileSyncState` snapshots across Central and every General Editor tab
+    /// sharing `shared_buf` so split-view panes clear their dirty dots simultaneously after save.
+    pub(crate) fn finish_file_save(
+        &mut self,
+        path: &Path,
+        content: &str,
+        text_gen: u64,
+        shared_buf: &std::rc::Rc<std::cell::RefCell<crate::editor::SharedBuffer>>,
+        log_label: &str,
+    ) {
+        if std::rc::Rc::ptr_eq(&self.editor.shared_buffer(), shared_buf) {
+            self.file_sync.record_snapshot(path, content, text_gen);
+        }
+        for tab in &mut self.general_panel.tabs {
+            if let crate::ui::panels::general::GeneralTabItem::Editor(pane) = tab
+                && std::rc::Rc::ptr_eq(&pane.editor.shared_buffer(), shared_buf)
+            {
+                pane.file_sync.record_snapshot(path, content, text_gen);
+            }
+        }
+        self.append_log(&format!("[FILE] 💾 {}: {}", log_label, path.display()));
+        if path == self.config_path || path.file_name() == self.config_path.file_name() {
+            self.sync_config_from_disk_if_modified(None);
+        }
+        self.notify_file_event(FileEventKind::Saved, Some(path));
     }
 
     /// Saves any active file, reads `path` into the editor, and persists `last_opened_file`.

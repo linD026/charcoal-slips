@@ -83,7 +83,7 @@ flowchart LR
   - Outputs & trace: `turns: Vec<TurnOutput>` (`turn`, `thinking`, `content`), `response_text`, `steps: Vec<AgentStep>` (`turn`, `kind`, `summary`, `detail`, `previews`, `duration_ms`, `prompt_tokens`, `completion_tokens`), and `usage: TokenUsage` (`prompt_tokens`, `completion_tokens`, `total_duration_ms`, `load_duration_ms`, `eval_duration_ms`, `turns_used`, `model`, `endpoint`).
 - **Persistence & Known Gaps:**
   - All `ChatEntry`, `SelectionContext`, `TokenUsage`, `AgentStep`, PMM history, and open General Panel tabs (`tabs`, `active_idx`, `focused_editor`) are **session-only (in-memory)**. Only `config.ui.general_panel_width`, `config.ui.show_general_panel`, and `config.editor.last_opened_file` persist to disk.
-  - Split-view save snapshot sync is currently one-way: `save_general_editor_at` updates both panes' `OpenFileSyncState`, while `save_current_file` in `src/fileops/mod.rs` updates only Central's `file_sync`.
+  - Both Central (`write_current_file_unchecked`) and General Editor (`save_general_editor_at`) saves go through `finish_file_save` in `src/fileops/mod.rs`, keeping `OpenFileSyncState` snapshots synchronized across all split-view panes sharing a `SharedBuffer`.
 
 ## Memory Monitor (`src/monitor.rs`)
 
