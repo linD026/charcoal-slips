@@ -10,7 +10,9 @@ use crate::ai::pmm::prompts::{
     build_chat_system_prompt, build_user_prompt, compression_system_prompt,
 };
 use crate::ai::tools::{ToolSpec, tool_guidelines_block};
-use crate::ai::{AgentStep, AiEvent, AiStatus, SelectionContext, TokenUsage, TurnOutput};
+use crate::ai::{
+    AgentStep, AiEvent, AiStatus, RetryNotice, SelectionContext, TokenUsage, TurnOutput,
+};
 use crate::config::AiConfig;
 use eframe::egui;
 use std::cell::RefCell;
@@ -42,6 +44,8 @@ pub struct ChatEntry {
     /// Final assistant response text stored in PMM memory.
     pub response_text: String,
     pub status: AiStatus,
+    /// Active retry countdown shown inline while waiting to retry a failed turn attempt.
+    pub active_retry: Option<RetryNotice>,
     /// Whether this entry's turn is currently recorded inside `ConversationMemory` (PMM).
     pub in_memory: bool,
     pub steps: Vec<AgentStep>,
@@ -72,6 +76,7 @@ impl ChatEntry {
             turns: Vec::new(),
             response_text: String::new(),
             status: AiStatus::Running,
+            active_retry: None,
             in_memory,
             steps: Vec::new(),
             usage: TokenUsage::from_config(config),
@@ -120,6 +125,9 @@ impl ChatEntry {
         }
         if let Some(ref sel) = self.selection {
             bytes += sel.approx_bytes();
+        }
+        if let Some(ref retry) = self.active_retry {
+            bytes += retry.approx_bytes();
         }
         for turn in &self.turns {
             bytes += turn.approx_bytes();
@@ -214,6 +222,7 @@ impl ChatState {
                 turns,
                 response_text,
                 status: AiStatus::Done,
+                active_retry: None,
                 in_memory: true,
                 steps: Vec::new(),
                 usage: TokenUsage::default(),
@@ -228,7 +237,7 @@ impl ChatState {
     pub fn handle_event(&mut self, evt: AiEvent) -> Option<(bool, String)> {
         match evt {
             AiEvent::Started(entry) => {
-                self.entries.push(entry);
+                self.entries.push(*entry);
                 self.is_generating = true;
                 None
             }
@@ -239,6 +248,7 @@ impl ChatState {
                 content_delta,
             } => {
                 if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
+                    entry.active_retry = None;
                     let slot = if let Some(existing) =
                         entry.turns.iter_mut().rev().find(|t| t.turn == turn)
                     {
@@ -259,12 +269,17 @@ impl ChatState {
                 }
                 None
             }
-            AiEvent::ResetTurn { job_id, turn } => {
-                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id)
-                    && let Some(slot) = entry.turns.iter_mut().rev().find(|t| t.turn == turn)
-                {
-                    slot.thinking.clear();
-                    slot.content.clear();
+            AiEvent::ResetTurn {
+                job_id,
+                turn,
+                retry,
+            } => {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
+                    entry.active_retry = retry;
+                    if let Some(slot) = entry.turns.iter_mut().rev().find(|t| t.turn == turn) {
+                        slot.thinking.clear();
+                        slot.content.clear();
+                    }
                 }
                 None
             }
@@ -288,6 +303,7 @@ impl ChatState {
                 let mut log_msg = None;
                 if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
                     entry.status = status;
+                    entry.active_retry = None;
                     entry.usage = usage;
                     // Ensure non-streamed error/final text is still visible as a turn section.
                     let resp_trimmed = response_text.trim();
@@ -729,7 +745,7 @@ fn dispatch_request(
         in_memory,
         &config,
     );
-    let _ = tx.send(AiEvent::Started(initial));
+    let _ = tx.send(AiEvent::Started(Box::new(initial)));
     egui_ctx.request_repaint();
 
     spawn_agent_job(

@@ -13,7 +13,7 @@ use crate::ai::tools::grep_para::{
     IndexedParagraph, PREVIEW_MAX_CHARS, index_paragraphs, parse_para_ids_arg,
 };
 use crate::ai::tools::{find_tool, tool_schemas_excluding};
-use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, TokenUsage};
+use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, RetryNotice, TokenUsage};
 use crate::config::{AiApiFormat, AiConfig};
 use eframe::egui;
 use std::sync::mpsc::Sender;
@@ -141,26 +141,31 @@ pub fn run_agent_request(req: AgentRequest) {
                 ctx_delta.request_repaint();
             },
             |attempt, max_attempts, wait, server_indicated, err| {
+                let reason = err.to_string();
+                let notice = RetryNotice {
+                    attempt,
+                    max_attempts,
+                    resume_at: Instant::now() + wait,
+                    server_indicated,
+                    reason: reason.clone(),
+                };
+                let source = notice.wait_source_label();
                 let _ = tx_retry.send(AiEvent::ResetTurn {
                     job_id,
                     turn: turn_num,
+                    retry: Some(notice),
                 });
-                let source = if server_indicated {
-                    "server-indicated wait"
-                } else {
-                    "default retry wait"
-                };
                 let wait_label = crate::ui::theme::format_duration_ms(wait.as_millis() as u64);
                 let detail = format!(
                     "Attempt {}/{} failed: {}\nWaiting {} ({}) before retrying.",
-                    attempt, max_attempts, err, wait_label, source
+                    attempt, max_attempts, reason, wait_label, source
                 );
                 let _ = tx_retry.send(AiEvent::Step {
                     job_id,
                     step: AgentStep::new(
                         turn_num,
                         AgentStepKind::Error,
-                        format!("Turn {} retry {}/{}", turn_num, attempt, max_attempts),
+                        format!("retry {}/{}", attempt, max_attempts),
                         detail,
                     ),
                     usage: usage.clone(),

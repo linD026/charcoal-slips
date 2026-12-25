@@ -250,10 +250,36 @@ impl SelectionContext {
     }
 }
 
+/// Ephemeral live retry-wait status displayed inline on a running chat card.
+#[derive(Clone, Debug)]
+pub struct RetryNotice {
+    pub attempt: usize,
+    pub max_attempts: usize,
+    pub resume_at: std::time::Instant,
+    pub server_indicated: bool,
+    pub reason: String,
+}
+
+impl RetryNotice {
+    /// Human-readable source label for the retry wait duration.
+    pub fn wait_source_label(&self) -> &'static str {
+        if self.server_indicated {
+            "server-indicated wait"
+        } else {
+            "default retry wait"
+        }
+    }
+
+    /// Approximate heap bytes owned by this notice (for `RightTab::Monitor`).
+    pub fn approx_bytes(&self) -> usize {
+        self.reason.capacity()
+    }
+}
+
 /// Live events streamed from background AI threads to `CCslipsApp::update`.
 #[derive(Clone, Debug)]
 pub enum AiEvent {
-    Started(chat::ChatEntry),
+    Started(Box<chat::ChatEntry>),
     /// Incremental streaming delta tagged with the 1-indexed turn number.
     Delta {
         job_id: u64,
@@ -261,10 +287,12 @@ pub enum AiEvent {
         thinking_delta: String,
         content_delta: String,
     },
-    /// Clears buffered streaming text for `turn` before a retried attempt starts.
+    /// Clears buffered streaming text for `turn` before a retried attempt starts and
+    /// attaches the live retry countdown shown inline on the running card.
     ResetTurn {
         job_id: u64,
         turn: usize,
+        retry: Option<RetryNotice>,
     },
     Step {
         job_id: u64,

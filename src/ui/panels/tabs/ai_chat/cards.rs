@@ -12,6 +12,25 @@ use crate::text_diff::build_diff_layout_job;
 use crate::ui::markdown::{MarkdownStyle, render_markdown};
 use crate::ui::theme::{UiPalette, format_duration_ms, pill_badge_tip};
 use eframe::egui;
+use std::time::{Duration, Instant};
+
+/// Returns remaining whole seconds (rounded up) until `resume_at`, or `0` once elapsed.
+fn retry_remaining_secs(resume_at: Instant) -> u64 {
+    let rem = resume_at.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        0
+    } else {
+        rem.as_secs() + u64::from(rem.subsec_nanos() > 0)
+    }
+}
+
+/// Schedules a light repaint so the live retry countdown ticks roughly once per second.
+fn request_retry_tick(ctx: &egui::Context, resume_at: Instant) {
+    let rem = resume_at.saturating_duration_since(Instant::now());
+    if !rem.is_zero() {
+        ctx.request_repaint_after(rem.min(Duration::from_secs(1)));
+    }
+}
 
 impl CCslipsApp {
     /// Renders one complete turn pair: right-aligned `You` bubble + left-aligned `Assistant` card.
@@ -205,7 +224,10 @@ impl CCslipsApp {
                 let mut copy_text: Option<String> = None;
                 let mut copy_is_improved = false;
                 if visible_count == 0 {
-                    if entry.status == AiStatus::Running && live_thinking.is_none() {
+                    if entry.status == AiStatus::Running
+                        && live_thinking.is_none()
+                        && entry.active_retry.is_none()
+                    {
                         ui.label(
                             egui::RichText::new("Generating response...")
                                 .size(msg_font_size)
@@ -245,6 +267,60 @@ impl CCslipsApp {
                     }
                 }
 
+                // Inline live retry countdown (visible even when Steps & Debug Details is collapsed).
+                if entry.status == AiStatus::Running
+                    && let Some(ref retry) = entry.active_retry
+                {
+                    if visible_count > 0 {
+                        ui.add_space(6.0);
+                    }
+                    let rem_secs = retry_remaining_secs(retry.resume_at);
+                    request_retry_tick(ui.ctx(), retry.resume_at);
+                    let next_attempt = retry.attempt.saturating_add(1).min(retry.max_attempts);
+                    let status_line = if rem_secs > 0 {
+                        format!(
+                            "Attempt {}/{} failed — waiting {}s before retry {}/{} ({})...",
+                            retry.attempt,
+                            retry.max_attempts,
+                            rem_secs,
+                            next_attempt,
+                            retry.max_attempts,
+                            retry.wait_source_label()
+                        )
+                    } else {
+                        format!(
+                            "Attempt {}/{} failed — sending retry {}/{}...",
+                            retry.attempt, retry.max_attempts, next_attempt, retry.max_attempts
+                        )
+                    };
+                    egui::Frame::none()
+                        .fill(palette.subtle_bg)
+                        .stroke(egui::Stroke::new(1.0, palette.warn))
+                        .rounding(6.0)
+                        .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(status_line)
+                                        .color(palette.warn)
+                                        .strong(),
+                                )
+                                .wrap(true),
+                            );
+                            if !retry.reason.trim().is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&retry.reason)
+                                            .monospace()
+                                            .color(palette.muted),
+                                    )
+                                    .wrap(true),
+                                );
+                            }
+                        });
+                }
+
                 // 4. Single-line summary bar & collapsible step trace (omitted on DB-restored cards without run metrics).
                 if !entry.usage.endpoint.is_empty() || entry.usage.turns_used > 0 {
                     ui.add_space(8.0);
@@ -276,13 +352,37 @@ impl CCslipsApp {
             match entry.status {
                 AiStatus::Running => {
                     ui.spinner();
-                    pill_badge_tip(
-                        ui,
-                        "Streaming...",
-                        palette.info,
-                        false,
-                        "Receiving live tokens from endpoint.",
-                    );
+                    if let Some(ref retry) = entry.active_retry {
+                        let rem_secs = retry_remaining_secs(retry.resume_at);
+                        request_retry_tick(ui.ctx(), retry.resume_at);
+                        let badge = if rem_secs > 0 {
+                            format!(
+                                "Retrying ({}/{}) in {}s...",
+                                retry.attempt, retry.max_attempts, rem_secs
+                            )
+                        } else {
+                            format!("Retrying ({}/{})...", retry.attempt, retry.max_attempts)
+                        };
+                        pill_badge_tip(
+                            ui,
+                            &badge,
+                            palette.warn,
+                            false,
+                            &format!(
+                                "Waiting before next attempt ({}).\n{}",
+                                retry.wait_source_label(),
+                                retry.reason
+                            ),
+                        );
+                    } else {
+                        pill_badge_tip(
+                            ui,
+                            "Streaming...",
+                            palette.info,
+                            false,
+                            "Receiving live tokens from endpoint.",
+                        );
+                    }
                 }
                 AiStatus::Done => {
                     pill_badge_tip(
