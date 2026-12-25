@@ -790,13 +790,91 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
         });
 
     ui.add_space(6.0);
-    ui.label("System Prompt:")
-        .on_hover_text("Base instructions combined with workflow rules and tool guidelines.");
-    ui.add(
-        egui::TextEdit::multiline(&mut draft.ai.system_prompt)
-            .desired_width(body_w)
-            .desired_rows(6),
-    );
+    render_ai_system_prompts(ui, draft, body_w);
+}
+
+/// Renders all AI system prompts as compact click-to-expand rows inside the AI Settings tab.
+/// Keeps widths bounded to `body_w` so expanding any prompt never widens the Settings window.
+fn render_ai_system_prompts(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
+    use crate::ai::pmm::prompts::{
+        JOIN_PHASE_WORKFLOW, PLAN_PHASE_WORKFLOW, SUBAGENT_RULES, compression_system_prompt,
+        plan_phase_prompt,
+    };
+
+    ui.label(egui::RichText::new("System Prompts (click to expand):").strong())
+        .on_hover_text(
+            "Only the Base System Prompt is editable here; phase prompts are built-in templates assembled into messages[0] alongside role-filtered tool guidelines.",
+        );
+    ui.add_space(2.0);
+
+    let inner_w = (body_w - ui.spacing().indent - 12.0).max(160.0);
+
+    egui::CollapsingHeader::new("Base System Prompt (Editable — ai.system_prompt)")
+        .id_source("settings_ai_prompt_base")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut draft.ai.system_prompt)
+                    .desired_width(inner_w)
+                    .desired_rows(6),
+            );
+        });
+
+    let full_plan_preview = plan_phase_prompt(&draft.ai.system_prompt, None, true);
+    let readonly_prompts: [(&str, &str, &str, &str); 5] = [
+        (
+            "settings_ai_prompt_plan",
+            "Plan Phase Rules (Built-in — Main start)",
+            "Decides single-agent vs. multi-agent fork_subagents execution at the start of a run.",
+            PLAN_PHASE_WORKFLOW,
+        ),
+        (
+            "settings_ai_prompt_join",
+            "Join & Summary Rules (Built-in — Main after fork)",
+            "Swapped into messages[0] after sub-agents finish (fork_subagents removed).",
+            JOIN_PHASE_WORKFLOW,
+        ),
+        (
+            "settings_ai_prompt_subagent",
+            "Sub-Agent Rules (Built-in — Forked workers)",
+            "Sent to each stateless parallel worker alongside its assigned role and allowed tools.",
+            SUBAGENT_RULES,
+        ),
+        (
+            "settings_ai_prompt_compression",
+            "PMM Compression Prompt (Built-in — Compaction)",
+            "Used by the hybrid two-stage context compression call (Think: Off, no tools).",
+            compression_system_prompt(),
+        ),
+        (
+            "settings_ai_prompt_compiled_plan",
+            "Compiled Plan Prompt Preview (messages[0] + Main tools)",
+            "Exact initial system prompt assembled when a file is open.",
+            &full_plan_preview,
+        ),
+    ];
+
+    for (id, title, tip, text) in readonly_prompts {
+        egui::CollapsingHeader::new(title)
+            .id_source(id)
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(tip).weak().small()).wrap(true));
+                ui.add_space(2.0);
+                egui::Frame::none()
+                    .fill(ui.visuals().extreme_bg_color)
+                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                    .rounding(4.0)
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        ui.set_max_width(inner_w);
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(text).monospace().small())
+                                .wrap(true),
+                        );
+                    });
+            });
+    }
 }
 
 fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {

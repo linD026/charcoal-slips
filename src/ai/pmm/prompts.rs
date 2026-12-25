@@ -22,14 +22,8 @@ pub fn generic_base_prompt(user_system_prompt: &str) -> &str {
     }
 }
 
-/// System prompt for the main agent's `Plan` phase (may execute directly or call `fork_subagents`).
-pub fn plan_phase_prompt(
-    user_system_prompt: &str,
-    direct_tool: Option<&str>,
-    has_document: bool,
-) -> String {
-    let header = generic_base_prompt(user_system_prompt);
-    let workflow = "\n\nWorkflow Rules (Plan Phase):\n\
+/// Built-in workflow instructions appended during the main agent's `Plan` phase.
+pub const PLAN_PHASE_WORKFLOW: &str = "Workflow Rules (Plan Phase):\n\
 - Decouple every task into explicit sequential steps: **Plan -> Action 1 -> Action 2 -> ... -> Final Response**.\n\
 - Start by briefly stating your plan and deciding whether this request needs a **single-agent** path or the **multi-agent fork-join** workflow.\n\
 - Use `fork_subagents` when the task splits cleanly into multiple independent subtasks (e.g., checking grammar for 3 separate paragraphs). Pass unique short names and self-contained `task_prompt`s.\n\
@@ -38,6 +32,30 @@ pub fn plan_phase_prompt(
 - Invoke tools using structured tool/function calls only—never write tool calls as plain text.\n\
 - Do not repeat greetings, summaries, or outputs you already sent in earlier steps; emit only new progress or results.\n\
 - Always finish with a non-empty, user-facing final output/result after all tool calls complete.";
+
+/// Built-in workflow instructions installed into `messages[0]` during the `Join` phase.
+pub const JOIN_PHASE_WORKFLOW: &str = "Workflow Rules (Join & Summary Phase):\n\
+- All forked sub-agents have finished and their outputs are attached under `[Tool Output: fork_subagents]`.\n\
+- Synthesize the sub-agent outputs into one coherent, concise, user-facing final answer.\n\
+- If any sub-agent reports `[FAILED: ...]`, explicitly mention what failed and cover any unaffected results accurately.\n\
+- You may still call read-only follow-up tools across multiple turns if needed to verify cross-paragraph consistency or fill small gaps, but do not call `fork_subagents` again.\n\
+- Do not repeat raw greetings or duplicate entire sub-agent logs verbatim; merge insights cleanly and preserve LaTeX commands.";
+
+/// Built-in rules governing each isolated stateless worker sub-agent.
+pub const SUBAGENT_RULES: &str = "Sub-Agent Rules:\n\
+- Focus strictly on your assigned task below. Do not greet the user or discuss unrelated parts of the paper.\n\
+- Call `report_status` briefly when starting a major step so the user sees live progress (under 10 words).\n\
+- Invoke tools using structured tool/function calls only—never print pseudo tool calls as text.\n\
+- Finish with a concise, factual, self-contained result that the main agent can merge directly during the Join phase.\n\
+- You are a worker sub-agent and cannot spawn further sub-agents.";
+
+/// System prompt for the main agent's `Plan` phase (may execute directly or call `fork_subagents`).
+pub fn plan_phase_prompt(
+    user_system_prompt: &str,
+    direct_tool: Option<&str>,
+    has_document: bool,
+) -> String {
+    let header = generic_base_prompt(user_system_prompt);
     let guidelines = if has_document {
         let exclude = direct_tool.map(str::trim).filter(|s| !s.is_empty());
         let ex_slice: Vec<&str> = exclude.into_iter().collect();
@@ -52,7 +70,10 @@ pub fn plan_phase_prompt(
         ),
         None => String::new(),
     };
-    format!("{}{}{}{}", header, workflow, guidelines, active_note)
+    format!(
+        "{}\n\n{}{}{}",
+        header, PLAN_PHASE_WORKFLOW, guidelines, active_note
+    )
 }
 
 /// System prompt for the main agent's `Join` phase after `fork_subagents` completes.
@@ -61,18 +82,12 @@ pub fn plan_phase_prompt(
 /// and joined sub-agent outputs remain visible while `fork_subagents` is removed.
 pub fn join_phase_prompt(user_system_prompt: &str, has_document: bool) -> String {
     let header = generic_base_prompt(user_system_prompt);
-    let workflow = "\n\nWorkflow Rules (Join & Summary Phase):\n\
-- All forked sub-agents have finished and their outputs are attached under `[Tool Output: fork_subagents]`.\n\
-- Synthesize the sub-agent outputs into one coherent, concise, user-facing final answer.\n\
-- If any sub-agent reports `[FAILED: ...]`, explicitly mention what failed and cover any unaffected results accurately.\n\
-- You may still call read-only follow-up tools across multiple turns if needed to verify cross-paragraph consistency or fill small gaps, but do not call `fork_subagents` again.\n\
-- Do not repeat raw greetings or duplicate entire sub-agent logs verbatim; merge insights cleanly and preserve LaTeX commands.";
     let guidelines = if has_document {
         tool_guidelines_for(ToolCaller::Main, None, &["fork_subagents"])
     } else {
         String::new()
     };
-    format!("{}{}{}", header, workflow, guidelines)
+    format!("{}\n\n{}{}", header, JOIN_PHASE_WORKFLOW, guidelines)
 }
 
 /// System prompt for one isolated, stateless sub-agent executing a single forked task.
@@ -87,12 +102,6 @@ pub fn subagent_system_prompt(
         .filter(|s| !s.is_empty())
         .map(|r| format!(" ({})", r))
         .unwrap_or_default();
-    let rules = "\n\nSub-Agent Rules:\n\
-- Focus strictly on your assigned task below. Do not greet the user or discuss unrelated parts of the paper.\n\
-- Call `report_status` briefly when starting a major step so the user sees live progress (under 10 words).\n\
-- Invoke tools using structured tool/function calls only—never print pseudo tool calls as text.\n\
-- Finish with a concise, factual, self-contained result that the main agent can merge directly during the Join phase.\n\
-- You are a worker sub-agent and cannot spawn further sub-agents.";
     let guidelines = if has_document {
         tool_guidelines_for(ToolCaller::Subagent, Some(allowed_tools), &[])
     } else {
@@ -103,8 +112,8 @@ pub fn subagent_system_prompt(
         )
     };
     format!(
-        "You are sub-agent \"{}\"{}, executing one independent subtask for a parent academic LaTeX assistant.{}{}",
-        name, role_clause, rules, guidelines
+        "You are sub-agent \"{}\"{}, executing one independent subtask for a parent academic LaTeX assistant.\n\n{}{}",
+        name, role_clause, SUBAGENT_RULES, guidelines
     )
 }
 
