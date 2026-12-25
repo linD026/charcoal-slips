@@ -7,8 +7,8 @@ pub mod workspace;
 pub use hooks::{FileEvent, FileEventKind, FileOpHook, dispatch_file_hooks};
 pub use sync::{ExternalFileState, OpenFileSyncState};
 pub use workspace::{
-    collect_workspace_files, list_sorted_dir_entries, relative_workspace_path,
-    sort_paths_by_workspace_priority, workspace_tier,
+    collect_workspace_files, invalidate_dir_cache, list_sorted_dir_entries,
+    relative_workspace_path, sort_paths_by_workspace_priority, workspace_tier,
 };
 
 use crate::CCslipsApp;
@@ -29,6 +29,9 @@ impl CCslipsApp {
     /// Broadcasts a workspace file lifecycle event (`Saved`, `Created`, `Deleted`, `Built`,
     /// `WorkspaceChanged`) to all subscribed caches and background indexers.
     pub fn notify_file_event(&mut self, kind: FileEventKind, path: Option<&Path>) {
+        if !matches!(kind, FileEventKind::Saved) {
+            invalidate_dir_cache();
+        }
         let working_dir = PathBuf::from(&self.config.build.working_directory);
         let event = FileEvent {
             kind,

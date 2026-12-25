@@ -1,7 +1,34 @@
 //! Shared workspace file discovery and sorted directory-listing helpers.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const DIR_CACHE_TTL: Duration = Duration::from_millis(500);
+const DIR_CACHE_MAX_ENTRIES: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DirCacheKey {
+    dir: PathBuf,
+    file_ext_filter: Option<String>,
+    skip_target: bool,
+}
+
+type DirCacheMap = HashMap<DirCacheKey, (Instant, (Vec<PathBuf>, Vec<PathBuf>))>;
+
+fn dir_cache() -> &'static Mutex<DirCacheMap> {
+    static CACHE: OnceLock<Mutex<DirCacheMap>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Clears the shared [`list_sorted_dir_entries`] cache so workspace mutations show immediately.
+pub fn invalidate_dir_cache() {
+    if let Ok(mut cache) = dir_cache().lock() {
+        cache.clear();
+    }
+}
 
 /// Returns `true` for hidden dot-components (except `.` and `..`), `"target"`, or `extra_ignored`.
 fn is_ignored_workspace_component(name: &str, extra_ignored: &[&str]) -> bool {
@@ -141,6 +168,10 @@ pub fn collect_workspace_files(
 
 /// Lists immediate non-hidden child `(directories, files)` of `dir`, sorted lexicographically.
 ///
+/// Uses `entry.file_type()` (falling back to `is_dir()` only for symlinks) to avoid redundant
+/// `stat` syscalls, and caches results for a short TTL (cleared by [`invalidate_dir_cache`]) so
+/// per-frame UI trees do not re-read the filesystem 60 times a second.
+///
 /// When `skip_target` is `true`, omits entries named `"target"`. When `file_ext_filter` is
 /// `Some(ext)`, includes only files with that lowercase extension.
 pub fn list_sorted_dir_entries(
@@ -148,32 +179,54 @@ pub fn list_sorted_dir_entries(
     file_ext_filter: Option<&str>,
     skip_target: bool,
 ) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let key = DirCacheKey {
+        dir: dir.to_path_buf(),
+        file_ext_filter: file_ext_filter.map(str::to_string),
+        skip_target,
+    };
+    let now = Instant::now();
+    if let Ok(cache) = dir_cache().lock()
+        && let Some((ts, cached)) = cache.get(&key)
+        && now.duration_since(*ts) < DIR_CACHE_TTL
+    {
+        return cached.clone();
+    }
+
     let mut dirs = Vec::new();
     let mut files = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return (dirs, files);
-    };
-
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let name = p.file_name().unwrap_or_default().to_string_lossy();
-        if name.starts_with('.') || (skip_target && name == "target") {
-            continue;
-        }
-        if p.is_dir() {
-            dirs.push(p);
-        } else if file_ext_filter.is_none_or(|ext| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-        }) {
-            files.push(p);
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with('.') || (skip_target && name == "target") {
+                continue;
+            }
+            let is_dir = entry
+                .file_type()
+                .map(|ft| if ft.is_symlink() { p.is_dir() } else { ft.is_dir() })
+                .unwrap_or_else(|_| p.is_dir());
+            if is_dir {
+                dirs.push(p);
+            } else if file_ext_filter.is_none_or(|ext| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+            }) {
+                files.push(p);
+            }
         }
     }
 
     dirs.sort();
     files.sort();
-    (dirs, files)
+    let result = (dirs, files);
+    if let Ok(mut cache) = dir_cache().lock() {
+        if cache.len() >= DIR_CACHE_MAX_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(key, (now, result.clone()));
+    }
+    result
 }
 
 #[cfg(test)]
@@ -204,6 +257,19 @@ mod tests {
         let (dirs, json_files) = list_sorted_dir_entries(tmp.path(), Some("json"), true);
         assert_eq!(dirs, vec![tmp.path().join("chapters")]);
         assert_eq!(json_files, vec![tmp.path().join("cfg.json")]);
+    }
+
+    #[test]
+    fn dir_cache_invalidates_immediately_on_request() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fs::write(tmp.path().join("a.tex"), "").unwrap();
+        let (_, files1) = list_sorted_dir_entries(tmp.path(), Some("tex"), false);
+        assert_eq!(files1.len(), 1);
+
+        fs::write(tmp.path().join("b.tex"), "").unwrap();
+        invalidate_dir_cache();
+        let (_, files2) = list_sorted_dir_entries(tmp.path(), Some("tex"), false);
+        assert_eq!(files2.len(), 2);
     }
 
     #[test]
