@@ -190,15 +190,78 @@ fn consume_table<'a>(lines: &[&'a str], idx: &mut usize) -> Option<ParsedTable<'
     })
 }
 
-/// Computes bounded column widths summing to `avail_w`, weighted by `sqrt(max_chars)`.
+/// Splits a table cell on HTML `<br>` / `<br/>` / `<br />` tags (case-insensitive)
+/// outside inline backtick code spans, without allocating strings.
+fn split_br_lines(input: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = input.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    let mut in_code = false;
+
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        if !in_code
+            && bytes[i] == b'<'
+            && let Some(tag_len) = br_tag_len(&input[i..])
+        {
+            parts.push(input[start..i].trim());
+            i += tag_len;
+            start = i;
+            continue;
+        }
+        i += input[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    parts.push(input[start..].trim());
+    parts
+}
+
+/// Returns the byte length of a leading `<br>`, `<br/>`, or `<br />` tag (case-insensitive).
+fn br_tag_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if b.len() < 4 || b[0] != b'<' || !b[1..3].eq_ignore_ascii_case(b"br") {
+        return None;
+    }
+    let mut j = 3;
+    while j < b.len() && b[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    if j < b.len() && b[j] == b'/' {
+        j += 1;
+        while j < b.len() && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
+    }
+    (j < b.len() && b[j] == b'>').then_some(j + 1)
+}
+
+/// Computes bounded column widths summing to `avail_w`, weighted by `sqrt(max_line_chars)`.
 fn compute_table_col_widths(table: &ParsedTable<'_>, avail_w: f32, min_col_w: f32) -> Vec<f32> {
+    let longest_line_chars = |s: &str| {
+        if s.contains('<') {
+            split_br_lines(s)
+                .into_iter()
+                .map(|l| l.chars().count())
+                .max()
+                .unwrap_or(1)
+        } else {
+            s.chars().count()
+        }
+    };
     let cols = table.alignments.len();
     let mut weights = Vec::with_capacity(cols);
     for c in 0..cols {
-        let mut max_chars = table.headers.get(c).map_or(1, |h| h.chars().count().max(1));
+        let mut max_chars = table
+            .headers
+            .get(c)
+            .map_or(1, |h| longest_line_chars(h).max(1));
         for row in &table.rows {
             if let Some(cell) = row.get(c) {
-                max_chars = max_chars.max(cell.chars().count());
+                max_chars = max_chars.max(longest_line_chars(cell));
             }
         }
         // Square-root weighting gives prose columns room to breathe without starving short label columns.
@@ -223,6 +286,81 @@ fn compute_table_col_widths(table: &ParsedTable<'_>, avail_w: f32, min_col_w: f3
         }
     }
     widths
+}
+
+/// Renders table cell content, handling `<br>` line breaks as well as bullet (`•`, `-`, `*`, `+`),
+/// task (`- [ ]`/`- [x]`), and numbered (`1.`, `1)`) items inside the cell.
+fn render_table_cell_content(
+    ui: &mut egui::Ui,
+    text: &str,
+    style: &MarkdownStyle,
+    font_size: f32,
+    bold: bool,
+) {
+    if !text.contains('<') && parse_list_item(text).is_none() {
+        render_inline_markdown_styled(ui, text, style, font_size, bold);
+        return;
+    }
+
+    let lines = if text.contains('<') {
+        split_br_lines(text)
+    } else {
+        vec![text]
+    };
+    for (idx, line) in lines.into_iter().enumerate() {
+        if idx > 0 {
+            ui.add_space(1.5);
+        }
+        if line.is_empty() {
+            ui.add_space(2.0);
+            continue;
+        }
+        if let Some(item) = parse_list_item(line) {
+            render_list_item_row(ui, &item, 0, 0.0, style, font_size, bold);
+        } else {
+            render_inline_markdown_styled(ui, line, style, font_size, bold);
+        }
+    }
+}
+
+/// Renders one unordered, ordered, or task list item row with hanging-indent text wrapping.
+#[allow(clippy::too_many_arguments)]
+fn render_list_item_row(
+    ui: &mut egui::Ui,
+    item: &ParsedListItem<'_>,
+    level: usize,
+    left_pad: f32,
+    style: &MarkdownStyle,
+    font_size: f32,
+    bold: bool,
+) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        if left_pad > 0.0 {
+            ui.add_space(left_pad);
+        }
+        match item.marker {
+            ListMarker::Bullet => {
+                paint_list_bullet(ui, level, font_size, style.accent);
+            }
+            ListMarker::Ordered(marker) => {
+                ui.label(
+                    egui::RichText::new(marker)
+                        .size(font_size)
+                        .strong()
+                        .color(style.accent),
+                );
+            }
+            ListMarker::Task { checked } => {
+                paint_task_checkbox(ui, checked, font_size, style);
+            }
+        }
+        // Wrap continuation lines cleanly at the text column rather than under the marker.
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            render_inline_markdown_styled(ui, item.text, style, font_size, bold);
+        });
+    });
 }
 
 /// Renders one row of a GFM table with exact column widths, alignment, dividers, and striping.
@@ -267,7 +405,7 @@ fn render_table_row(
         let mut child_ui = ui.child_ui(cell_rect, egui::Layout::top_down(align));
         child_ui.set_width(inner_w);
         child_ui.set_max_width(inner_w);
-        render_inline_markdown_styled(&mut child_ui, text, &cell_style, cell_font_size, is_header);
+        render_table_cell_content(&mut child_ui, text, &cell_style, cell_font_size, is_header);
         max_h = max_h.max(child_ui.min_rect().height() + pad_y * 2.0);
         x += *col_w;
     }
@@ -796,10 +934,18 @@ fn split_leading_indent(raw: &str) -> (usize, &str) {
     (spaces, &raw[byte_idx..])
 }
 
-/// Parses an unordered (`-`, `*`, `+`), task (`- [ ]`/`- [x]`), or ordered (`1.`, `1)`) item
+/// Parses an unordered (`-`, `*`, `+`, `•`), task (`- [ ]`/`- [x]`), or ordered (`1.`, `1)`) item
 /// while preserving its leading indentation for nested list rendering.
 fn parse_list_item(raw: &str) -> Option<ParsedListItem<'_>> {
     let (indent_spaces, rest) = split_leading_indent(raw);
+
+    if let Some(after) = rest.strip_prefix("• ") {
+        return Some(ParsedListItem {
+            indent_spaces,
+            marker: ListMarker::Bullet,
+            text: after.trim(),
+        });
+    }
 
     if let Some(after) = rest
         .strip_prefix("- ")
@@ -1082,32 +1228,7 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                 };
                 let level = level.min(6);
                 let left_pad = 6.0 + level as f32 * 18.0;
-
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.add_space(left_pad);
-                    match item.marker {
-                        ListMarker::Bullet => {
-                            paint_list_bullet(ui, level, style.font_size, style.accent);
-                        }
-                        ListMarker::Ordered(marker) => {
-                            ui.label(
-                                egui::RichText::new(marker)
-                                    .size(style.font_size)
-                                    .strong()
-                                    .color(style.accent),
-                            );
-                        }
-                        ListMarker::Task { checked } => {
-                            paint_task_checkbox(ui, checked, style.font_size, style);
-                        }
-                    }
-                    // Wrap continuation lines cleanly at the text column rather than under the marker.
-                    ui.vertical(|ui| {
-                        ui.set_width(ui.available_width());
-                        render_inline_markdown(ui, item.text, style, style.font_size);
-                    });
-                });
+                render_list_item_row(ui, &item, level, left_pad, style, style.font_size, false);
                 ui.add_space(1.5);
                 i += 1;
             }
@@ -1296,6 +1417,57 @@ $$
         assert_eq!(table.rows.len(), 2);
         assert_eq!(table.rows[0][1], "Layout ≈ ELF (`a|b`)");
         assert_eq!(table.rows[0][2], "SHELF | spliceVMA");
+    }
+
+    #[test]
+    fn splits_br_tags_and_parses_unicode_bullet_items() {
+        let cell = "• First<br>• Second<BR/>1. Third<br />`<br>` literal";
+        assert_eq!(
+            split_br_lines(cell),
+            vec!["• First", "• Second", "1. Third", "`<br>` literal"]
+        );
+        assert_eq!(
+            parse_list_item("• Clear, well-motivated problem"),
+            Some(ParsedListItem {
+                indent_spaces: 0,
+                marker: ListMarker::Bullet,
+                text: "Clear, well-motivated problem",
+            })
+        );
+    }
+
+    #[test]
+    fn renders_table_with_br_bullets_and_ordered_items_without_panicking() {
+        let ctx = egui::Context::default();
+        let style = MarkdownStyle {
+            font_size: 14.0,
+            body: egui::Color32::WHITE,
+            muted: egui::Color32::GRAY,
+            heading: egui::Color32::WHITE,
+            accent: egui::Color32::LIGHT_BLUE,
+            code_fg: egui::Color32::YELLOW,
+            code_bg: egui::Color32::DARK_GRAY,
+            block_bg: egui::Color32::BLACK,
+            border: egui::Color32::GRAY,
+        };
+        let md = "\
+| Aspect | Notes |
+|---|---|
+| Strengths | • Clear, well-motivated problem<br>• Root-cause analysis goes beyond app-level fixes<br>• Elegant co-design (format + kernel primitive)<br>• Large, consistent speedups<br>• Practical: targets real languages |
+| Steps | 1. Snapshot<br>2. Restore<br>3. Verify |
+";
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(520.0, 500.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_markdown(ui, md, &style);
+            });
+        });
     }
 
     #[test]
