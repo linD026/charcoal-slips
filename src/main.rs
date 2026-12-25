@@ -110,7 +110,7 @@ pub struct CCslipsApp {
 }
 
 impl CCslipsApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let config_path = PathBuf::from(CONFIG_PATH);
 
         let mut config_parse_error = false;
@@ -178,6 +178,12 @@ impl CCslipsApp {
             file_sync: fileops::OpenFileSyncState::new(),
         };
         app.append_log("[SYSTEM] Charcoal Slips Editor Initialized.");
+        if let Some(font_name) = ui::theme::install_system_fallback_font(&cc.egui_ctx) {
+            app.append_log(&format!(
+                "[SYSTEM] Loaded Unicode fallback font: {}",
+                font_name
+            ));
+        }
         if let Some(err) = startup_err {
             app.append_log(&err);
         }
@@ -210,7 +216,7 @@ impl CCslipsApp {
             Err(err) => app.append_log(&format!("[AI] Failed to load PMM DB: {}", err)),
         }
 
-        app.reload_built_pdf(&_cc.egui_ctx);
+        app.reload_built_pdf(&cc.egui_ctx);
 
         app
     }

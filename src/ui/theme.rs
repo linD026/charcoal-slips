@@ -116,3 +116,145 @@ pub fn format_duration_ms(ms: u64) -> String {
         format!("{} ms", ms)
     }
 }
+
+const FALLBACK_FONT_NAME: &str = "system_symbol_fallback";
+const MAX_FALLBACK_FONT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Builds [`egui::FontDefinitions`] with `font_bytes` appended behind the default fonts
+/// in both `Proportional` and `Monospace` families so primary metrics stay unchanged.
+fn build_fallback_font_definitions(font_bytes: Vec<u8>) -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        FALLBACK_FONT_NAME.to_owned(),
+        egui::FontData::from_owned(font_bytes),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .push(FALLBACK_FONT_NAME.to_owned());
+    }
+    fonts
+}
+
+/// Checks that `path` is a reasonably sized `.ttf`/`.otf` font file and reads its bytes.
+fn read_candidate_font(path: &std::path::Path) -> Option<Vec<u8>> {
+    let ext = path.extension()?.to_str()?;
+    if !(ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf")) {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FALLBACK_FONT_BYTES {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+/// Resolves one installed system Unicode/symbol font without bundling TTF files in the repo.
+fn load_system_fallback_font() -> Option<(String, Vec<u8>)> {
+    #[cfg(target_os = "linux")]
+    {
+        for pattern in [
+            ":charset=2192",
+            "DejaVu Sans",
+            "Noto Sans Math",
+            "Noto Sans Symbols",
+        ] {
+            let output = std::process::Command::new("fc-match")
+                .args(["-f", "%{file}\n", pattern])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                continue;
+            }
+            let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if path_str.is_empty() {
+                continue;
+            }
+            let path = std::path::PathBuf::from(path_str);
+            if let Some(bytes) = read_candidate_font(&path) {
+                let label = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("system font")
+                    .to_string();
+                return Some((label, bytes));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for candidate in [
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+            "/System/Library/Fonts/Supplemental/STIXTwoMath.otf",
+            "/System/Library/Fonts/Apple Symbols.ttf",
+        ] {
+            let path = std::path::Path::new(candidate);
+            if let Some(bytes) = read_candidate_font(path) {
+                let label = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("system font")
+                    .to_string();
+                return Some((label, bytes));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let windir = std::env::var_os("WINDIR")?;
+        let fonts_dir = std::path::PathBuf::from(windir).join("Fonts");
+        for name in ["seguisym.ttf", "DejaVuSans.ttf", "arial.ttf"] {
+            let path = fonts_dir.join(name);
+            if let Some(bytes) = read_candidate_font(&path) {
+                return Some((name.to_string(), bytes));
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// Installs one installed system Unicode/symbol font as a fallback for `egui` text rendering
+/// (covering arrows like `→`, math operators, and symbols emitted in AI Chat or Markdown).
+///
+/// Returns the loaded font filename when installed, or `None` if no suitable font is found.
+pub fn install_system_fallback_font(ctx: &egui::Context) -> Option<String> {
+    let (label, bytes) = load_system_fallback_font()?;
+    ctx.set_fonts(build_fallback_font_definitions(bytes));
+    Some(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_font_definitions_append_after_defaults() {
+        let defs = build_fallback_font_definitions(vec![0, 1, 2, 3]);
+        assert!(defs.font_data.contains_key(FALLBACK_FONT_NAME));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let list = defs.families.get(&family).expect("family present");
+            assert!(list.len() >= 2);
+            assert_eq!(list.last().map(String::as_str), Some(FALLBACK_FONT_NAME));
+        }
+    }
+
+    #[test]
+    fn read_candidate_font_rejects_non_ttf_and_missing_paths() {
+        assert!(read_candidate_font(std::path::Path::new("nonexistent.ttf")).is_none());
+        let tmp = tempfile::tempdir().unwrap();
+        let bad_ext = tmp.path().join("font.ttc");
+        std::fs::write(&bad_ext, [1, 2, 3]).unwrap();
+        assert!(read_candidate_font(&bad_ext).is_none());
+        let empty = tmp.path().join("empty.ttf");
+        std::fs::write(&empty, []).unwrap();
+        assert!(read_candidate_font(&empty).is_none());
+    }
+}
