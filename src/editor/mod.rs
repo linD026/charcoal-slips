@@ -1036,14 +1036,20 @@ impl VirtualCodeEditor {
         let col = cursor_char_idx.saturating_sub(line_start);
         let byte_col = char_idx_to_byte_in_str(&line_str, col);
 
-        let lookback = byte_col.saturating_sub(100);
+        let mut lookback = byte_col.saturating_sub(100);
+        while lookback > 0 && !line_str.is_char_boundary(lookback) {
+            lookback -= 1;
+        }
         let brace_start = line_str[lookback..byte_col]
             .rfind('{')
             .map(|r| lookback + r)?;
         if line_str[brace_start + 1..byte_col].contains('}') {
             return None;
         }
-        let lookforward = (byte_col + 100).min(line_str.len());
+        let mut lookforward = (byte_col + 100).min(line_str.len());
+        while lookforward < line_str.len() && !line_str.is_char_boundary(lookforward) {
+            lookforward += 1;
+        }
         let brace_end = line_str[byte_col..lookforward]
             .find('}')
             .map(|r| byte_col + r)?;

@@ -109,8 +109,9 @@ impl CCslipsApp {
                                     job.wrap.max_width = wrap_width;
                                     ui.fonts(|f| f.layout_job(job))
                                 };
+                            let mut log_view = self.terminal_log.as_str();
                             ui.add(
-                                egui::TextEdit::multiline(&mut self.terminal_log)
+                                egui::TextEdit::multiline(&mut log_view)
                                     .desired_width(f32::INFINITY)
                                     .frame(false)
                                     .layouter(&mut layouter),

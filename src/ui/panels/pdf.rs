@@ -88,6 +88,8 @@ impl CCslipsApp {
             {
                 self.pdf_state.search_open = false;
                 self.pdf_state.metadata_cache.search_matches.clear();
+                self.pdf_state.last_searched_query.clear();
+                self.pdf_state.metadata_cache.active_match_idx = 0;
             }
         });
         ui.separator();

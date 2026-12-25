@@ -86,7 +86,9 @@ fn split_table_row(raw: &str) -> Vec<Cow<'_, str>> {
     if let Some(rest) = s.strip_prefix('|') {
         s = rest;
     }
-    if s.ends_with('|') && !s.ends_with("\\|") {
+    if s.ends_with('|')
+        && !crate::autocomplete::latex_index::is_escaped_byte(s.as_bytes(), s.len() - 1)
+    {
         s = &s[..s.len() - 1];
     }
 
@@ -97,16 +99,15 @@ fn split_table_row(raw: &str) -> Vec<Cow<'_, str>> {
     let mut in_code = false;
 
     while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'|' {
-            i += 2;
-            continue;
-        }
         if bytes[i] == b'`' {
             in_code = !in_code;
             i += 1;
             continue;
         }
-        if bytes[i] == b'|' && !in_code {
+        if bytes[i] == b'|'
+            && !in_code
+            && !crate::autocomplete::latex_index::is_escaped_byte(bytes, i)
+        {
             push_cell(&mut cells, &s[start..i]);
             start = i + 1;
         }
@@ -119,7 +120,7 @@ fn split_table_row(raw: &str) -> Vec<Cow<'_, str>> {
 /// Parses a GFM table delimiter row (e.g., `|---|:---:|---:|`), returning column alignments.
 fn parse_table_delimiter_row(raw: &str) -> Option<Vec<TableAlign>> {
     let trimmed = raw.trim();
-    if !trimmed.contains('|') && !trimmed.contains('-') {
+    if !trimmed.contains('|') || !trimmed.contains('-') {
         return None;
     }
     let cells = split_table_row(trimmed);
@@ -531,7 +532,7 @@ fn parse_inline_spans(input: &str) -> Vec<InlineSpan<'_>> {
 
         // Inline math: $...$ (avoid matching currency like "$5 and $10", `$$`, or `\$`).
         if bytes[i] == b'$'
-            && (i == 0 || bytes[i - 1] != b'\\')
+            && !crate::autocomplete::latex_index::is_escaped_byte(bytes, i)
             && bytes
                 .get(i + 1)
                 .is_some_and(|&b| b != b'$' && !b.is_ascii_whitespace())
@@ -607,7 +608,7 @@ fn find_inline_math_end(input: &str, start: usize) -> Option<usize> {
     let mut j = start;
     while j < bytes.len() {
         if bytes[j] == b'$'
-            && bytes[j - 1] != b'\\'
+            && !crate::autocomplete::latex_index::is_escaped_byte(bytes, j)
             && !bytes[j - 1].is_ascii_whitespace()
             && !bytes.get(j + 1).is_some_and(|b| b.is_ascii_digit())
         {

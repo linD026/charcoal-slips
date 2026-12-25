@@ -10,7 +10,7 @@ If your local Ollama is using `11434`, map the remote server to `11435`.
 
 ```
 
-*(Now you can set `ccslips` to use `http://localhost:11435/api/generate` for the remote AI, and leave standard tools looking at `11434` for the local AI).*
+*(Now you can set `ccslips` to use `http://localhost:11435/api/chat` for the remote AI, and leave standard tools looking at `11434` for the local AI).*
 
 **2. Tear down the specific tunnel:**
 

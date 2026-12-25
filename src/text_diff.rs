@@ -1,7 +1,7 @@
 //! Shared text diffing, hunk extraction, fuzzy/exact block location, and `egui` diff formatting.
 //!
-//! Used by both the AI Index tab (`src/ui/panels/tabs/ai_index.rs`) and external file
-//! modification conflict review (`src/fileops/sync.rs`, `src/ui/panels/central.rs`).
+//! Used by AI Chat grammar diffs (`src/ui/panels/tabs/ai_chat/cards.rs`) and external file
+//! modification conflict review (`src/fileops/sync.rs`, `src/ui/panels/document_pane.rs`).
 
 use eframe::egui;
 
@@ -180,16 +180,17 @@ fn compute_word_diff_block(old: &str, new: &str, result: &mut Vec<(DiffKind, Str
     }
 }
 
-/// Runs exact LCS DP over pre-tokenized `old_mid` and `new_mid` slices.
+/// Runs exact LCS DP over pre-tokenized `old_mid` and `new_mid` slices using a single flat buffer.
 fn compute_word_diff_lcs(old_mid: &[&str], new_mid: &[&str], result: &mut Vec<(DiffKind, String)>) {
-    let mut dp = vec![vec![0u32; new_mid.len() + 1]; old_mid.len() + 1];
+    let cols = new_mid.len() + 1;
+    let mut dp = vec![0u32; (old_mid.len() + 1) * cols];
     for i in 1..=old_mid.len() {
         for j in 1..=new_mid.len() {
-            if old_mid[i - 1] == new_mid[j - 1] {
-                dp[i][j] = dp[i - 1][j - 1] + 1;
+            dp[i * cols + j] = if old_mid[i - 1] == new_mid[j - 1] {
+                dp[(i - 1) * cols + (j - 1)] + 1
             } else {
-                dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
-            }
+                dp[(i - 1) * cols + j].max(dp[i * cols + (j - 1)])
+            };
         }
     }
 
@@ -201,7 +202,7 @@ fn compute_word_diff_lcs(old_mid: &[&str], new_mid: &[&str], result: &mut Vec<(D
             mid_ops.push((DiffKind::Keep, old_mid[i - 1]));
             i -= 1;
             j -= 1;
-        } else if j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j]) {
+        } else if j > 0 && (i == 0 || dp[i * cols + (j - 1)] >= dp[(i - 1) * cols + j]) {
             mid_ops.push((DiffKind::Insert, new_mid[j - 1]));
             j -= 1;
         } else {
@@ -320,14 +321,15 @@ pub fn compute_diff_hunks(local: &str, external: &str) -> Vec<DiffHunk> {
         }];
     }
 
-    let mut dp = vec![vec![0u32; new_mid.len() + 1]; old_mid.len() + 1];
+    let cols = new_mid.len() + 1;
+    let mut dp = vec![0u32; (old_mid.len() + 1) * cols];
     for i in 1..=old_mid.len() {
         for j in 1..=new_mid.len() {
-            if old_mid[i - 1] == new_mid[j - 1] {
-                dp[i][j] = dp[i - 1][j - 1] + 1;
+            dp[i * cols + j] = if old_mid[i - 1] == new_mid[j - 1] {
+                dp[(i - 1) * cols + (j - 1)] + 1
             } else {
-                dp[i][j] = dp[i - 1][j].max(dp[i][j - 1]);
-            }
+                dp[(i - 1) * cols + j].max(dp[i * cols + (j - 1)])
+            };
         }
     }
 
@@ -340,7 +342,7 @@ pub fn compute_diff_hunks(local: &str, external: &str) -> Vec<DiffHunk> {
             anchors.push((i - 1, j - 1));
             i -= 1;
             j -= 1;
-        } else if dp[i][j - 1] >= dp[i - 1][j] {
+        } else if dp[i * cols + (j - 1)] >= dp[(i - 1) * cols + j] {
             j -= 1;
         } else {
             i -= 1;
@@ -384,13 +386,14 @@ pub fn locate_text_block(haystack: &str, needle: &str, hint_char: usize) -> Opti
         return Some((pos, pos));
     }
 
-    // Pass 1: exact substring match, choosing the occurrence nearest to `hint_char`.
+    // Pass 1: exact substring match, advancing char count incrementally in O(N).
     let mut best: Option<(usize, usize, usize)> = None;
     let needle_chars = needle.chars().count();
     let mut search_byte = 0usize;
+    let mut search_char = 0usize;
     while let Some(rel_byte) = haystack[search_byte..].find(needle) {
         let start_byte = search_byte + rel_byte;
-        let start_char = haystack[..start_byte].chars().count();
+        let start_char = search_char + haystack[search_byte..start_byte].chars().count();
         let end_char = start_char + needle_chars;
         let dist = start_char.abs_diff(hint_char);
         if best.is_none_or(|(bd, _, _)| dist < bd) {
@@ -401,6 +404,7 @@ pub fn locate_text_block(haystack: &str, needle: &str, hint_char: usize) -> Opti
             .next()
             .map_or(1, char::len_utf8);
         search_byte = start_byte + step;
+        search_char = start_char + 1;
     }
     if let Some((_, s, e)) = best {
         return Some((s, e));

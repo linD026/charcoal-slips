@@ -419,22 +419,6 @@ pub fn render_editor_with_conflicts(
                                 ui.label(egui::RichText::new(header_label).strong().color(c_info));
                                 ui.add_space(3.0);
 
-                                let diff_parts = crate::text_diff::compute_word_diff(
-                                    &block.local_text,
-                                    &block.edited_text,
-                                );
-                                let bg_del = egui::Color32::from_rgba_unmultiplied(
-                                    c_err.r(),
-                                    c_err.g(),
-                                    c_err.b(),
-                                    55,
-                                );
-                                let bg_add = egui::Color32::from_rgba_unmultiplied(
-                                    c_succ.r(),
-                                    c_succ.g(),
-                                    c_succ.b(),
-                                    55,
-                                );
                                 let bar_rect = ui.available_rect_before_wrap();
                                 let quote_resp = egui::Frame::none()
                                     .inner_margin(egui::Margin {
@@ -445,11 +429,13 @@ pub fn render_editor_with_conflicts(
                                     })
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        let mut job = egui::text::LayoutJob::default();
                                         let font =
                                             egui::FontId::monospace((font_size - 0.5).max(10.0));
-                                        if diff_parts.is_empty() {
-                                            job.append(
+                                        let job = if block.local_text.is_empty()
+                                            && block.edited_text.is_empty()
+                                        {
+                                            let mut empty_job = egui::text::LayoutJob::default();
+                                            empty_job.append(
                                                 "(delete block)",
                                                 0.0,
                                                 egui::TextFormat {
@@ -458,39 +444,17 @@ pub fn render_editor_with_conflicts(
                                                     ..Default::default()
                                                 },
                                             );
+                                            empty_job
                                         } else {
-                                            for (kind, text) in &diff_parts {
-                                                let fmt = match kind {
-                                                    crate::text_diff::DiffKind::Keep => {
-                                                        egui::TextFormat {
-                                                            font_id: font.clone(),
-                                                            color: default_color,
-                                                            ..Default::default()
-                                                        }
-                                                    }
-                                                    crate::text_diff::DiffKind::Delete => {
-                                                        egui::TextFormat {
-                                                            font_id: font.clone(),
-                                                            color: c_err,
-                                                            background: bg_del,
-                                                            strikethrough: egui::Stroke::new(
-                                                                1.0, c_err,
-                                                            ),
-                                                            ..Default::default()
-                                                        }
-                                                    }
-                                                    crate::text_diff::DiffKind::Insert => {
-                                                        egui::TextFormat {
-                                                            font_id: font.clone(),
-                                                            color: c_succ,
-                                                            background: bg_add,
-                                                            ..Default::default()
-                                                        }
-                                                    }
-                                                };
-                                                job.append(text, 0.0, fmt);
-                                            }
-                                        }
+                                            crate::text_diff::build_diff_layout_job(
+                                                &block.local_text,
+                                                &block.edited_text,
+                                                font,
+                                                default_color,
+                                                c_err,
+                                                c_succ,
+                                            )
+                                        };
                                         ui.label(job);
                                     });
                                 let bar_h = quote_resp.response.rect.height();

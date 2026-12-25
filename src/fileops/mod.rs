@@ -47,9 +47,14 @@ impl CCslipsApp {
 
         match op {
             FileOperation::CreateFile(base_path) => {
-                if !self.file_op_input.is_empty() {
-                    let target = base_path.join(&self.file_op_input);
-                    match fs::File::create(&target) {
+                let name = self.file_op_input.trim();
+                if !name.is_empty() {
+                    let target = base_path.join(name);
+                    match fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&target)
+                    {
                         Ok(_) => {
                             self.append_log(&format!(
                                 "[FILE] 📄 Created file: {}",
@@ -65,8 +70,9 @@ impl CCslipsApp {
                 }
             }
             FileOperation::CreateDir(base_path) => {
-                if !self.file_op_input.is_empty() {
-                    let target = base_path.join(&self.file_op_input);
+                let name = self.file_op_input.trim();
+                if !name.is_empty() {
+                    let target = base_path.join(name);
                     match fs::create_dir_all(&target) {
                         Ok(_) => {
                             self.append_log(&format!(
@@ -95,6 +101,24 @@ impl CCslipsApp {
                         self.file_sync.reset();
                         self.config.editor.last_opened_file = None;
                         self.save_config();
+                    }
+                    // Close General Panel Editor/Markdown tabs whose path was deleted.
+                    self.general_panel.tabs.retain(|tab| match tab {
+                        crate::ui::panels::general::GeneralTabItem::Pdf => true,
+                        crate::ui::panels::general::GeneralTabItem::Editor(pane) => {
+                            pane.file.as_ref().is_none_or(|p| !p.starts_with(&path))
+                        }
+                        crate::ui::panels::general::GeneralTabItem::Markdown(md) => {
+                            !md.path.starts_with(&path)
+                        }
+                    });
+                    if self.general_panel.active_idx >= self.general_panel.tabs.len() {
+                        self.general_panel.active_idx =
+                            self.general_panel.tabs.len().saturating_sub(1);
+                    }
+                    if self.general_panel.active_editor_tab_idx().is_none() {
+                        self.general_panel.focused_editor =
+                            crate::ui::panels::general::FocusedEditor::Central;
                     }
 
                     if path.is_dir() {
@@ -207,28 +231,50 @@ impl CCslipsApp {
             }
         }
         self.append_log(&format!("[FILE] 💾 {}: {}", log_label, path.display()));
-        if path == self.config_path || path.file_name() == self.config_path.file_name() {
+        if path == self.config_path {
             self.sync_config_from_disk_if_modified(None);
         }
         self.notify_file_event(FileEventKind::Saved, Some(path));
     }
 
-    /// Saves any active file, reads `path` into the editor, and persists `last_opened_file`.
+    /// Saves any active file, attaches an existing General Editor `SharedBuffer` if `path` is
+    /// already open in split view (preserving unsaved edits and conflict state), or reads `path`
+    /// from disk, and persists `last_opened_file`.
     ///
-    /// Returns `false` (leaving the current file open) if external conflict/deletion blocked save.
+    /// Returns `false` if saving the previous file was blocked or reading `path` failed.
     pub fn open_file(&mut self, path: PathBuf, _is_jump: bool) -> bool {
         if self.current_file.as_ref() != Some(&path) {
             if self.current_file.is_some() && !self.save_current_file() {
                 return false;
             }
 
-            if let Ok(content) = fs::read_to_string(&path) {
-                self.editor.set_text(&content);
-                self.current_file = Some(path.clone());
-                self.record_open_file_snapshot(&path, &content);
-                self.config.editor.last_opened_file = Some(path.to_string_lossy().to_string());
-                self.save_config();
+            if let Some(tab_idx) = self.general_panel.find_editor_tab(&path)
+                && let Some(crate::ui::panels::general::GeneralTabItem::Editor(pane)) =
+                    self.general_panel.tabs.get(tab_idx)
+            {
+                let shared = pane.editor.shared_buffer();
+                self.editor.attach_shared_buffer(shared);
+                self.file_sync = pane.file_sync.clone();
+            } else {
+                match fs::read_to_string(&path) {
+                    Ok(content) => {
+                        self.editor.set_text(&content);
+                        self.record_open_file_snapshot(&path, &content);
+                    }
+                    Err(e) => {
+                        self.append_log(&format!(
+                            "[ERROR] ❌ Failed to open {}: {}",
+                            path.display(),
+                            e
+                        ));
+                        return false;
+                    }
+                }
             }
+            self.current_file = Some(path.clone());
+            self.vertical_cursor = None;
+            self.config.editor.last_opened_file = Some(path.to_string_lossy().to_string());
+            self.save_config();
         }
         true
     }
@@ -244,6 +290,7 @@ impl CCslipsApp {
             self.editor.clear();
             self.current_file = None;
             self.file_sync.reset();
+            self.vertical_cursor = None;
             self.config.editor.last_opened_file = None;
             self.save_config();
             self.append_log("[SYSTEM] 📁 Closed current file.");

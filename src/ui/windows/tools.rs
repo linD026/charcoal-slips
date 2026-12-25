@@ -20,7 +20,9 @@ impl CCslipsApp {
             .default_size([560.0, 480.0])
             .min_size([360.0, 260.0])
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(
                             "Unified tools combine executable context tools and prompt-only skills. \
@@ -158,13 +160,12 @@ impl CCslipsApp {
                     )
                     .id_source("compiled_tool_guidelines")
                     .show(ui, |ui| {
+                        let block = tool_guidelines_for(ToolCaller::Main, None, &[]);
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(
-                                    tool_guidelines_for(ToolCaller::Main, None, &[]).trim(),
-                                )
-                                .monospace()
-                                .color(palette.body),
+                                egui::RichText::new(block.trim())
+                                    .monospace()
+                                    .color(palette.body),
                             )
                             .wrap(true),
                         );

@@ -79,7 +79,8 @@ fn filter_message_text(raw: &str) -> String {
         // Drop injected framing headers and repeated workflow/tool description blocks.
         if trimmed.starts_with("[Conversation History")
             || trimmed == "[Current Request]"
-            || trimmed.starts_with("Workflow Rules (Always Follow):")
+            || trimmed.starts_with("Workflow Rules (")
+            || trimmed.starts_with("Sub-Agent Rules:")
             || trimmed.starts_with("Available Tools & Guidelines:")
             || trimmed.starts_with("[Active Tool:")
             || trimmed.starts_with("[Next Step Guideline]")

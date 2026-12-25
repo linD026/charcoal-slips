@@ -74,8 +74,24 @@ pub struct AgentRequest {
     /// Name of a tool invoked directly by the user (e.g., `Ctrl+I` / `Grammar` chip),
     /// excluded from the `tools` array to avoid redundant self-calls during reasoning.
     pub direct_tool_name: Option<String>,
+    /// Shared per-`(endpoint, model)` cooldown gate across concurrent jobs and sub-agents.
+    pub cooldown: Arc<EndpointCooldown>,
     pub tx: Sender<AiEvent>,
     pub egui_ctx: egui::Context,
+}
+
+/// Formats combined tool call arguments and output for one `AgentStepKind::Tool` card.
+pub(crate) fn format_tool_detail(args_str: &str, result_text: &str) -> String {
+    if args_str.trim().is_empty() || args_str.trim() == "{}" {
+        format!("Output:\n{}", result_text)
+    } else {
+        format!("Args: {}\n\nOutput:\n{}", args_str, result_text)
+    }
+}
+
+/// Conservative character budget (~3 chars/token) derived from `num_ctx`.
+pub(crate) fn agent_char_budget(config: &AiConfig) -> usize {
+    config.num_ctx.saturating_mul(3).max(4096)
 }
 
 /// Outcome of one inference turn produced by [`run_inference_turn`].
@@ -262,6 +278,7 @@ pub fn run_agent_request(req: AgentRequest) {
         user_prompt,
         document_context,
         direct_tool_name,
+        cooldown,
         tx,
         egui_ctx,
     } = req;
@@ -269,14 +286,13 @@ pub fn run_agent_request(req: AgentRequest) {
     let has_doc = document_context.is_some();
     let mut max_turns = if has_doc { config.max_turns.max(1) } else { 1 };
     let retry_policy = RetryPolicy::from_config(&config);
-    let cooldown = Arc::new(EndpointCooldown::default());
     let mut usage = TokenUsage::from_config(&config);
 
     let emit_step = |step: AgentStep, usage_snap: &TokenUsage| {
         let _ = tx.send(AiEvent::Step {
             job_id,
-            step,
-            usage: usage_snap.clone(),
+            step: Box::new(step),
+            usage: Box::new(usage_snap.clone()),
         });
         egui_ctx.request_repaint();
     };
@@ -293,15 +309,14 @@ pub fn run_agent_request(req: AgentRequest) {
                 job_id,
                 status: AiStatus::Failed,
                 response_text: msg,
-                usage,
+                usage: Box::new(usage),
             });
             egui_ctx.request_repaint();
             return;
         }
     };
 
-    // Rough char budget tied to configured `num_ctx` (~3 chars/token conservatively).
-    let max_chars = config.num_ctx.saturating_mul(3).max(4096);
+    let max_chars = agent_char_budget(&config);
     let mut agent_ctx = AgentContext::with_history(
         plan_phase_prompt(&config.system_prompt, direct_tool_name.as_deref(), has_doc),
         &history,
@@ -392,8 +407,11 @@ pub fn run_agent_request(req: AgentRequest) {
 
         let mut assistant_msg = step_res.assistant_msg;
         let tool_calls = assistant_msg.tool_calls.clone().unwrap_or_default();
-        let call_ids =
-            assign_tool_call_ids(&mut assistant_msg, config.api_format == AiApiFormat::OpenAi);
+        let call_ids = assign_tool_call_ids(
+            &mut assistant_msg,
+            turn_num,
+            config.api_format == AiApiFormat::OpenAi,
+        );
         agent_ctx.push_assistant(assistant_msg);
 
         let mut transitioned_to_join = false;
@@ -403,7 +421,7 @@ pub fn run_agent_request(req: AgentRequest) {
             let tool_start = Instant::now();
 
             let (result_text, followup_prompt, previews) = if name == "fork_subagents" {
-                if phase == AgentPhase::Join {
+                if phase == AgentPhase::Join || transitioned_to_join {
                     (
                         "`fork_subagents` was already executed in this run; synthesize the joined results instead."
                             .to_string(),
@@ -425,12 +443,13 @@ pub fn run_agent_request(req: AgentRequest) {
                                     egui_ctx: &egui_ctx,
                                 },
                             );
-                            // Fold sub-agent token usage into the parent run's summary bar.
+                            // Track sub-agent tokens separately so parent eval token/s stays accurate.
                             for out in &outcomes {
-                                usage.prompt_tokens =
-                                    usage.prompt_tokens.saturating_add(out.usage.prompt_tokens);
-                                usage.completion_tokens = usage
-                                    .completion_tokens
+                                usage.subagent_prompt_tokens = usage
+                                    .subagent_prompt_tokens
+                                    .saturating_add(out.usage.prompt_tokens);
+                                usage.subagent_completion_tokens = usage
+                                    .subagent_completion_tokens
                                     .saturating_add(out.usage.completion_tokens);
                             }
                             let joined = format_joined_results(&outcomes);
@@ -460,19 +479,21 @@ pub fn run_agent_request(req: AgentRequest) {
             };
 
             let tool_ms = tool_start.elapsed().as_millis() as u64;
-            let combined_detail = if args_str.trim().is_empty() || args_str.trim() == "{}" {
-                format!("Output:\n{}", result_text)
-            } else {
-                format!("Args: {}\n\nOutput:\n{}", args_str, result_text)
-            };
+            let combined_detail = format_tool_detail(&args_str, &result_text);
             emit_step(
                 AgentStep::new(turn_num, AgentStepKind::Tool, name, combined_detail)
                     .with_previews(previews)
                     .with_metrics(tool_ms, 0, 0),
                 &usage,
             );
-            agent_ctx.push_tool_result(name, call_id.as_deref(), result_text, followup_prompt);
+            agent_ctx.push_tool_result_deferred(
+                name,
+                call_id.as_deref(),
+                result_text,
+                followup_prompt,
+            );
         }
+        agent_ctx.trim_to_budget();
 
         if transitioned_to_join {
             phase = AgentPhase::Join;
@@ -495,14 +516,15 @@ pub fn run_agent_request(req: AgentRequest) {
         job_id,
         status,
         response_text: final_text,
-        usage,
+        usage: Box::new(usage),
     });
     egui_ctx.request_repaint();
 }
 
-/// Ensures OpenAI-compatible tool calls carry stable IDs matching their `role: "tool"` replies.
+/// Ensures OpenAI-compatible tool calls carry stable turn-unique IDs matching `role: "tool"` replies.
 pub(crate) fn assign_tool_call_ids(
     assistant_msg: &mut OllamaMessage,
+    turn_num: usize,
     is_openai: bool,
 ) -> Vec<Option<String>> {
     if is_openai {
@@ -510,7 +532,13 @@ pub(crate) fn assign_tool_call_ids(
             calls
                 .iter_mut()
                 .enumerate()
-                .map(|(i, tc)| Some(tc.id.get_or_insert_with(|| format!("call_{}", i)).clone()))
+                .map(|(i, tc)| {
+                    Some(
+                        tc.id
+                            .get_or_insert_with(|| format!("call_{}_{}", turn_num, i))
+                            .clone(),
+                    )
+                })
                 .collect()
         } else {
             Vec::new()
@@ -619,7 +647,11 @@ pub(crate) fn execute_common_tool(
                 sections.push(format!("[Paragraph P{}]\n(already fetched)", id));
                 continue;
             }
-            if let Some(p) = paragraphs.iter().find(|p| p.number == id) {
+            if let Some(p) = id
+                .checked_sub(1)
+                .and_then(|idx| paragraphs.get(idx))
+                .filter(|p| p.number == id)
+            {
                 agent_ctx.mark_fetched_id(id);
                 sections.push(p.format_block());
             } else {

@@ -327,7 +327,23 @@ impl CCslipsApp {
         let end_char =
             self.editor.line_to_char(win_end) + self.editor.line_len_chars_trimmed(win_end);
         let window_text = self.editor.slice_chars_string(start_char, end_char);
-        let flat_line = window_text.replace(['\r', '\n'], " ");
+        // Blank `% ...` comments per line with spaces so character indices (`flat_col`) stay aligned.
+        let mut flat_line = String::with_capacity(window_text.len());
+        for (idx, line) in window_text.split('\n').enumerate() {
+            if idx > 0 {
+                flat_line.push(' ');
+            }
+            let line_no_cr = line.strip_suffix('\r').unwrap_or(line);
+            let code = crate::autocomplete::latex_index::strip_tex_comment(line_no_cr);
+            flat_line.push_str(code);
+            let masked_chars = line_no_cr[code.len()..].chars().count();
+            for _ in 0..masked_chars {
+                flat_line.push(' ');
+            }
+            if line.len() != line_no_cr.len() {
+                flat_line.push(' ');
+            }
+        }
         let flat_col = char_idx.saturating_sub(start_char);
         self.workspace_intel
             .latex_index

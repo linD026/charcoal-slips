@@ -36,6 +36,8 @@ impl CCslipsApp {
             if self.shortcuts.check_action(ctx, AppAction::AbortOrClose) {
                 self.pdf_state.search_open = false;
                 self.pdf_state.metadata_cache.search_matches.clear();
+                self.pdf_state.last_searched_query.clear();
+                self.pdf_state.metadata_cache.active_match_idx = 0;
             }
         } else if self.search_state.is_active
             && self.active_menu.is_none()

@@ -34,9 +34,9 @@ pub type CooldownKey = (String, String);
 /// `5xx`/transport error), it advances the shared deadline (`max(existing, now + wait)`).
 /// Sibling agents wait until that deadline before issuing their next attempt, without ever
 /// holding the mutex while sleeping.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct EndpointCooldown {
-    deadlines: Mutex<HashMap<CooldownKey, Instant>>,
+    deadlines: Mutex<HashMap<CooldownKey, (Instant, bool)>>,
 }
 
 impl EndpointCooldown {
@@ -44,26 +44,36 @@ impl EndpointCooldown {
         (endpoint.trim().to_string(), model.trim().to_string())
     }
 
-    /// Returns remaining shared cooldown duration for `key`, if still active.
-    pub fn remaining(&self, key: &CooldownKey) -> Option<Duration> {
+    /// Returns remaining shared cooldown duration and whether it was server-indicated,
+    /// pruning expired buckets opportunistically.
+    pub fn remaining(&self, key: &CooldownKey) -> Option<(Duration, bool)> {
         let now = Instant::now();
-        let map = self.deadlines.lock().unwrap_or_else(|e| e.into_inner());
-        let deadline = *map.get(key)?;
+        let mut map = self.deadlines.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (dl, _)| *dl > now);
+        let &(deadline, server_indicated) = map.get(key)?;
         let rem = deadline.saturating_duration_since(now);
-        (!rem.is_zero()).then_some(rem)
+        (!rem.is_zero()).then_some((rem, server_indicated))
     }
 
     /// Extends the cooldown deadline for `key` to at least `Instant::now() + wait`,
-    /// returning the effective remaining duration to sleep.
-    pub fn extend(&self, key: &CooldownKey, wait: Duration) -> Duration {
+    /// returning the effective remaining duration and winning `server_indicated` flag.
+    pub fn extend(
+        &self,
+        key: &CooldownKey,
+        wait: Duration,
+        server_indicated: bool,
+    ) -> (Duration, bool) {
         let now = Instant::now();
         let candidate = now + wait;
         let mut map = self.deadlines.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = map.entry(key.clone()).or_insert(candidate);
-        if candidate > *entry {
-            *entry = candidate;
+        map.retain(|_, (dl, _)| *dl > now);
+        let entry = map
+            .entry(key.clone())
+            .or_insert((candidate, server_indicated));
+        if candidate > entry.0 {
+            *entry = (candidate, server_indicated);
         }
-        entry.saturating_duration_since(now)
+        (entry.0.saturating_duration_since(now), entry.1)
     }
 }
 
@@ -162,8 +172,15 @@ where
     for attempt in 1..=max_attempts {
         // Respect any active shared cooldown set by a sibling agent before sending.
         if let Some((gate, key)) = cooldown
-            && let Some(rem) = gate.remaining(key)
+            && let Some((rem, indicated)) = gate.remaining(key)
         {
+            on_retry(
+                attempt,
+                max_attempts,
+                rem,
+                indicated,
+                &OllamaError::RateLimitExceeded("Waiting for shared endpoint cooldown.".into()),
+            );
             sleep_fn(rem);
         }
         match op() {
@@ -173,11 +190,11 @@ where
                 if !can_retry {
                     return Err(attempt_err.error);
                 }
-                let (raw_wait, server_indicated) = resolve_retry_wait(&attempt_err, policy);
-                let wait = if let Some((gate, key)) = cooldown {
-                    gate.extend(key, raw_wait)
+                let (raw_wait, raw_indicated) = resolve_retry_wait(&attempt_err, policy);
+                let (wait, server_indicated) = if let Some((gate, key)) = cooldown {
+                    gate.extend(key, raw_wait, raw_indicated)
                 } else {
-                    raw_wait
+                    (raw_wait, raw_indicated)
                 };
                 on_retry(
                     attempt,
@@ -195,34 +212,35 @@ where
     unreachable!("max_attempts is clamped to >= 1")
 }
 
+/// Validates and clamps a server-provided retry delay in seconds.
+fn clamp_retry_secs(secs: f64) -> Option<Duration> {
+    (secs.is_finite() && secs >= 0.0)
+        .then(|| Duration::from_secs_f64(secs.min(MAX_SERVER_RETRY_WAIT_SECS)))
+}
+
 /// Extracts a server-indicated retry delay from HTTP headers (`Retry-After-Ms`, `Retry-After`).
 ///
 /// Supports millisecond headers, delta-seconds (integer or decimal), and RFC 2822 HTTP-dates.
 pub(crate) fn parse_retry_after_header(headers: &HeaderMap) -> Option<Duration> {
     if let Some(ms_val) = headers.get("retry-after-ms").and_then(|v| v.to_str().ok())
         && let Ok(ms) = ms_val.trim().parse::<f64>()
-        && ms.is_finite()
-        && ms >= 0.0
+        && let Some(dur) = clamp_retry_secs(ms / 1000.0)
     {
-        return Some(Duration::from_secs_f64(
-            (ms / 1000.0).min(MAX_SERVER_RETRY_WAIT_SECS),
-        ));
+        return Some(dur);
     }
 
     let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     let trimmed = raw.trim();
     if let Ok(secs) = trimmed.parse::<f64>()
-        && secs.is_finite()
-        && secs >= 0.0
+        && let Some(dur) = clamp_retry_secs(secs)
     {
-        return Some(Duration::from_secs_f64(
-            secs.min(MAX_SERVER_RETRY_WAIT_SECS),
-        ));
+        return Some(dur);
     }
     if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(trimmed) {
         let now = chrono::Utc::now();
         let delta = dt.signed_duration_since(now);
-        return Some(delta.to_std().unwrap_or(Duration::ZERO));
+        let raw_dur = delta.to_std().unwrap_or(Duration::ZERO);
+        return Some(raw_dur.min(Duration::from_secs_f64(MAX_SERVER_RETRY_WAIT_SECS)));
     }
     None
 }
@@ -238,12 +256,9 @@ pub(crate) fn parse_retry_after_body(body: &str) -> Option<Duration> {
             let Some(obj) = obj else { continue };
             for key in ["retry_after", "retry_after_secs", "retry_after_seconds"] {
                 if let Some(secs) = obj.get(key).and_then(Value::as_f64)
-                    && secs.is_finite()
-                    && secs >= 0.0
+                    && let Some(dur) = clamp_retry_secs(secs)
                 {
-                    return Some(Duration::from_secs_f64(
-                        secs.min(MAX_SERVER_RETRY_WAIT_SECS),
-                    ));
+                    return Some(dur);
                 }
             }
             if let Some(delay) = obj.get("retryDelay").and_then(Value::as_str)
@@ -272,22 +287,17 @@ fn parse_duration_hint(text: &str) -> Option<Duration> {
             "m" | "min" | "mins" | "minute" | "minutes" => num * 60.0,
             _ => num,
         };
-        if secs.is_finite() && secs >= 0.0 {
-            return Some(Duration::from_secs_f64(
-                secs.min(MAX_SERVER_RETRY_WAIT_SECS),
-            ));
+        if let Some(dur) = clamp_retry_secs(secs) {
+            return Some(dur);
         }
     }
     // Handle compact duration strings such as Google/gRPC `"15s"` or `"1.5s"` in `retryDelay`.
     let trimmed = text.trim();
     if let Some(num_str) = trimmed.strip_suffix('s')
         && let Ok(secs) = num_str.trim().parse::<f64>()
-        && secs.is_finite()
-        && secs >= 0.0
+        && let Some(dur) = clamp_retry_secs(secs)
     {
-        return Some(Duration::from_secs_f64(
-            secs.min(MAX_SERVER_RETRY_WAIT_SECS),
-        ));
+        return Some(dur);
     }
     None
 }
@@ -686,11 +696,13 @@ mod tests {
         let other = EndpointCooldown::key("https://example.invalid/v1", "model-b");
         assert!(gate.remaining(&key).is_none());
 
-        let first = gate.extend(&key, Duration::from_secs(30));
+        let (first, ind1) = gate.extend(&key, Duration::from_secs(30), true);
         assert!(first >= Duration::from_secs(29));
-        // Shorter wait must not shrink an already longer shared deadline.
-        let second = gate.extend(&key, Duration::from_secs(5));
+        assert!(ind1);
+        // Shorter wait must not shrink an already longer shared deadline or flip its source flag.
+        let (second, ind2) = gate.extend(&key, Duration::from_secs(5), false);
         assert!(second >= Duration::from_secs(28));
+        assert!(ind2);
         assert!(gate.remaining(&other).is_none());
     }
 }

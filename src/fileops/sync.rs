@@ -58,6 +58,7 @@ impl ConflictBlock {
 }
 
 /// Tracks disk fingerprint and conflict review blocks for the active editor file.
+#[derive(Clone)]
 pub struct OpenFileSyncState {
     pub last_disk_mtime: Option<SystemTime>,
     pub last_disk_len: u64,
@@ -127,7 +128,12 @@ impl OpenFileSyncState {
         current_text_generation != self.saved_text_generation
     }
 
-    fn populate_conflict_blocks(&mut self, local_text: &str, disk_text: &str, disk_hash: u64) {
+    pub(crate) fn populate_conflict_blocks(
+        &mut self,
+        local_text: &str,
+        disk_text: &str,
+        disk_hash: u64,
+    ) {
         let hunks = compute_diff_hunks(local_text, disk_text);
         self.conflict_blocks = hunks
             .into_iter()
@@ -268,18 +274,21 @@ impl CCslipsApp {
         if !is_dirty {
             let old_len = self.editor.len_chars();
             let (old_anchor, old_head) = self.editor.cursor_range();
-            self.editor
-                .replace_char_range(0, old_len, &disk_text, false);
+            // Record reload in undo history so Ctrl/Cmd+Z can revert it as documented.
+            self.editor.replace_char_range(0, old_len, &disk_text, true);
             let new_len = self.editor.len_chars();
             self.editor
                 .set_cursor(old_anchor.min(new_len), old_head.min(new_len), false);
             self.editor.center_on_cursor();
 
+            let text_gen = self.editor.text_generation();
+            let shared_buf = self.editor.shared_buffer();
             self.file_sync.last_disk_mtime = file_mtime(&path).or(disk_mtime);
             self.file_sync.last_disk_len = disk_len;
             self.file_sync.last_disk_hash = disk_hash;
-            self.file_sync.saved_text_generation = self.editor.text_generation();
+            self.file_sync.saved_text_generation = text_gen;
             self.file_sync.clear_conflicts();
+            self.propagate_sync_snapshot(&shared_buf, text_gen);
 
             self.append_log(&format!(
                 "[FILE] 🔄 Reloaded external modification: {}",
@@ -384,15 +393,39 @@ impl CCslipsApp {
         {
             self.file_sync.last_disk_mtime = meta.modified().ok();
             self.file_sync.last_disk_len = meta.len();
-            if let Some(disk_text) = self.file_sync.pending_disk_text.as_deref() {
-                self.file_sync.last_disk_hash = hash_text(disk_text);
+            if let Ok(disk_now) = fs::read_to_string(&path) {
+                self.file_sync.last_disk_hash = hash_text(&disk_now);
                 if hash_text(self.editor.flat_text()) == self.file_sync.last_disk_hash {
-                    self.file_sync.saved_text_generation = self.editor.text_generation();
+                    let text_gen = self.editor.text_generation();
+                    let shared_buf = self.editor.shared_buffer();
+                    self.file_sync.saved_text_generation = text_gen;
+                    self.propagate_sync_snapshot(&shared_buf, text_gen);
                 }
+            } else if let Some(disk_text) = self.file_sync.pending_disk_text.as_deref() {
+                self.file_sync.last_disk_hash = hash_text(disk_text);
             }
             self.notify_file_event(FileEventKind::ExternalModified, Some(&path));
         }
         self.file_sync.clear_conflicts();
+    }
+
+    /// Mirrors updated disk metadata & `saved_text_generation` onto sibling General Editor tabs.
+    fn propagate_sync_snapshot(
+        &mut self,
+        shared_buf: &std::rc::Rc<std::cell::RefCell<crate::editor::SharedBuffer>>,
+        text_gen: u64,
+    ) {
+        for tab in &mut self.general_panel.tabs {
+            if let crate::ui::panels::general::GeneralTabItem::Editor(pane) = tab
+                && std::rc::Rc::ptr_eq(&pane.editor.shared_buffer(), shared_buf)
+            {
+                pane.file_sync.last_disk_mtime = self.file_sync.last_disk_mtime;
+                pane.file_sync.last_disk_len = self.file_sync.last_disk_len;
+                pane.file_sync.last_disk_hash = self.file_sync.last_disk_hash;
+                pane.file_sync.saved_text_generation = text_gen;
+                pane.file_sync.clear_conflicts();
+            }
+        }
     }
 
     /// Explicitly writes the current editor buffer to disk, bypassing the conflict guard.

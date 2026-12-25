@@ -77,7 +77,22 @@ impl ThinkMode {
     }
 }
 
-/// Borrowed wire payload for zero-clone serialization inside `OllamaClient::chat_stream`.
+/// Estimates JSON payload bytes without allocating a serialized `String`.
+pub(crate) fn json_value_approx_bytes(v: &Value) -> usize {
+    match v {
+        Value::Null => 4,
+        Value::Bool(_) => 5,
+        Value::Number(_) => 8,
+        Value::String(s) => s.len() + 2,
+        Value::Array(arr) => arr.iter().map(|x| json_value_approx_bytes(x) + 1).sum(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(k, val)| k.len() + json_value_approx_bytes(val) + 4)
+            .sum(),
+    }
+}
+
+/// Borrowed wire payload for zero-clone serialization inside `OllamaClient::chat_stream_attempt`.
 #[derive(Serialize)]
 struct OllamaChatBody<'a> {
     model: &'a str,
@@ -136,7 +151,7 @@ impl OllamaMessage {
             for tc in calls {
                 bytes += tc.id.as_ref().map_or(0, String::capacity)
                     + tc.function.name.capacity()
-                    + tc.function.arguments.to_string().len();
+                    + json_value_approx_bytes(&tc.function.arguments);
             }
         }
         bytes
@@ -292,6 +307,8 @@ struct OllamaStreamChunk {
     eval_duration: u64,
     #[serde(default)]
     done_reason: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 /// Lightweight blocking client for the configured Ollama generative endpoint.
@@ -342,7 +359,7 @@ impl OllamaClient {
             options: OllamaOptions {
                 temperature: self.temperature,
                 num_ctx: Some(self.num_ctx),
-                num_predict: Some(self.max_tokens as i32),
+                num_predict: Some(i32::try_from(self.max_tokens).unwrap_or(i32::MAX)),
             },
             think: self.think_mode.to_json_value(),
         }
@@ -364,8 +381,13 @@ impl OllamaClient {
             " (is Ollama running?)",
             "/api/tags",
         )?;
-        let parsed: OllamaTagsResponse = serde_json::from_str(&body)
-            .map_err(|e| OllamaError::Decode(format!("Decode /api/tags error: {}", e)))?;
+        let parsed: OllamaTagsResponse = serde_json::from_str(&body).map_err(|e| {
+            OllamaError::Decode(format!(
+                "Decode /api/tags error: {} — body: {:?}",
+                e,
+                preview_snippet(&body, 120)
+            ))
+        })?;
         Ok(parsed.models.into_iter().map(|m| m.name).collect())
     }
 
@@ -407,6 +429,7 @@ impl OllamaClient {
         let mut full_thinking = String::new();
         let mut tool_calls: Vec<OllamaToolCall> = Vec::new();
 
+        let mut saw_done = false;
         loop {
             line.clear();
             let bytes_read = reader
@@ -431,6 +454,9 @@ impl OllamaClient {
                     e, snippet, hint
                 ))
             })?;
+            if let Some(err) = chunk.error.filter(|s| !s.trim().is_empty()) {
+                return Err(OllamaError::ApiError(StatusCode::OK, err).into());
+            }
 
             let think_delta = chunk.message.thinking.as_deref().unwrap_or("");
             let content_delta = chunk.message.content.as_deref().unwrap_or("");
@@ -452,6 +478,7 @@ impl OllamaClient {
                 assembled.message.role = chunk.message.role;
             }
             if chunk.done {
+                saw_done = true;
                 assembled.total_duration = chunk.total_duration;
                 assembled.load_duration = chunk.load_duration;
                 assembled.prompt_eval_count = chunk.prompt_eval_count;
@@ -461,6 +488,12 @@ impl OllamaClient {
                 assembled.done_reason = chunk.done_reason;
                 break;
             }
+        }
+        if !saw_done {
+            return Err(OllamaError::Transport(
+                "Ollama NDJSON stream ended before done:true".to_string(),
+            )
+            .into());
         }
 
         assembled.message.content = Some(full_content);

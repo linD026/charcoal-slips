@@ -549,7 +549,9 @@ fn search_float_hint(
             let Some(content) = read_source(path) else {
                 continue;
             };
-            let slice = &content[*start_byte..*end_byte];
+            let Some(slice) = content.get(*start_byte..*end_byte) else {
+                continue;
+            };
             if let Some((rel_line, col)) = search_slice_for_candidates(slice, &candidates, macros) {
                 let base_line = content[..*start_byte]
                     .bytes()
@@ -691,10 +693,13 @@ fn find_section_byte_span(
                 if let Some(cmd_rel) = line.find(cmd) {
                     let after = &line[cmd_rel + cmd.len()..];
                     let after = after.strip_prefix('*').unwrap_or(after).trim_start();
-                    if let Some(inner) = after.strip_prefix('{')
-                        && let Some(close) = inner.rfind('}')
+                    if after.starts_with('{')
+                        && let Some((inner, _)) = read_braced_group(after, 0)
                     {
-                        headings.push((offset + cmd_rel, level, norm(&inner[..close])));
+                        let normalized = norm(inner);
+                        if !normalized.is_empty() {
+                            headings.push((offset + cmd_rel, level, normalized));
+                        }
                     }
                     break;
                 }

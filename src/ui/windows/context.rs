@@ -111,11 +111,16 @@ impl CCslipsApp {
                 let inner_w = ui.available_width().max(320.0);
 
                 // Header: model · used/limit (pct%) + auto-compact note.
+                let model_label = if self.config.ai.model.trim().is_empty() {
+                    "(unset model)"
+                } else {
+                    self.config.ai.model.trim()
+                };
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         egui::RichText::new(format!(
                             "{}  ·  {}/{} tokens ({:.1}% est.)",
-                            self.config.ai.model,
+                            model_label,
                             format_tokens(usage.used_tokens),
                             format_tokens(usage.limit_tokens),
                             usage.usage_pct,
@@ -216,19 +221,22 @@ impl CCslipsApp {
                                         egui::Stroke::new(1.0, palette.assistant_border),
                                     );
                                 }
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{}: {} tokens ({:.1}%)",
-                                        cat.label,
-                                        format_tokens(cat.tokens),
-                                        pct
-                                    ))
-                                    .monospace()
-                                    .color(if cat.filled {
-                                        palette.body
-                                    } else {
-                                        palette.muted
-                                    }),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!(
+                                            "{}: {} tokens ({:.1}%)",
+                                            cat.label,
+                                            format_tokens(cat.tokens),
+                                            pct
+                                        ))
+                                        .monospace()
+                                        .color(if cat.filled {
+                                            palette.body
+                                        } else {
+                                            palette.muted
+                                        }),
+                                    )
+                                    .wrap(true),
                                 );
                             });
                         }
@@ -298,10 +306,14 @@ impl CCslipsApp {
                         .id_source("pmm_compressed_summary_preview")
                         .default_open(false)
                         .show(ui, |ui| {
+                            let scroll_w = ui.spacing().scroll.bar_width
+                                + ui.spacing().scroll.bar_inner_margin
+                                + ui.spacing().scroll.bar_outer_margin;
                             egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
                                 .max_height(130.0)
                                 .show(ui, |ui| {
-                                    ui.set_max_width((inner_w - 16.0).max(200.0));
+                                    ui.set_max_width((inner_w - scroll_w).max(160.0));
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(summary)

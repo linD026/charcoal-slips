@@ -627,29 +627,28 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
                     .ctx()
                     .data_mut(|d| d.get_temp::<bool>(reveal_id))
                     .unwrap_or(false);
-                let btn_w = 48.0;
-                let key_input_w = (conn_field_w - btn_w - ui.spacing().item_spacing.x).max(100.0);
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(key_buf)
-                            .password(!reveal)
-                            .hint_text(format!("Optional (or set {} env var)", env_hint))
-                            .desired_width(key_input_w),
-                    )
-                    .changed()
-                {
-                    set_optional_trimmed(&mut draft.ai.api_key, key_buf);
-                }
-                if ui
-                    .add_sized(
-                        [btn_w, 20.0],
-                        egui::Button::new(if reveal { "Hide" } else { "Show" }),
-                    )
-                    .on_hover_text("Toggle API key visibility")
-                    .clicked()
-                {
-                    reveal = !reveal;
-                }
+                ui.set_max_width(conn_field_w);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(if reveal { "Hide" } else { "Show" })
+                        .on_hover_text("Toggle API key visibility")
+                        .clicked()
+                    {
+                        reveal = !reveal;
+                    }
+                    let key_input_w = ui.available_width().max(80.0);
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(key_buf)
+                                .password(!reveal)
+                                .hint_text(format!("Optional (or set {} env var)", env_hint))
+                                .desired_width(key_input_w),
+                        )
+                        .changed()
+                    {
+                        set_optional_trimmed(&mut draft.ai.api_key, key_buf);
+                    }
+                });
                 ui.ctx().data_mut(|d| d.insert_temp(reveal_id, reveal));
             });
             ui.end_row();
@@ -672,18 +671,26 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
         .show(ui, |ui| {
             ui.label("Reasoning:");
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut draft.ai.think, "Enable")
-                    .on_hover_text("Enables thinking traces on models that support reasoning.");
-                ui.add_space(8.0);
-                ui.label("Effort:");
-                egui::ComboBox::from_id_source("settings_ai_think_effort")
-                    .width(90.0)
-                    .selected_text(&draft.ai.think_effort)
+                use crate::ai::endpoints::ollama::ThinkMode;
+                let mut mode = ThinkMode::from_config(draft.ai.think, &draft.ai.think_effort);
+                let prev = mode;
+                egui::ComboBox::from_id_source("settings_ai_think_mode")
+                    .width(100.0)
+                    .selected_text(mode.label())
                     .show_ui(ui, |ui| {
-                        for opt in ["off", "auto", "low", "medium", "high"] {
-                            ui.selectable_value(&mut draft.ai.think_effort, opt.to_string(), opt);
+                        for opt in ThinkMode::ALL {
+                            ui.selectable_value(&mut mode, opt, opt.label());
                         }
                     });
+                if mode != prev {
+                    draft.ai.think = mode.is_enabled();
+                    draft.ai.think_effort = mode.as_config_str().to_string();
+                }
+                ui.label(
+                    egui::RichText::new("Higher effort thinks longer (uses more output tokens)")
+                        .weak()
+                        .small(),
+                );
             });
             ui.end_row();
 
@@ -862,8 +869,7 @@ fn render_ai_system_prompts(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w
             );
         });
 
-    let full_plan_preview = plan_phase_prompt(&draft.ai.system_prompt, None, true);
-    let readonly_prompts: [(&str, &str, &str, &str); 5] = [
+    let readonly_prompts: [(&str, &str, &str, &str); 4] = [
         (
             "settings_ai_prompt_plan",
             "Plan Phase Rules (Built-in — Main start)",
@@ -888,12 +894,6 @@ fn render_ai_system_prompts(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w
             "Used by the hybrid two-stage context compression call (Think: Off, no tools).",
             compression_system_prompt(),
         ),
-        (
-            "settings_ai_prompt_compiled_plan",
-            "Full Initial System Prompt Preview (Plan + Main tools)",
-            "Exact initial system prompt assembled when a file is open.",
-            &full_plan_preview,
-        ),
     ];
 
     for (id, title, tip, text) in readonly_prompts {
@@ -917,6 +917,37 @@ fn render_ai_system_prompts(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w
                     });
             });
     }
+
+    // Build the full initial system prompt only when this preview header is expanded.
+    egui::CollapsingHeader::new("Full Initial System Prompt Preview (Plan + Main tools)")
+        .id_source("settings_ai_prompt_compiled_plan")
+        .default_open(false)
+        .show(ui, |ui| {
+            let preview = plan_phase_prompt(&draft.ai.system_prompt, None, true);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Exact initial system prompt assembled when a file is open.",
+                    )
+                    .weak()
+                    .small(),
+                )
+                .wrap(true),
+            );
+            ui.add_space(2.0);
+            egui::Frame::none()
+                .fill(ui.visuals().extreme_bg_color)
+                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+                .rounding(4.0)
+                .inner_margin(6.0)
+                .show(ui, |ui| {
+                    ui.set_max_width(inner_w);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(preview).monospace().small())
+                            .wrap(true),
+                    );
+                });
+        });
 }
 
 fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {

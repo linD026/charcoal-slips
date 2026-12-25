@@ -154,23 +154,33 @@ fn init_pdfium(custom_lib_path: Option<&str>) -> Result<Pdfium, String> {
         return Ok(Pdfium::new(bindings));
     }
 
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("ccslips-pdfium-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    let dir = builder
-        .tempdir()
-        .map_err(|e| format!("Failed to create temp dir for embedded PDFium: {}", e))?;
-    let lib_path = dir.path().join(Pdfium::pdfium_platform_library_name());
-    fs::write(&lib_path, EMBEDDED_PDFIUM)
-        .map_err(|e| format!("Failed to write embedded PDFium library: {}", e))?;
+    // Reuse previously extracted temp library if already unpacked in this process.
+    let lib_path = if let Some(dir) = EMBEDDED_TEMP_DIR.get() {
+        dir.path().join(Pdfium::pdfium_platform_library_name())
+    } else {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("ccslips-pdfium-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder
+            .tempdir()
+            .map_err(|e| format!("Failed to create temp dir for embedded PDFium: {}", e))?;
+        let path = dir.path().join(Pdfium::pdfium_platform_library_name());
+        fs::write(&path, EMBEDDED_PDFIUM)
+            .map_err(|e| format!("Failed to write embedded PDFium library: {}", e))?;
+        let _ = EMBEDDED_TEMP_DIR.set(dir);
+        EMBEDDED_TEMP_DIR
+            .get()
+            .expect("EMBEDDED_TEMP_DIR initialized")
+            .path()
+            .join(Pdfium::pdfium_platform_library_name())
+    };
 
     let bindings = Pdfium::bind_to_library(&lib_path)
         .map_err(|e| format!("Failed to bind embedded PDFium library: {}", e))?;
-    let _ = EMBEDDED_TEMP_DIR.set(dir);
     Ok(Pdfium::new(bindings))
 }
 

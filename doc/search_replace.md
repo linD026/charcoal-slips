@@ -8,7 +8,7 @@ The Search engine is driven by a centralized `SearchState` struct. It treats the
     1.  The engine edits the live buffer.
     2.  It re-runs `perform_search` from scratch to rebuild perfectly accurate indices.
     3.  It scans the *new* cache to find the first match whose start index is strictly greater than the insertion point. This prevents "recursive replacement" infinite loops (e.g., accidentally turning `"cat"` into `"caterpillarpillarpillar"`).
-* **Memory vs. Disk Synchronization (All Files):** When iterating through external files for global searches or replacements, the engine checks if the target `Path` matches the currently open file. If it does, it intercepts the disk read and reads directly from the live `self.editor_text` memory buffer, preventing the loss of unsaved changes.
+* **Memory vs. Disk Synchronization (All Files):** When iterating through external files for global searches or replacements, the engine checks if the target `Path` matches the currently open file. If it does, it intercepts the disk read and reads directly from the live `self.editor.flat_text()` memory buffer, preventing the loss of unsaved changes.
 
 ---
 

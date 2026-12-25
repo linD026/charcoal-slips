@@ -165,7 +165,7 @@ struct StreamOptions {
     include_usage: bool,
 }
 
-/// Borrowed wire payload for zero-clone serialization inside `OpenAiClient::chat_stream`.
+/// Borrowed wire payload for zero-clone serialization inside `OpenAiClient::chat_stream_attempt`.
 #[derive(Serialize)]
 struct OpenAiChatBody<'a> {
     model: &'a str,
@@ -207,7 +207,7 @@ struct OpenAiToolCallFnRef<'a> {
     arguments: Cow<'a, str>,
 }
 
-/// Converts shared internal messages into borrowed OpenAI-compatible wire messages.
+/// Converts an [`OpenAiResponse`] into the shared internal [`OllamaResponse`].
 fn to_openai_messages_ref(messages: &[OllamaMessage]) -> Vec<OpenAiMessageRef<'_>> {
     messages
         .iter()
@@ -255,7 +255,7 @@ fn to_openai_messages_ref(messages: &[OllamaMessage]) -> Vec<OpenAiMessageRef<'_
         .collect()
 }
 
-/// Converts shared internal messages into borrowed OpenAI-compatible wire messages.
+/// Converts an [`OpenAiResponse`] into the shared internal [`OllamaResponse`].
 fn to_ollama_response(resp: OpenAiResponse) -> Result<OllamaResponse, OllamaError> {
     let choice =
         resp.choices.into_iter().next().ok_or_else(|| {
@@ -543,6 +543,7 @@ impl SseStreamAssembler {
                 };
                 if !content_delta.is_empty() {
                     self.content.push_str(content_delta);
+                    on_delta(think_delta, content_delta);
                 } else if let Some(refusal) = delta
                     .get("refusal")
                     .and_then(Value::as_str)
@@ -550,10 +551,8 @@ impl SseStreamAssembler {
                 {
                     self.content.push_str(refusal);
                     on_delta(think_delta, refusal);
-                    return Ok(false);
-                }
-                if !think_delta.is_empty() || !content_delta.is_empty() {
-                    on_delta(think_delta, content_delta);
+                } else if !think_delta.is_empty() {
+                    on_delta(think_delta, "");
                 }
                 if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
                     for call in calls {
@@ -571,7 +570,6 @@ impl SseStreamAssembler {
                 .finish_reason
                 .as_deref()
                 .is_some_and(|r| !r.is_empty() && r != "error")
-            || !self.content.is_empty()
     }
 
     fn into_response(self) -> OpenAiResponse {
@@ -610,7 +608,7 @@ fn decode_plain_json_response(body: &str) -> Result<OpenAiResponse, OllamaError>
     })
 }
 
-/// Parses a model list JSON payload into sorted unique model ID strings.
+/// Parses a model list JSON payload into model ID strings (preserving server order).
 fn parse_models_list(body: &str) -> Result<Vec<String>, OllamaError> {
     let trimmed = body.trim();
     if trimmed == "null" {

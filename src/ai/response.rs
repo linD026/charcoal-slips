@@ -52,6 +52,9 @@ fn strip_wrapping_code_fence(text: &str) -> &str {
         return trimmed;
     }
     let body_and_close = &after_open[nl_idx + 1..];
+    if body_and_close.trim() == "```" {
+        return "";
+    }
     let Some(close_idx) = body_and_close.rfind('\n') else {
         return trimmed;
     };
@@ -66,17 +69,38 @@ fn strip_wrapping_code_fence(text: &str) -> &str {
     inner.trim()
 }
 
+/// Finds the last line-anchored occurrence of an `IMPROVED_MARKERS` header so prose
+/// mentioning the marker earlier does not swallow the actual rewritten section.
+fn find_improved_marker(summary: &str) -> Option<(usize, &'static str)> {
+    let mut best: Option<(usize, &'static str)> = None;
+    let mut offset = 0usize;
+    for line in summary.split_inclusive('\n') {
+        let trimmed = line.trim();
+        for &marker in IMPROVED_MARKERS {
+            if trimmed == marker
+                && let Some(rel) = line.find(marker)
+            {
+                best = Some((offset + rel, marker));
+            }
+        }
+        offset += line.len();
+    }
+    best.or_else(|| {
+        IMPROVED_MARKERS
+            .iter()
+            .filter_map(|&m| summary.rfind(m).map(|idx| (idx, m)))
+            .max_by_key(|(idx, _)| *idx)
+    })
+}
+
 /// Splits an assistant response into [`ParsedResponse::Structured`] when an
 /// `Improved Text:` marker is present, or [`ParsedResponse::Plain`] otherwise.
 pub fn parse_assistant_response(summary: &str) -> ParsedResponse<'_> {
-    let Some(marker) = IMPROVED_MARKERS.iter().find(|&&m| summary.contains(m)) else {
+    let Some((marker_idx, marker)) = find_improved_marker(summary) else {
         return ParsedResponse::Plain(summary);
     };
-    let Some((before_improved, improved_raw)) = summary.split_once(marker) else {
-        return ParsedResponse::Plain(summary);
-    };
-
-    let before_improved = before_improved.trim();
+    let before_improved = summary[..marker_idx].trim();
+    let improved_raw = &summary[marker_idx + marker.len()..];
     let improved = strip_wrapping_code_fence(improved_raw);
     if improved.is_empty() {
         return ParsedResponse::Plain(summary);

@@ -2,8 +2,8 @@
 //! and Ollama model discovery.
 
 use crate::ai::agent::{AgentRequest, run_agent_request};
-use crate::ai::endpoints::ActiveClient;
 use crate::ai::endpoints::ollama::OllamaMessage;
+use crate::ai::endpoints::{ActiveClient, EndpointCooldown};
 use crate::ai::pmm::compress::build_filtered_context;
 use crate::ai::pmm::memory::{ContextUsageBreakdown, ConversationMemory, estimate_tokens};
 use crate::ai::pmm::prompts::{build_user_prompt, compression_system_prompt, plan_phase_prompt};
@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -159,6 +160,10 @@ pub struct ChatState {
     pub is_generating: bool,
     pub is_compressing: bool,
     pub compression_error: Option<String>,
+    /// Generation snapshot captured when starting a compression job (prevents stale apply).
+    compression_gen: u64,
+    /// Shared per-`(endpoint, model)` retry cooldown gate across concurrent jobs and sub-agents.
+    pub shared_cooldown: Arc<EndpointCooldown>,
     pub show_context_window: bool,
     /// Cached estimated token usage so per-frame UI bars avoid re-scanning PMM every frame.
     usage_cache: RefCell<Option<(ContextUsageKey, ContextUsageBreakdown)>>,
@@ -302,8 +307,8 @@ impl ChatState {
                 usage,
             } => {
                 if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
-                    entry.steps.push(step);
-                    entry.usage = usage;
+                    entry.steps.push(*step);
+                    entry.usage = *usage;
                 }
                 None
             }
@@ -374,13 +379,13 @@ impl ChatState {
                 if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
                     entry.status = status;
                     entry.active_retry = None;
-                    entry.usage = usage;
+                    entry.usage = *usage;
                     // Ensure non-streamed error/final text is still visible as a turn section.
                     let resp_trimmed = response_text.trim();
                     let needs_turn = !resp_trimmed.is_empty()
                         && !entry.turns.iter().any(|t| t.content.trim() == resp_trimmed);
                     if needs_turn {
-                        let next_turn = entry.usage.turns_used.max(entry.turns.len() + 1);
+                        let next_turn = entry.usage.turns_used.max(1);
                         entry.turns.push(TurnOutput {
                             turn: next_turn,
                             thinking: String::new(),
@@ -425,11 +430,22 @@ impl ChatState {
                 }
             }
             AiEvent::CompressionFinished {
+                generation,
                 summary,
                 strategy,
                 covered_count,
                 fallback_error,
             } => {
+                if generation != self.compression_gen || generation != self.memory.generation() {
+                    if generation == self.compression_gen {
+                        self.is_compressing = false;
+                    }
+                    return Some((
+                        false,
+                        "[AI] Discarded stale compression result (memory changed while compacting)"
+                            .to_string(),
+                    ));
+                }
                 self.is_compressing = false;
                 if summary.trim().is_empty() {
                     let msg = fallback_error
@@ -543,39 +559,47 @@ impl ChatState {
         self.entries.shrink_to(0);
         self.memory.clear();
         self.is_generating = false;
+        self.is_compressing = false;
+        self.compression_gen = self.memory.generation();
         self.compression_error = None;
         *self.usage_cache.borrow_mut() = None;
     }
 
     /// Rebuilds PMM history in chronological order from completed `in_memory` entries,
-    /// preserving any active compression checkpoint if it still fits within the rebuilt history.
+    /// preserving any active compression checkpoint only if no leading messages were trimmed away.
     pub fn rebuild_memory(&mut self) {
-        let prior_summary = self.memory.compressed_summary().map(str::to_string);
-        let prior_count = self.memory.compressed_count();
-        let prior_strategy = self.memory.compression_strategy().map(str::to_string);
-
-        self.memory = build_memory_from_entries(
+        let comp = self.snapshot_compression();
+        let (mem, dropped_prefix) = build_memory_from_entries(
             &self.entries,
             self.memory.max_messages,
             self.memory.max_chars,
         );
-        if let Some(summary) = prior_summary
-            && prior_count > 0
-            && prior_count <= self.memory.len()
-        {
-            self.memory.set_compression(
-                summary,
-                prior_count,
-                prior_strategy.as_deref().unwrap_or("hybrid-llm"),
-            );
+        self.memory = mem;
+        if dropped_prefix == 0 {
+            reapply_compression(&mut self.memory, comp);
         }
         *self.usage_cache.borrow_mut() = None;
+    }
+
+    fn snapshot_compression(&self) -> Option<(String, usize, String)> {
+        let summary = self.memory.compressed_summary()?;
+        let count = self.memory.compressed_count();
+        if count == 0 {
+            return None;
+        }
+        let strategy = self
+            .memory
+            .compression_strategy()
+            .unwrap_or("hybrid-llm")
+            .to_string();
+        Some((summary.to_string(), count, strategy))
     }
 
     /// Approximate heap bytes for `RightTab::Monitor` (entries + PMM + model list).
     pub fn approx_bytes(&self) -> usize {
         let mut bytes = self.memory.approx_bytes()
             + self.input.capacity()
+            + self.models_error.as_ref().map_or(0, String::capacity)
             + self.compression_error.as_ref().map_or(0, String::capacity)
             + self.entries.capacity() * size_of::<ChatEntry>()
             + self.available_models.capacity() * size_of::<String>();
@@ -605,23 +629,40 @@ fn count_memory_messages(entries: &[ChatEntry]) -> usize {
     count
 }
 
-/// Builds a bounded [`ConversationMemory`] from a slice of completed `in_memory` entries.
-/// Reused by both [`ChatState::rebuild_memory`] and [`rerun_entry`] prior-history snapshotting.
+fn reapply_compression(mem: &mut ConversationMemory, comp: Option<(String, usize, String)>) {
+    if let Some((summary, count, strategy)) = comp
+        && count > 0
+        && count <= mem.len()
+    {
+        mem.set_compression(summary, count, &strategy);
+    }
+}
+
+/// Builds a bounded [`ConversationMemory`] from a slice of completed `in_memory` entries,
+/// returning `(memory, dropped_prefix_count)` so callers know whether compression offsets shifted.
 fn build_memory_from_entries(
     entries: &[ChatEntry],
     max_messages: usize,
     max_chars: usize,
-) -> ConversationMemory {
+) -> (ConversationMemory, usize) {
     let mut mem = ConversationMemory::new(max_messages, max_chars);
+    let mut inserted = 0usize;
     for entry in entries {
         if entry.in_memory && entry.status == AiStatus::Done {
+            if !entry.memory_user_prompt.trim().is_empty() {
+                inserted += 1;
+            }
+            if !entry.response_text.trim().is_empty() {
+                inserted += 1;
+            }
             mem.push_turn(
                 entry.memory_user_prompt.clone(),
                 entry.response_text.clone(),
             );
         }
     }
-    mem
+    let dropped = inserted.saturating_sub(mem.len());
+    (mem, dropped)
 }
 
 /// Spawns [`run_agent_request`] on a dedicated background worker thread.
@@ -633,6 +674,7 @@ fn spawn_agent_job(
     user_prompt: String,
     document_context: Option<(String, usize, usize, bool)>,
     direct_tool_name: Option<String>,
+    cooldown: Arc<EndpointCooldown>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
@@ -644,6 +686,7 @@ fn spawn_agent_job(
             user_prompt,
             document_context,
             direct_tool_name,
+            cooldown,
             tx,
             egui_ctx,
         });
@@ -664,6 +707,7 @@ pub fn send_chat_message(
     chat.memory
         .update_limits(config.pmm_max_messages, config.pmm_max_chars);
     let history = chat.memory.effective_history();
+    chat.is_generating = true;
     dispatch_request(
         config,
         history,
@@ -672,6 +716,7 @@ pub fn send_chat_message(
         user_message,
         selection,
         document_context,
+        Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
     );
@@ -701,6 +746,7 @@ pub fn run_tool(
     } else {
         Vec::new()
     };
+    chat.is_generating = true;
     dispatch_request(
         config,
         history,
@@ -709,6 +755,7 @@ pub fn run_tool(
         user_note,
         selection,
         document_context,
+        Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
     );
@@ -741,20 +788,14 @@ pub fn rerun_entry(
     }
 
     let history = if old.in_memory {
-        let mut prior_mem = build_memory_from_entries(
+        let comp = chat.snapshot_compression();
+        let (mut prior_mem, dropped_prefix) = build_memory_from_entries(
             &chat.entries[..idx],
             config.pmm_max_messages,
             config.pmm_max_chars,
         );
-        if let Some(summary) = chat.memory.compressed_summary()
-            && chat.memory.compressed_count() > 0
-            && chat.memory.compressed_count() <= prior_mem.len()
-        {
-            prior_mem.set_compression(
-                summary.to_string(),
-                chat.memory.compressed_count(),
-                chat.memory.compression_strategy().unwrap_or("hybrid-llm"),
-            );
+        if dropped_prefix == 0 {
+            reapply_compression(&mut prior_mem, comp);
         }
         prior_mem.effective_history()
     } else {
@@ -782,6 +823,7 @@ pub fn rerun_entry(
         old.memory_user_prompt,
         document_context,
         old.tool_name,
+        Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
     );
@@ -797,6 +839,7 @@ fn dispatch_request(
     user_message: String,
     selection: Option<SelectionContext>,
     document_context: Option<(String, usize, usize, bool)>,
+    cooldown: Arc<EndpointCooldown>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
@@ -826,6 +869,7 @@ fn dispatch_request(
         memory_user_prompt,
         document_context,
         tool_name,
+        cooldown,
         tx,
         egui_ctx,
     );
@@ -847,6 +891,7 @@ pub fn compress_pmm_memory(
         return;
     }
 
+    let generation = chat.memory.generation();
     let prior_summary = chat.memory.compressed_summary().map(str::to_string);
     let covered_count = chat.memory.len();
     let uncompressed = chat.memory.uncompressed_messages().to_vec();
@@ -856,6 +901,7 @@ pub fn compress_pmm_memory(
     config.think = false;
     config.think_effort = "off".to_string();
     chat.is_compressing = true;
+    chat.compression_gen = generation;
     chat.compression_error = None;
     egui_ctx.request_repaint();
 
@@ -890,6 +936,7 @@ pub fn compress_pmm_memory(
         };
 
         let _ = tx.send(AiEvent::CompressionFinished {
+            generation,
             summary,
             strategy,
             covered_count,

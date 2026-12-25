@@ -1,7 +1,7 @@
 //! Shared workspace search, replace tracking, and PDF-to-editor sync lookup.
 //!
 //! Centralizes file discovery across the configured workspace directory for both
-//! the interactive Find & Replace window (`src/ui/search_window.rs`) and
+//! the interactive Find & Replace window (`src/ui/windows/search.rs`) and
 //! plain-PDF / LaTeX macro fallback sync ([`pdf_sync`]).
 
 pub mod pdf_sync;
@@ -278,7 +278,7 @@ pub(crate) fn run_workspace_search(
         let mut closest_dist = usize::MAX;
         for (i, m) in state.matches.iter().enumerate() {
             if m.file == old_m.file {
-                let dist = (m.start as isize - old_m.start as isize).unsigned_abs();
+                let dist = m.start.abs_diff(old_m.start);
                 if dist < closest_dist {
                     closest_dist = dist;
                     state.current_match_idx = i;
@@ -318,9 +318,9 @@ impl CCslipsApp {
     }
 
     /// Opens the file for `current_match_idx` if needed and scrolls the editor to its span.
-    pub fn jump_to_current_match(&mut self) {
+    pub fn jump_to_current_match(&mut self) -> bool {
         if self.search_state.matches.is_empty() {
-            return;
+            return false;
         }
 
         self.search_state.current_match_idx = self
@@ -331,6 +331,9 @@ impl CCslipsApp {
         let match_item = self.search_state.matches[self.search_state.current_match_idx].clone();
         if self.open_match_file(&match_item.file) {
             self.jump_request = Some((match_item.start, match_item.end));
+            true
+        } else {
+            false
         }
     }
 
@@ -371,7 +374,9 @@ impl CCslipsApp {
             return;
         }
 
-        self.jump_to_current_match();
+        if !self.jump_to_current_match() {
+            return;
+        }
 
         let current_order = self.search_state.current_match_idx;
         let match_item = self.search_state.matches[current_order].clone();
@@ -394,13 +399,15 @@ impl CCslipsApp {
         let mut target_idx = current_order;
         let inserted_len = self.search_state.replace_query.chars().count();
 
-        if target_idx < self.search_state.matches.len() {
+        while target_idx < self.search_state.matches.len() {
             let new_m = &self.search_state.matches[target_idx];
             if new_m.file == match_item.file
                 && new_m.start >= match_item.start
                 && new_m.start < match_item.start + inserted_len
             {
                 target_idx += 1;
+            } else {
+                break;
             }
         }
 
@@ -441,10 +448,30 @@ impl CCslipsApp {
                 let count = content.matches(&query).count();
                 if count > 0 {
                     let new_content = content.replace(&query, &replace_with);
-                    let _ = fs::write(&path, &new_content);
+                    if let Err(err) = fs::write(&path, &new_content) {
+                        self.append_log(&format!(
+                            "[ERROR] Replace failed for {}: {}",
+                            path.display(),
+                            err
+                        ));
+                        continue;
+                    }
                     if self.current_file.as_ref() == Some(&path) {
                         self.editor.set_text(&new_content);
                         self.record_open_file_snapshot(&path, &new_content);
+                    }
+                    if let Some(tab_idx) = self.general_panel.find_editor_tab(&path)
+                        && let Some(crate::ui::panels::general::GeneralTabItem::Editor(pane)) =
+                            self.general_panel.tabs.get_mut(tab_idx)
+                    {
+                        if self.current_file.as_ref() != Some(&path) {
+                            pane.editor.set_text(&new_content);
+                        }
+                        pane.file_sync.record_snapshot(
+                            &path,
+                            &new_content,
+                            pane.editor.text_generation(),
+                        );
                     }
                     self.search_state.record_file_replaced(&path, count);
                     self.notify_file_event(crate::fileops::FileEventKind::Saved, Some(&path));

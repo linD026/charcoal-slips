@@ -217,9 +217,21 @@ impl CCslipsApp {
 }
 
 impl CCslipsApp {
+    /// Appends a log line to the terminal buffer, capping total size so UI rendering stays bounded.
     pub fn append_log(&mut self, message: &str) {
+        const MAX_LOG_BYTES: usize = 256 * 1024;
         self.terminal_log.push_str(message);
         self.terminal_log.push('\n');
+        if self.terminal_log.len() > MAX_LOG_BYTES {
+            let mut cut = self.terminal_log.len() - MAX_LOG_BYTES;
+            while cut < self.terminal_log.len() && !self.terminal_log.is_char_boundary(cut) {
+                cut += 1;
+            }
+            if let Some(nl) = self.terminal_log[cut..].find('\n') {
+                cut += nl + 1;
+            }
+            self.terminal_log.drain(..cut);
+        }
     }
 }
 
@@ -239,7 +251,31 @@ impl eframe::App for CCslipsApp {
         }
 
         if ctx.input(|i| i.viewport().close_requested()) {
+            let mut close_ok = true;
             if self.current_file.is_some() && !self.save_current_file() {
+                close_ok = false;
+            }
+            // Save standalone dirty General Editor tabs so edits are not silently lost on exit.
+            let editor_indices: Vec<usize> = self
+                .general_panel
+                .tabs
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, tab)| {
+                    matches!(tab, ui::panels::general::GeneralTabItem::Editor(_)).then_some(idx)
+                })
+                .collect();
+            for tab_idx in editor_indices {
+                if !self.save_general_editor_at(tab_idx)
+                    && let Some(ui::panels::general::GeneralTabItem::Editor(pane)) =
+                        self.general_panel.tabs.get(tab_idx)
+                    && pane.file.is_some()
+                    && pane.is_dirty()
+                {
+                    close_ok = false;
+                }
+            }
+            if !close_ok {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();
             } else {
@@ -415,29 +451,30 @@ impl eframe::App for CCslipsApp {
             } else {
                 PathBuf::from(&self.config.build.working_directory).join(&inv.file)
             };
-            self.open_file(target_path, true);
-            let mut char_idx = self.line_col_to_char_index(
-                inv.line.saturating_sub(1) as usize,
-                inv.column.saturating_sub(1) as usize,
-            );
-            if !inv.used_fallback {
-                // SyncTeX inverse hits can land mid-word; step back to the start of that word on the line.
-                let (line_start, line_prefix) = self.editor.current_line_prefix(char_idx);
-                let chars: Vec<char> = line_prefix.chars().collect();
-                let mut local = chars.len();
-                while local > 0 {
-                    let prev = chars[local - 1];
-                    if prev.is_alphanumeric() || prev == '_' || prev == '-' {
-                        local -= 1;
-                    } else {
-                        break;
+            if self.open_file(target_path, true) {
+                let mut char_idx = self.line_col_to_char_index(
+                    inv.line.saturating_sub(1) as usize,
+                    inv.column.saturating_sub(1) as usize,
+                );
+                if !inv.used_fallback {
+                    // SyncTeX inverse hits can land mid-word; step back to the start of that word on the line.
+                    let (line_start, line_prefix) = self.editor.current_line_prefix(char_idx);
+                    let chars: Vec<char> = line_prefix.chars().collect();
+                    let mut local = chars.len();
+                    while local > 0 {
+                        let prev = chars[local - 1];
+                        if prev.is_alphanumeric() || prev == '_' || prev == '-' {
+                            local -= 1;
+                        } else {
+                            break;
+                        }
                     }
+                    char_idx = line_start + local;
                 }
-                char_idx = line_start + local;
+                // Place cursor at the start of the matched word/sentence without selecting text.
+                self.jump_request = Some((char_idx, char_idx));
+                ctx.memory_mut(|m| m.request_focus(editor_id));
             }
-            // Place cursor at the start of the matched word/sentence without selecting text.
-            self.jump_request = Some((char_idx, char_idx));
-            ctx.memory_mut(|m| m.request_focus(editor_id));
         }
 
         // Render Floating Overlays (Always Last!)

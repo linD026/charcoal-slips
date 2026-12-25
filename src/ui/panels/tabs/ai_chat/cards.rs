@@ -163,16 +163,7 @@ fn render_subagents_panel(
                 let live_status = if sub.status == AiStatus::Running
                     && let Some(ref retry) = sub.active_retry
                 {
-                    let rem = retry_remaining_secs(retry.resume_at);
-                    request_retry_tick(ui.ctx(), retry.resume_at);
-                    if rem > 0 {
-                        format!(
-                            "Retrying ({}/{}) in {}s...",
-                            retry.attempt, retry.max_attempts, rem
-                        )
-                    } else {
-                        format!("Retrying ({}/{})...", retry.attempt, retry.max_attempts)
-                    }
+                    format_retry_badge(ui.ctx(), retry)
                 } else {
                     sub.status_text.clone()
                 };
@@ -279,19 +270,28 @@ fn render_subagents_panel(
                                 .id_source(("sub_steps", job_id, sub.id))
                                 .default_open(sub.status == AiStatus::Failed)
                                 .show(ui, |ui| {
+                                    let mut last_turn = 0usize;
+                                    let mut step_in_turn = 0usize;
                                     for (idx, step) in sub.steps.iter().enumerate() {
+                                        if step.turn != last_turn {
+                                            last_turn = step.turn;
+                                            step_in_turn = 1;
+                                        } else {
+                                            step_in_turn += 1;
+                                        }
                                         let label = if step.summary.is_empty() {
                                             format!(
                                                 "[{}] T{} Step {}",
                                                 step.kind.label(),
                                                 step.turn,
-                                                idx + 1
+                                                step_in_turn
                                             )
                                         } else {
                                             format!(
-                                                "[{}] T{} {}",
+                                                "[{}] T{} Step {} {}",
                                                 step.kind.label(),
                                                 step.turn,
+                                                step_in_turn,
                                                 step.summary
                                             )
                                         };
@@ -327,14 +327,32 @@ fn render_subagents_panel(
                                 .default_open(false)
                                 .show(ui, |ui| {
                                     for (m_idx, msg) in sub.raw_messages.iter().enumerate() {
+                                        let role_hdr = match msg.tool_call_id {
+                                            Some(ref id) => {
+                                                format!("#{} [{}] (id={})", m_idx, msg.role, id)
+                                            }
+                                            None => format!("#{} [{}]", m_idx, msg.role),
+                                        };
                                         ui.label(
-                                            egui::RichText::new(format!(
-                                                "#{} [{}]",
-                                                m_idx, msg.role
-                                            ))
-                                            .strong()
-                                            .color(palette.info),
+                                            egui::RichText::new(role_hdr)
+                                                .strong()
+                                                .color(palette.info),
                                         );
+                                        if let Some(ref th) = msg.thinking
+                                            && !th.trim().is_empty()
+                                        {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(format!(
+                                                        "(thinking) {}",
+                                                        th.trim()
+                                                    ))
+                                                    .monospace()
+                                                    .color(palette.muted),
+                                                )
+                                                .wrap(true),
+                                            );
+                                        }
                                         if let Some(ref c) = msg.content
                                             && !c.trim().is_empty()
                                         {
@@ -346,6 +364,23 @@ fn render_subagents_panel(
                                                 )
                                                 .wrap(true),
                                             );
+                                        }
+                                        if let Some(ref calls) = msg.tool_calls
+                                            && !calls.is_empty()
+                                        {
+                                            for tc in calls {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(format!(
+                                                            "tool_call {}({})",
+                                                            tc.function.name, tc.function.arguments
+                                                        ))
+                                                        .monospace()
+                                                        .color(palette.warn),
+                                                    )
+                                                    .wrap(true),
+                                                );
+                                            }
                                         }
                                         ui.add_space(2.0);
                                     }
@@ -384,7 +419,7 @@ fn render_live_thinking_box(
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
 
-    let frame = egui::Frame::none()
+    egui::Frame::none()
         .fill(palette.subtle_bg)
         .stroke(egui::Stroke::new(1.0, palette.assistant_border))
         .rounding(6.0)
@@ -498,7 +533,6 @@ fn render_live_thinking_box(
                 }
             }
         });
-    let _ = frame;
     ui.ctx().data_mut(|d| d.insert_temp(toggle_id, expanded));
 }
 
@@ -509,6 +543,20 @@ fn retry_remaining_secs(resume_at: Instant) -> u64 {
         0
     } else {
         rem.as_secs() + u64::from(rem.subsec_nanos() > 0)
+    }
+}
+
+/// Formats the shared live retry pill text and schedules a 1 s repaint tick.
+fn format_retry_badge(ctx: &egui::Context, retry: &crate::ai::RetryNotice) -> String {
+    let rem = retry_remaining_secs(retry.resume_at);
+    request_retry_tick(ctx, retry.resume_at);
+    if rem > 0 {
+        format!(
+            "Retrying ({}/{}) in {}s...",
+            retry.attempt, retry.max_attempts, rem
+        )
+    } else {
+        format!("Retrying ({}/{})...", retry.attempt, retry.max_attempts)
     }
 }
 
@@ -552,7 +600,7 @@ impl CCslipsApp {
         full_width: f32,
         actions: &mut CardActions,
     ) {
-        let bubble_max_w = (full_width * 0.90).max(160.0);
+        let bubble_max_w = (full_width * 0.90).max(160.0).min(full_width);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
             ui.allocate_ui_with_layout(
                 egui::vec2(bubble_max_w, 0.0),
@@ -691,7 +739,11 @@ impl CCslipsApp {
                 let mut copy_text: Option<String> = None;
                 let mut copy_is_improved = false;
                 if visible_count == 0 {
-                    if let Some((turn_num, think_text, started_at)) = live_thinking {
+                    let think_after_fork = live_thinking
+                        .is_some_and(|(t, _, _)| fork_after_turn.is_some_and(|after| t > after));
+                    if !think_after_fork
+                        && let Some((turn_num, think_text, started_at)) = live_thinking
+                    {
                         render_live_thinking_box(
                             ui,
                             entry.job_id,
@@ -713,7 +765,22 @@ impl CCslipsApp {
                             palette,
                             msg_font_size,
                         );
-                    } else if live_thinking.is_none()
+                    }
+                    if think_after_fork
+                        && let Some((turn_num, think_text, started_at)) = live_thinking
+                    {
+                        ui.add_space(6.0);
+                        render_live_thinking_box(
+                            ui,
+                            entry.job_id,
+                            turn_num,
+                            live_step_in_turn,
+                            think_text,
+                            started_at,
+                            palette,
+                        );
+                    } else if rendered_subagents
+                        && live_thinking.is_none()
                         && entry.status == AiStatus::Running
                         && entry.active_retry.is_none()
                     {
@@ -900,16 +967,7 @@ impl CCslipsApp {
                 AiStatus::Running => {
                     ui.spinner();
                     if let Some(ref retry) = entry.active_retry {
-                        let rem_secs = retry_remaining_secs(retry.resume_at);
-                        request_retry_tick(ui.ctx(), retry.resume_at);
-                        let badge = if rem_secs > 0 {
-                            format!(
-                                "Retrying ({}/{}) in {}s...",
-                                retry.attempt, retry.max_attempts, rem_secs
-                            )
-                        } else {
-                            format!("Retrying ({}/{})...", retry.attempt, retry.max_attempts)
-                        };
+                        let badge = format_retry_badge(ui.ctx(), retry);
                         pill_badge_tip(
                             ui,
                             &badge,
@@ -1001,7 +1059,8 @@ impl CCslipsApp {
                     ui.label(
                         egui::RichText::new(format!(
                             "Token In:{} Out:{}",
-                            entry.usage.prompt_tokens, entry.usage.completion_tokens
+                            entry.usage.total_prompt_tokens(),
+                            entry.usage.total_completion_tokens()
                         ))
                         .monospace()
                         .color(palette.body),
@@ -1114,15 +1173,19 @@ impl CCslipsApp {
                                 .default_open(step.kind == AgentStepKind::Error)
                                 .show(ui, |ui| {
                                     if !step.previews.is_empty() {
-                                        // Render each `[P#]` index entry with a hover tooltip showing its first 120 chars.
+                                        // Render each `[P#]` index entry with a hover tooltip (no per-line String alloc).
                                         for line in step.detail.lines() {
                                             let trimmed = line.trim();
-                                            let matched_preview =
-                                                step.previews.iter().find_map(|(id, preview)| {
-                                                    let tag = format!("[{}]", id);
-                                                    trimmed
-                                                        .starts_with(&tag)
-                                                        .then_some(preview.as_str())
+                                            let matched_preview = trimmed
+                                                .strip_prefix('[')
+                                                .and_then(|rest| {
+                                                    rest.split_once(']').map(|(id, _)| id)
+                                                })
+                                                .and_then(|id| {
+                                                    step.previews
+                                                        .iter()
+                                                        .find(|(pid, _)| pid == id)
+                                                        .map(|(_, p)| p.as_str())
                                                 });
                                             let resp = ui.add(
                                                 egui::Label::new(

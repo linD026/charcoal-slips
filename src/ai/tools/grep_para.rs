@@ -169,12 +169,14 @@ pub fn parse_grep_para_sections(detail: &str) -> Vec<(String, &str)> {
             .find('\n')
             .map(|i| id_end + 1 + i + 1)
             .unwrap_or(detail.len());
+        const NEXT_HEADER: &str = "\n[Paragraph ";
         let body_end = detail[body_start..]
-            .find(&format!("\n{}", PARAGRAPH_HEADER_PREFIX))
+            .find(NEXT_HEADER)
             .map(|i| body_start + i)
             .unwrap_or(detail.len());
         let body = detail[body_start..body_end].trim();
-        if !id.is_empty() && !body.is_empty() {
+        let is_placeholder = body == "(already fetched)" || body.starts_with("(not found;");
+        if !id.is_empty() && !body.is_empty() && !is_placeholder {
             out.push((format!("Paragraph {}", id), body));
         }
         search_from = body_end;
@@ -193,26 +195,48 @@ fn strip_line_comment(line: &str) -> &str {
     line
 }
 
-/// Returns `Some(title)` when a line starts a sectioning command (`\section{Title}`, etc.).
+const SECTION_HEADINGS: &[&str] = &[
+    "\\part",
+    "\\chapter",
+    "\\section",
+    "\\subsection",
+    "\\subsubsection",
+    "\\paragraph",
+    "\\subparagraph",
+];
+
+/// Returns `Some(title)` when a line starts a sectioning command (`\section{Title}`, etc.),
+/// handling optional `[short]` titles and nested braces cleanly.
 fn parse_section_heading(trimmed: &str) -> Option<String> {
-    const HEADINGS: &[&str] = &[
-        "\\part",
-        "\\chapter",
-        "\\section",
-        "\\subsection",
-        "\\subsubsection",
-        "\\paragraph",
-        "\\subparagraph",
-    ];
-    for prefix in HEADINGS {
+    for prefix in SECTION_HEADINGS {
         let Some(rest) = trimmed.strip_prefix(prefix) else {
             continue;
         };
-        let rest = rest.strip_prefix('*').unwrap_or(rest).trim_start();
+        let mut rest = rest.strip_prefix('*').unwrap_or(rest).trim_start();
+        if rest.starts_with('[')
+            && let Some(close) = rest.find(']')
+        {
+            rest = rest[close + 1..].trim_start();
+        }
         let Some(after_brace) = rest.strip_prefix('{') else {
             continue;
         };
-        let title = after_brace.split('}').next().unwrap_or(after_brace).trim();
+        let mut depth = 1usize;
+        let mut end = None;
+        for (i, ch) in after_brace.char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let title = end.map_or(after_brace, |e| &after_brace[..e]).trim();
         if !title.is_empty() {
             return Some(title.to_string());
         }
@@ -222,24 +246,13 @@ fn parse_section_heading(trimmed: &str) -> Option<String> {
 
 /// Returns `true` when a comment-stripped line is a LaTeX structural boundary.
 fn is_structural_line(trimmed: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "\\part",
-        "\\chapter",
-        "\\section",
-        "\\subsection",
-        "\\subsubsection",
-        "\\paragraph",
-        "\\subparagraph",
-        "\\begin{",
-        "\\end{",
-    ];
-    PREFIXES.iter().any(|p| {
+    if trimmed.starts_with("\\begin{") || trimmed.starts_with("\\end{") {
+        return true;
+    }
+    SECTION_HEADINGS.iter().any(|p| {
         let Some(rest) = trimmed.strip_prefix(p) else {
             return false;
         };
-        if p.ends_with('{') {
-            return true;
-        }
         rest.is_empty() || matches!(rest.chars().next(), Some('*' | '{' | '[' | ' ' | '\t'))
     })
 }

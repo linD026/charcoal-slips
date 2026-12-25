@@ -1,8 +1,9 @@
 //! Minimal SQLite persistence for session PMM conversation memory (`.ccslips/ccslips.db`).
 //!
-//! Keeps the schema intentionally simple: a single `pmm_messages` table replaced atomically
-//! inside a transaction when the app closes with a non-empty [`ConversationMemory`]. Closing
-//! with an empty memory is a no-op so previously saved history is never wiped accidentally.
+//! Keeps the schema intentionally simple: `pmm_messages` and single-row `pmm_compression`
+//! replaced atomically inside a transaction when the app closes with a non-empty
+//! [`ConversationMemory`]. Closing with an empty memory is a no-op so previously saved
+//! history is never wiped accidentally.
 
 use crate::ai::endpoints::ollama::OllamaMessage;
 use crate::ai::pmm::memory::ConversationMemory;

@@ -375,13 +375,14 @@ impl<'a> MathParser<'a> {
                 }
             }
             if start == self.pos {
-                return self.bump().map(|c| c.to_string()).unwrap_or_default();
+                return match self.bump() {
+                    Some('|') => "‖".into(),
+                    Some(c) => c.to_string(),
+                    None => String::new(),
+                };
             }
             let cmd = &self.src[start..self.pos];
             return match cmd {
-                "{" => "{".into(),
-                "}" => "}".into(),
-                "|" => "‖".into(),
                 "langle" => "<".into(),
                 "rangle" => ">".into(),
                 "lfloor" => "[".into(),
@@ -466,7 +467,12 @@ impl<'a> MathParser<'a> {
                 "left" => {
                     let left = self.parse_delim_token();
                     let body = self.parse_seq(false, true);
-                    let right = if self.src[self.pos..].starts_with("\\right") {
+                    let right = if let Some(after) = self.src[self.pos..].strip_prefix("\\right")
+                        && !after
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic())
+                    {
                         self.pos += "\\right".len();
                         self.parse_delim_token()
                     } else {

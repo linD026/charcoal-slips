@@ -200,9 +200,10 @@ impl LatexWorkspaceIndex {
             let re = patterns();
             for (path, content) in tex_contents {
                 let mut line_char_offset = 0usize;
-                for (line_idx, raw_line) in content.lines().enumerate() {
+                for (line_idx, raw_line_full) in content.split_inclusive('\n').enumerate() {
+                    let raw_line = raw_line_full.trim_end_matches(['\r', '\n']);
                     let line_1based = (line_idx + 1) as u32;
-                    let line_chars = raw_line.chars().count();
+                    let raw_chars = raw_line_full.chars().count();
                     let code_line = strip_tex_comment(raw_line);
                     if !code_line.trim().is_empty()
                         && !re.macro_def.is_match(code_line)
@@ -217,23 +218,23 @@ impl LatexWorkspaceIndex {
                                     line_char_offset + code_line[..full.start()].chars().count();
                                 let c_end =
                                     line_char_offset + code_line[..full.end()].chars().count();
-                                *index
-                                    .ref_counts
-                                    .entry((SymbolKind::Macro, name.to_string()))
-                                    .or_insert(0) += 1;
-                                index
-                                    .refs_by_target
-                                    .entry((SymbolKind::Macro, name.to_string()))
-                                    .or_default()
-                                    .push(RefLocation {
-                                        file: path.clone(),
-                                        line: line_1based,
-                                        char_start: c_start,
-                                        snippet: snippet
-                                            .get_or_insert_with(|| trim_snippet(code_line))
-                                            .clone(),
-                                    });
                                 if let Some(pdata) = index.per_file.get_mut(&path) {
+                                    *pdata
+                                        .ref_counts
+                                        .entry((SymbolKind::Macro, name.to_string()))
+                                        .or_insert(0) += 1;
+                                    pdata
+                                        .ref_locations
+                                        .entry((SymbolKind::Macro, name.to_string()))
+                                        .or_default()
+                                        .push(RefLocation {
+                                            file: path.clone(),
+                                            line: line_1based,
+                                            char_start: c_start,
+                                            snippet: snippet
+                                                .get_or_insert_with(|| trim_snippet(code_line))
+                                                .clone(),
+                                        });
                                     pdata.tokens.push(TokenSpan {
                                         kind: SymbolKind::Macro,
                                         is_definition: false,
@@ -246,15 +247,13 @@ impl LatexWorkspaceIndex {
                             }
                         }
                     }
-                    line_char_offset += line_chars + 1;
+                    line_char_offset += raw_chars;
                 }
-            }
-            for locs in index.refs_by_target.values_mut() {
-                sort_refs_hierarchically(&index.working_dir, locs);
             }
             for pdata in index.per_file.values_mut() {
                 pdata.finalize_tokens();
             }
+            index.rebuild_lookups();
         }
 
         index
@@ -770,9 +769,10 @@ pub fn parse_single_tex_file(file: &Path, text: &str) -> FileSymbolData {
     let mut line_char_offset = 0usize;
     let mut active_caption: Option<String> = None;
 
-    for (line_idx, raw_line) in text.lines().enumerate() {
+    for (line_idx, raw_line_full) in text.split_inclusive('\n').enumerate() {
+        let raw_line = raw_line_full.trim_end_matches(['\r', '\n']);
         let line_1based = (line_idx + 1) as u32;
-        let line_chars = raw_line.chars().count();
+        let line_chars = raw_line_full.chars().count();
         let code_line = strip_tex_comment(raw_line);
 
         if !code_line.trim().is_empty() {
@@ -839,7 +839,7 @@ pub fn parse_single_tex_file(file: &Path, text: &str) -> FileSymbolData {
             }
 
             if !is_tex {
-                line_char_offset += line_chars + 1;
+                line_char_offset += line_chars;
                 continue;
             }
 
@@ -957,7 +957,7 @@ pub fn parse_single_tex_file(file: &Path, text: &str) -> FileSymbolData {
             }
         }
 
-        line_char_offset += line_chars + 1;
+        line_char_offset += line_chars;
     }
 
     data.finalize_tokens();
@@ -1001,14 +1001,7 @@ fn record_token(
 }
 
 fn trim_snippet(s: &str) -> String {
-    let trimmed = s.trim();
-    if trimmed.chars().count() <= 72 {
-        trimmed.to_string()
-    } else {
-        let mut out: String = trimmed.chars().take(71).collect();
-        out.push('…');
-        out
-    }
+    crate::text_diff::truncate_chars(s.trim(), 71)
 }
 
 /// Resolves relative image or `.tex` paths from `\includegraphics` or `\input` cleanly.
@@ -1045,7 +1038,7 @@ pub fn resolve_asset_path(
     None
 }
 
-fn strip_tex_comment(line: &str) -> &str {
+pub(crate) fn strip_tex_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'%' && !is_escaped_byte(bytes, i) {

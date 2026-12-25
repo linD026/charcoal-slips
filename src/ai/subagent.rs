@@ -5,7 +5,8 @@
 //! strictly stateless (never reading from or writing to PMM / `.ccslips/ccslips.db`).
 
 use crate::ai::agent::{
-    SharedDocIndex, assign_tool_call_ids, execute_common_tool, run_inference_turn,
+    SharedDocIndex, agent_char_budget, assign_tool_call_ids, execute_common_tool,
+    format_tool_detail, run_inference_turn,
 };
 use crate::ai::endpoints::{ActiveClient, EndpointCooldown, RetryPolicy};
 use crate::ai::pmm::context::AgentContext;
@@ -194,7 +195,7 @@ fn run_single_subagent(
     };
 
     let has_doc = ctx.doc_index.has_document();
-    let max_chars = config.num_ctx.saturating_mul(3).max(4096);
+    let max_chars = agent_char_budget(config);
     let sys_prompt = subagent_system_prompt(
         &task.name,
         task.role.as_deref(),
@@ -222,6 +223,7 @@ fn run_single_subagent(
             Some(tool_list.as_slice())
         };
 
+        let saw_delta = std::sync::atomic::AtomicBool::new(false);
         let turn_out = run_inference_turn(
             &client,
             &retry_policy,
@@ -230,9 +232,13 @@ fn run_single_subagent(
             &agent_ctx.messages,
             tools,
             turn_num,
-            is_last_turn || !has_doc,
+            is_last_turn,
             &mut usage,
-            |_t, _c| {},
+            |_t, _c| {
+                if !saw_delta.swap(true, Ordering::Relaxed) {
+                    set_status("Generating...".to_string(), None);
+                }
+            },
             |notice| {
                 let text = format!("Retrying ({}/{})...", notice.attempt, notice.max_attempts);
                 set_status(text, Some(notice));
@@ -256,6 +262,7 @@ fn run_single_subagent(
                 let mut assistant_msg = step_res.assistant_msg;
                 let call_ids = assign_tool_call_ids(
                     &mut assistant_msg,
+                    turn_num,
                     config.api_format == AiApiFormat::OpenAi,
                 );
                 let calls = assistant_msg.tool_calls.clone().unwrap_or_default();
@@ -304,24 +311,21 @@ fn run_single_subagent(
                     };
 
                     let tool_ms = tool_start.elapsed().as_millis() as u64;
-                    let combined_detail = if args_str.trim().is_empty() || args_str.trim() == "{}" {
-                        format!("Output:\n{}", result_text)
-                    } else {
-                        format!("Args: {}\n\nOutput:\n{}", args_str, result_text)
-                    };
+                    let combined_detail = format_tool_detail(&args_str, &result_text);
                     emit_step(
                         AgentStep::new(turn_num, AgentStepKind::Tool, name, combined_detail)
                             .with_previews(previews)
                             .with_metrics(tool_ms, 0, 0),
                         &usage,
                     );
-                    agent_ctx.push_tool_result(
+                    agent_ctx.push_tool_result_deferred(
                         name,
                         call_id.as_deref(),
                         result_text,
                         followup_prompt,
                     );
                 }
+                agent_ctx.trim_to_budget();
             }
             Err(err_msg) => {
                 final_text = err_msg;

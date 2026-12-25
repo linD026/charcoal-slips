@@ -68,13 +68,15 @@ impl AgentContext {
         self.trim_to_budget();
     }
 
-    /// Appends tool output and its optional follow-up guideline.
+    /// Appends tool output and its optional follow-up guideline without trimming mid-batch
+    /// (call [`Self::trim_to_budget`] once all sibling tool results for the turn are appended
+    /// so OpenAI `assistant.tool_calls` and `role: "tool"` pairs are never split).
     ///
     /// - When `tool_call_id` is `Some(id)` (OpenAI-compatible `/chat/completions`), emits a
     ///   `role: "tool"` message linked to that call ID.
     /// - When `tool_call_id` is `None` (native Ollama `/api/chat`), emits a single structured
     ///   `assistant` message without injecting a synthetic `user` turn.
-    pub fn push_tool_result(
+    pub fn push_tool_result_deferred(
         &mut self,
         tool_name: &str,
         tool_call_id: Option<&str>,
@@ -90,7 +92,6 @@ impl AgentContext {
             None => OllamaMessage::with_role_and_content("assistant", content),
         };
         self.messages.push(msg);
-        self.trim_to_budget();
     }
 
     pub fn push_user(&mut self, content: String) {
@@ -112,21 +113,39 @@ impl AgentContext {
         self.trim_to_budget();
     }
 
-    /// Drops oldest prior PMM messages first, then oldest intermediate tool messages after
-    /// `current_user_idx`, always preserving `system` (index `0`) and the current request.
+    /// Drops oldest prior PMM messages first, then oldest intermediate intra-run groups
+    /// after `current_user_idx` (keeping `assistant.tool_calls` paired with following
+    /// `role: "tool"` messages so OpenAI-compatible endpoints never receive orphaned replies).
     pub fn trim_to_budget(&mut self) {
-        while self.total_chars() > self.max_chars {
+        let mut total = self.total_chars();
+        while total > self.max_chars {
             if self.current_user_idx > 2 {
-                // Remove oldest PMM turn message while keeping the history header at index 1.
-                self.messages.remove(2);
+                let removed = self.messages.remove(2);
+                total = total.saturating_sub(message_chars(&removed));
                 self.current_user_idx -= 1;
             } else if self.current_user_idx == 2 {
-                // History header is the last pre-request message; drop it too.
-                self.messages.remove(1);
+                let removed = self.messages.remove(1);
+                total = total.saturating_sub(message_chars(&removed));
                 self.current_user_idx -= 1;
             } else if self.messages.len() > self.current_user_idx + 2 {
-                // Remove oldest intermediate intra-run message right after the current request.
-                self.messages.remove(self.current_user_idx + 1);
+                let start = self.current_user_idx + 1;
+                let mut end = start + 1;
+                // Keep an assistant tool-call turn grouped with all its immediate `role: "tool"` replies.
+                let has_tool_calls = self.messages[start]
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|c| !c.is_empty());
+                if has_tool_calls {
+                    while end < self.messages.len() && self.messages[end].role == "tool" {
+                        end += 1;
+                    }
+                }
+                if end >= self.messages.len() {
+                    break;
+                }
+                for removed in self.messages.drain(start..end) {
+                    total = total.saturating_sub(message_chars(&removed));
+                }
             } else {
                 break;
             }
@@ -134,12 +153,20 @@ impl AgentContext {
     }
 
     fn total_chars(&self) -> usize {
-        self.messages
-            .iter()
-            .filter_map(|m| m.content.as_deref())
-            .map(|c| c.chars().count())
-            .sum()
+        self.messages.iter().map(message_chars).sum()
     }
+}
+
+fn message_chars(msg: &OllamaMessage) -> usize {
+    let mut chars = msg.content.as_deref().map_or(0, |c| c.chars().count())
+        + msg.thinking.as_deref().map_or(0, |t| t.chars().count());
+    if let Some(ref calls) = msg.tool_calls {
+        for tc in calls {
+            chars += tc.function.name.chars().count()
+                + crate::ai::endpoints::ollama::json_value_approx_bytes(&tc.function.arguments);
+        }
+    }
+    chars
 }
 
 #[cfg(test)]
@@ -177,13 +204,14 @@ mod tests {
 
         let pad = "x".repeat(900);
         for i in 0..5 {
-            ctx.push_tool_result(
+            ctx.push_tool_result_deferred(
                 "grep_para",
                 None,
                 format!("tool output chunk {} {}", i, pad),
                 Some("proceed"),
             );
         }
+        ctx.trim_to_budget();
         assert_eq!(ctx.messages[0].content.as_deref(), Some("sys"));
         assert!(
             ctx.messages[ctx.current_user_idx]

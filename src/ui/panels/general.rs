@@ -309,10 +309,7 @@ impl CCslipsApp {
             let shared = self.editor.shared_buffer();
             pane.editor.attach_shared_buffer(shared);
             pane.file = Some(path);
-            pane.file_sync.last_disk_mtime = self.file_sync.last_disk_mtime;
-            pane.file_sync.last_disk_len = self.file_sync.last_disk_len;
-            pane.file_sync.last_disk_hash = self.file_sync.last_disk_hash;
-            pane.file_sync.saved_text_generation = self.file_sync.saved_text_generation;
+            pane.file_sync = self.file_sync.clone();
         } else {
             let content = match fs::read_to_string(&path) {
                 Ok(c) => c,
@@ -354,6 +351,45 @@ impl CCslipsApp {
             let Some(path) = pane.file.clone() else {
                 return false;
             };
+            // Check disk right before writing so General tabs never overwrite external edits.
+            match fs::metadata(&path) {
+                Ok(meta) => {
+                    let disk_changed = meta.modified().ok() != pane.file_sync.last_disk_mtime
+                        || meta.len() != pane.file_sync.last_disk_len;
+                    if disk_changed
+                        && let Ok(disk_text) = fs::read_to_string(&path)
+                        && crate::fileops::sync::hash_text(&disk_text)
+                            != pane.file_sync.last_disk_hash
+                    {
+                        let local_text = pane.editor.flat_text().to_string();
+                        if pane.is_dirty()
+                            && crate::fileops::sync::hash_text(&local_text)
+                                != crate::fileops::sync::hash_text(&disk_text)
+                        {
+                            let disk_hash = crate::fileops::sync::hash_text(&disk_text);
+                            pane.file_sync.populate_conflict_blocks(
+                                &local_text,
+                                &disk_text,
+                                disk_hash,
+                            );
+                            self.append_log(&format!(
+                                "[FILE] ⚠ Skipped General save (external conflict): {}",
+                                path.display()
+                            ));
+                            return false;
+                        }
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    pane.file_sync.external_state = crate::fileops::ExternalFileState::Deleted;
+                    self.append_log(&format!(
+                        "[FILE] ⚠ Skipped General save (file deleted): {}",
+                        path.display()
+                    ));
+                    return false;
+                }
+                Err(_) => {}
+            }
             if pane.file_sync.external_state != crate::fileops::ExternalFileState::Clean {
                 return false;
             }
@@ -896,12 +932,28 @@ impl CCslipsApp {
             return;
         };
         let editor_id = pane.editor_id();
-        let _ = render_conflict_bottom_bar(
+        let conflict_jump = render_conflict_bottom_bar(
             ui,
             egui::Id::new(("general_conflict_bar", pane.id)),
             &pane.file_sync,
             c_info,
         );
+        if let Some(target_idx) = conflict_jump {
+            let len = pane.file_sync.conflict_blocks.len();
+            if len > 0 {
+                let clamped = target_idx.min(len - 1);
+                pane.file_sync.active_conflict_idx = clamped;
+                let block = &pane.file_sync.conflict_blocks[clamped];
+                let local_text = pane.editor.flat_text().to_string();
+                if let Some((s, e)) = crate::text_diff::locate_text_block(
+                    &local_text,
+                    &block.local_text,
+                    block.start_char,
+                ) {
+                    pane.pending_jump = Some((s, e));
+                }
+            }
+        }
 
         if self.general_panel.focused_editor == FocusedEditor::General {
             vc_log = handle_vertical_edit_input_for(
@@ -937,6 +989,53 @@ impl CCslipsApp {
         if frame_res.height_changed {
             ctx.request_repaint();
         }
+        let mut applied_conflict = false;
+        if let Some(block_id) = frame_res.apply_conflict_id
+            && let Some(pos) = pane
+                .file_sync
+                .conflict_blocks
+                .iter()
+                .position(|b| b.id == block_id)
+        {
+            let block = pane.file_sync.conflict_blocks.remove(pos);
+            let local_text = pane.editor.flat_text().to_string();
+            if let Some((s, e)) = crate::text_diff::locate_text_block(
+                &local_text,
+                &block.local_text,
+                block.start_char,
+            ) {
+                let ins_chars = block.edited_text.chars().count();
+                pane.editor
+                    .replace_char_range(s, e, &block.edited_text, true);
+                pane.pending_jump = Some((s, s + ins_chars));
+                applied_conflict = true;
+                ctx.request_repaint();
+            } else {
+                pane.file_sync.conflict_blocks.insert(pos, block);
+            }
+        }
+        if let Some(block_id) = frame_res.discard_conflict_id {
+            pane.file_sync.conflict_blocks.retain(|b| b.id != block_id);
+            applied_conflict = true;
+        }
+        if applied_conflict {
+            if pane.file_sync.conflict_blocks.is_empty() {
+                if let Some(ref p) = pane.file
+                    && let Ok(meta) = fs::metadata(p)
+                {
+                    pane.file_sync.last_disk_mtime = meta.modified().ok();
+                    pane.file_sync.last_disk_len = meta.len();
+                    if let Ok(disk_now) = fs::read_to_string(p) {
+                        pane.file_sync.last_disk_hash = crate::fileops::sync::hash_text(&disk_now);
+                    }
+                }
+                pane.file_sync.clear_conflicts();
+            } else {
+                let max_idx = pane.file_sync.conflict_blocks.len() - 1;
+                pane.file_sync.active_conflict_idx =
+                    pane.file_sync.active_conflict_idx.min(max_idx);
+            }
+        }
         if frame_res.output.has_focus
             || frame_res.output.response.clicked()
             || frame_res.output.response.drag_started()
@@ -966,6 +1065,7 @@ impl CCslipsApp {
 
         if frame_res.output.changed {
             changed_for_search = true;
+            self.frame_was_edit = true;
             apply_sync_env_edits_for(&mut pane.editor, &frame_res.output);
         }
 

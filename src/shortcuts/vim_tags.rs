@@ -135,7 +135,10 @@ impl CCslipsApp {
         let Some(loc) = self.tag_stack.pop() else {
             return false;
         };
-        self.open_file(loc.file, true);
+        if !self.open_file(loc.file.clone(), true) {
+            self.tag_stack.push(loc);
+            return false;
+        }
         self.jump_request = Some((loc.char_idx, loc.char_idx));
         ctx.memory_mut(|m| m.request_focus(editor_id));
         true

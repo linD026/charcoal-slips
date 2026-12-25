@@ -93,21 +93,23 @@ impl CCslipsApp {
                 let mut filter_changed = false;
                 ui.horizontal(|ui| {
                     ui.label("Filter:");
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut filter_text)
-                            .hint_text("Search shortcuts (e.g. PDF, tag, Page, Save)...")
-                            .desired_width((ui.available_width() - 60.0).max(140.0)),
-                    );
-                    filter_changed |= resp.changed();
-                    if !filter_text.is_empty()
-                        && ui
-                            .small_button("×")
-                            .on_hover_text("Clear filter")
-                            .clicked()
-                    {
-                        filter_text.clear();
-                        filter_changed = true;
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !filter_text.is_empty()
+                            && ui
+                                .small_button("×")
+                                .on_hover_text("Clear filter")
+                                .clicked()
+                        {
+                            filter_text.clear();
+                            filter_changed = true;
+                        }
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut filter_text)
+                                .hint_text("Search shortcuts (e.g. PDF, tag, Page, Save)...")
+                                .desired_width(ui.available_width().max(120.0)),
+                        );
+                        filter_changed |= resp.changed();
+                    });
                 });
                 if filter_changed {
                     ctx.data_mut(|d| d.insert_temp(filter_id, filter_text.clone()));
@@ -346,6 +348,16 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("num_ctx").strong().code());
                             ui.label("; raw chat and DB stay intact).");
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("5.").strong());
+                            ui.label("Multi-Agent & Retries: For multi-paragraph tasks, the agent can fork parallel stateless workers via");
+                            ui.label(egui::RichText::new("fork_subagents").strong().code());
+                            ui.label("and report live status inside the inline");
+                            ui.label(egui::RichText::new("Subagents").strong().code());
+                            ui.label("panel (expand any row for output, steps, and folded Raw Messages; never enters PMM). Configure limits, shared retries, and expandable system prompts in");
+                            ui.label(egui::RichText::new("Settings -> AI").strong().code());
+                            ui.label(".");
+                        });
                     });
 
                     ui.add_space(12.0);
@@ -355,27 +367,35 @@ impl CCslipsApp {
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("1.").strong());
-                            ui.label("Paragraph Tools:");
+                            ui.label("Scoped Tools:");
                             ui.label(egui::RichText::new("list_paras").strong().code());
                             ui.label("and");
                             ui.label(egui::RichText::new("grep_para").strong().code());
-                            ui.label("work whenever a file is open (marking");
+                            ui.label("mark");
                             ui.label(egui::RichText::new("[SELECTED]").strong().code());
                             ui.label("or");
                             ui.label(egui::RichText::new("[CURSOR]").strong().code());
-                            ui.label(") and strip");
+                            ui.label("and strip");
                             ui.label(egui::RichText::new("%").strong().code());
-                            ui.label("comments automatically.");
+                            ui.label("comments;");
+                            ui.label(egui::RichText::new("fork_subagents").strong().code());
+                            ui.label("is MainOnly and");
+                            ui.label(egui::RichText::new("report_status").strong().code());
+                            ui.label("is SubagentOnly.");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("2.").strong());
                             ui.label("Tools Inspector: Click");
                             ui.label(egui::RichText::new("Tools").strong().code());
-                            ui.label("in the Chat bar to view each tool's compact guideline, follow-up prompt, and JSON schema.");
+                            ui.label("in the Chat bar to view each tool's");
+                            ui.label(egui::RichText::new("ToolScope").strong().code());
+                            ui.label("and");
+                            ui.label(egui::RichText::new("Stateless").strong().code());
+                            ui.label("badges, guideline, follow-up prompt, and JSON schema.");
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("3.").strong());
-                            ui.label("Debug Metadata: Expand");
+                            ui.label("Live Thinking, Retries & Debug Metadata: Live reasoning is bounded to a click-to-expand 5-line box; retry waits show a live countdown inline. Expand");
                             ui.label(egui::RichText::new("Steps & Debug Details").strong().code());
                             ui.label("for format, endpoint URL (click to copy),");
                             ui.label(egui::RichText::new("Think").strong().code());
@@ -451,12 +471,16 @@ impl CCslipsApp {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 ui.label("Name:");
-                                let field_w = (ui.available_width() - 52.0).max(160.0);
                                 let response = ui.add(
                                     egui::TextEdit::singleline(&mut self.file_op_input)
-                                        .desired_width(field_w),
+                                        .desired_width(ui.available_width().max(120.0)),
                                 );
-                                response.request_focus();
+                                if ui.memory(|m| m.focused().is_none()) {
+                                    response.request_focus();
+                                }
+                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    trigger_cancel = true;
+                                }
                                 if response.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                                 {

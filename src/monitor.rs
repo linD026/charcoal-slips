@@ -2,7 +2,7 @@
 //!
 //! Exposes the [`MonitoredResource`] trait and adapter wrappers so every
 //! caching/buffering subsystem in `ccslips` reports consistent metrics and
-//! supports one-click cleanup from `RightTab::Monitor` (`src/ui/right_panel.rs`).
+//! supports one-click cleanup from `RightTab::Monitor` (`src/ui/panels/right.rs`).
 //!
 //! Tracked subsystems and owning files:
 //! - Editor Buffer & Line Galleys (`src/editor/mod.rs`: `VirtualCodeEditor`)
@@ -10,10 +10,10 @@
 //! - BibTeX, Label & Intelligence Index (`src/autocomplete/mod.rs`: `WorkspaceIntelState`)
 //! - Vim Tag Stack (`src/shortcuts/vim_tags.rs`: `TagStack`)
 //! - External File Sync Snapshot & Conflict Blocks (`src/fileops/sync.rs`: `OpenFileSyncState`)
-//! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/search_window.rs`)
+//! - Editor Search Matches (`src/search/mod.rs`: `SearchState`, `src/ui/windows/search.rs`)
 //! - PDF Sync Text Search (`src/search/pdf_sync.rs`)
 //! - AI Chat Entries & PMM Memory (`src/ai/chat.rs`: `ChatState` in `CCslipsApp`)
-//! - PDF GPU Textures, Page Text/Link Metadata & Search (`src/pdf/state.rs`, `src/ui/pdf_panel.rs`)
+//! - PDF GPU Textures, Page Text/Link Metadata & Search (`src/pdf/state.rs`, `src/ui/panels/pdf.rs`)
 //! - SyncTeX Sidecar Cache (`src/pdf/state.rs`, `src/pdf/synctex.rs`)
 //! - Embedded PDFium Shared Library (`src/pdf/worker.rs`, `build.rs`)
 

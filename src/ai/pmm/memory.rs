@@ -105,6 +105,9 @@ pub struct ConversationMemory {
     compressed_summary: Option<String>,
     compressed_count: usize,
     compression_strategy: Option<String>,
+    /// Monotonic counter bumped on `clear()`, `reset_compression()`, or front-trimming so
+    /// stale background compression results are discarded instead of corrupting offsets.
+    generation: u64,
     pub max_messages: usize,
     pub max_chars: usize,
 }
@@ -122,9 +125,14 @@ impl ConversationMemory {
             compressed_summary: None,
             compressed_count: 0,
             compression_strategy: None,
+            generation: 0,
             max_messages: max_messages.max(2),
             max_chars: max_chars.max(1024),
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn update_limits(&mut self, max_messages: usize, max_chars: usize) {
@@ -220,12 +228,13 @@ impl ConversationMemory {
     /// Records a compressed summary covering `covered_count` leading messages.
     pub fn set_compression(&mut self, summary: String, covered_count: usize, strategy: &str) {
         let trimmed = summary.trim();
-        if trimmed.is_empty() {
+        let clamped = covered_count.min(self.messages.len());
+        if trimmed.is_empty() || clamped == 0 {
             self.reset_compression();
             return;
         }
         self.compressed_summary = Some(trimmed.to_string());
-        self.compressed_count = covered_count.min(self.messages.len());
+        self.compressed_count = clamped;
         self.compression_strategy = Some(strategy.to_string());
     }
 
@@ -234,6 +243,7 @@ impl ConversationMemory {
         self.compressed_summary = None;
         self.compressed_count = 0;
         self.compression_strategy = None;
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Clears all stored PMM history and compression state, shrinking backing storage.
@@ -252,13 +262,7 @@ impl ConversationMemory {
                 .as_ref()
                 .map_or(0, String::capacity);
         for m in &self.messages {
-            bytes += m.role.capacity();
-            if let Some(ref c) = m.content {
-                bytes += c.capacity();
-            }
-            if let Some(ref t) = m.thinking {
-                bytes += t.capacity();
-            }
+            bytes += m.approx_bytes();
         }
         bytes
     }
@@ -276,17 +280,26 @@ impl ConversationMemory {
 
     /// Drops the oldest message(s) until both `max_messages` and `max_chars` are satisfied.
     fn trim(&mut self) {
+        let mut trimmed = false;
         while self.messages.len() > self.max_messages {
             self.messages.remove(0);
             self.compressed_count = self.compressed_count.saturating_sub(1);
+            trimmed = true;
         }
-        while self.total_chars() > self.max_chars && !self.uncompressed_messages().is_empty() {
+        let mut total = self.total_chars();
+        while total > self.max_chars && !self.uncompressed_messages().is_empty() {
             let drop_idx = self.compressed_count();
             if drop_idx < self.messages.len() {
-                self.messages.remove(drop_idx);
+                let removed = self.messages.remove(drop_idx);
+                total = total
+                    .saturating_sub(removed.content.as_deref().map_or(0, |c| c.chars().count()));
+                trimmed = true;
             } else {
                 break;
             }
+        }
+        if trimmed {
+            self.generation = self.generation.wrapping_add(1);
         }
     }
 }
