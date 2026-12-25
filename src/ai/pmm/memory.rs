@@ -165,6 +165,22 @@ impl ConversationMemory {
         &self.messages[start..]
     }
 
+    /// Restores raw messages and an optional compression checkpoint together before trimming
+    /// so already-compressed rows are not prematurely counted against `max_chars`.
+    pub fn restore_with_compression(
+        &mut self,
+        messages: Vec<OllamaMessage>,
+        compression: Option<(String, usize, String)>,
+    ) {
+        self.messages = messages;
+        if let Some((summary, covered, strategy)) = compression {
+            self.set_compression(summary, covered, &strategy);
+        } else {
+            self.reset_compression();
+        }
+        self.trim();
+    }
+
     pub fn push_message(&mut self, msg: OllamaMessage) {
         self.messages.push(msg);
         self.trim();

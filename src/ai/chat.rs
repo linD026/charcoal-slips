@@ -345,13 +345,16 @@ impl ChatState {
     }
 
     /// Computes estimated per-category context usage against `config.num_ctx`.
+    ///
+    /// Only counts `Tool` step tokens from currently `Running` entries because completed
+    /// prior turns' tool outputs are kept only in debug UI and never re-sent in PMM.
     pub fn context_usage(&self, config: &AiConfig) -> ContextUsageBreakdown {
         let sys_prompt = build_chat_system_prompt(&config.system_prompt, None, false);
         let sys_tools = tool_guidelines_block();
         let tool_tokens: usize = self
             .entries
             .iter()
-            .filter(|e| e.in_memory)
+            .filter(|e| e.status == AiStatus::Running)
             .flat_map(|e| e.steps.iter())
             .filter(|s| s.kind == crate::ai::AgentStepKind::Tool)
             .map(|s| estimate_tokens(&s.detail))

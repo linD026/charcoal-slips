@@ -111,24 +111,29 @@ pub fn load_pmm(db_path: &Path, memory: &mut ConversationMemory) -> Result<usize
         })
         .map_err(|e| format!("Failed to query PMM messages: {}", e))?;
 
-    let mut count = 0usize;
+    let mut messages = Vec::new();
     for row in rows {
-        let msg = row.map_err(|e| format!("Failed to decode PMM row: {}", e))?;
-        memory.push_message(msg);
-        count += 1;
+        messages.push(row.map_err(|e| format!("Failed to decode PMM row: {}", e))?);
     }
+    let count = messages.len();
 
-    let comp: Option<(String, i64, String)> = conn
-        .query_row(
-            "SELECT summary, compressed_count, strategy FROM pmm_compression WHERE id = 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .ok();
-    if let Some((summary, covered, strategy)) = comp {
-        memory.set_compression(summary, covered.max(0) as usize, &strategy);
-    }
+    let comp = match conn.query_row(
+        "SELECT summary, compressed_count, strategy FROM pmm_compression WHERE id = 1",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?.max(0) as usize,
+                row.get::<_, String>(2)?,
+            ))
+        },
+    ) {
+        Ok(row) => Some(row),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(err) => return Err(format!("Failed to query PMM compression: {}", err)),
+    };
 
+    memory.restore_with_compression(messages, comp);
     Ok(count)
 }
 
@@ -182,6 +187,18 @@ mod tests {
         assert_eq!(restored.messages()[0].content.as_deref(), Some("Hello"));
         assert_eq!(restored.messages()[1].role, "assistant");
         assert_eq!(restored.messages()[1].content.as_deref(), Some("Hi there!"));
+
+        // Verify loading does not prematurely drop compressed rows that exceed max_chars.
+        let mut big_mem = ConversationMemory::new(10, 4096);
+        big_mem.push_turn("x".repeat(900), "y".repeat(900));
+        big_mem.set_compression("compact".into(), 2, "hybrid-llm");
+        save_pmm_if_non_empty(&db_path, &big_mem).unwrap();
+
+        let mut tight = ConversationMemory::new(10, 1024);
+        assert_eq!(load_pmm(&db_path, &mut tight).unwrap(), 2);
+        assert_eq!(tight.len(), 2);
+        assert_eq!(tight.compressed_count(), 2);
+        assert_eq!(tight.compressed_summary(), Some("compact"));
 
         assert_eq!(clear_pmm(&db_path).unwrap(), 2);
         let mut after_clear = ConversationMemory::new(10, 4096);
