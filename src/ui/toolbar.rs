@@ -293,7 +293,8 @@ impl CCslipsApp {
             .on_hover_text("Search in PDF (Ctrl+F while hovering PDF)")
             .clicked()
         {
-            self.config.ui.show_pdf_panel = true;
+            self.config.ui.show_general_panel = true;
+            self.general_panel.active_idx = 0;
             self.pdf_state.search_open = !self.pdf_state.search_open;
             if self.pdf_state.search_open {
                 self.pdf_state.focus_search_input = true;
@@ -313,6 +314,17 @@ impl CCslipsApp {
             && let Some(ref p) = self.pdf_state.doc_path
         {
             let _ = open::that(p);
+        }
+
+        ui.separator();
+
+        let can_swap = self.general_panel.active_editor_tab_idx().is_some();
+        if ui
+            .add_enabled(can_swap, egui::Button::new("<-> Swap"))
+            .on_hover_text("Swap Central editor file with active General Editor tab")
+            .clicked()
+        {
+            self.swap_central_and_general_editor();
         }
     }
 }

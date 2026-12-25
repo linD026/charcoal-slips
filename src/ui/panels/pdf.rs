@@ -8,10 +8,7 @@ use crate::CCslipsApp;
 use crate::pdf::BuildStatus;
 use crate::pdf::transform::{PageTransform, PdfPoint, quantize_scale};
 use crate::pdf::worker::LinkTarget;
-use crate::ui::panels::{
-    FoldStripButton, PanelSide, cycle_match_index, render_collapsible_side_panel,
-    render_match_navigator,
-};
+use crate::ui::panels::{cycle_match_index, render_match_navigator};
 use eframe::egui;
 use std::path::Path;
 
@@ -32,60 +29,18 @@ struct PageLayout {
 }
 
 impl CCslipsApp {
-    /// Polls the PDF worker, draws the collapsible PDF `SidePanel` (or slim `📄` strip when
-    /// folded), and tracks hover/focus state for context-aware `Ctrl+F` and `Ctrl+C` routing.
-    pub fn render_pdf_panel(&mut self, ctx: &egui::Context) {
-        self.pdf_state.poll_worker(ctx);
-
-        let mut is_open = self.config.ui.show_pdf_panel;
-        let mut width = self.config.ui.pdf_panel_width;
-        let strip = [FoldStripButton {
-            icon: "📄",
-            tooltip: "PDF Preview",
-            active: false,
-        }];
-
-        // Rendered after `right_panel` so `egui` places it immediately to the left of `right_panel`.
-        let res = render_collapsible_side_panel(
-            ctx,
-            "pdf_panel",
-            PanelSide::Right,
-            "📄 PDF",
-            &mut is_open,
-            &mut width,
-            240.0,
-            &strip,
-            |_ui| {},
-            |ui| {
-                self.render_pdf_search_bar(ui);
-                self.render_pdf_status_banners(ui);
-                self.render_pdf_viewport(ui);
-            },
-        );
-
-        self.config.ui.show_pdf_panel = is_open;
-        self.config.ui.pdf_panel_width = width;
-        if res.toggled {
-            self.editor.center_on_cursor();
-            self.save_config();
-        }
-
-        self.pdf_panel_hovered = is_open
-            && (res.response.hovered()
-                || ctx.input(|i| {
-                    i.pointer
-                        .hover_pos()
-                        .is_some_and(|p| res.response.rect.contains(p))
-                }));
-        if !is_open {
-            self.pdf_search_has_focus = false;
-        }
+    /// Renders the PDF tab body (search bar, status banners, and virtualized viewport)
+    /// inside the General Panel.
+    pub fn render_pdf_tab_body(&mut self, ui: &mut egui::Ui) {
+        self.render_pdf_search_bar(ui);
+        self.render_pdf_status_banners(ui);
+        self.render_pdf_viewport(ui);
     }
 
     /// Renders the inline PDF search bar when active (`Ctrl+F` or global toolbar 🔍).
     fn render_pdf_search_bar(&mut self, ui: &mut egui::Ui) {
         if !self.pdf_state.search_open {
-            self.pdf_search_has_focus = false;
+            self.general_panel.pdf_search_has_focus = false;
             return;
         }
 
@@ -100,7 +55,7 @@ impl CCslipsApp {
                 edit_resp.request_focus();
                 self.pdf_state.focus_search_input = false;
             }
-            self.pdf_search_has_focus = edit_resp.has_focus();
+            self.general_panel.pdf_search_has_focus = edit_resp.has_focus();
 
             if self.pdf_state.search_query != self.pdf_state.last_searched_query {
                 self.pdf_state.trigger_search();
@@ -605,7 +560,8 @@ impl CCslipsApp {
             .ctx()
             .memory(|m| m.has_focus(egui::Id::new("latex_editor")));
         if self.pdf_state.metadata_cache.selection.is_some()
-            && (self.pdf_panel_hovered || !editor_has_focus)
+            && self.general_panel.is_pdf_active()
+            && (self.general_panel.panel_hovered || !editor_has_focus)
             && ui.ctx().input_mut(|i| i.consume_shortcut(&copy_shortcut))
         {
             let text = self.pdf_state.selected_text();

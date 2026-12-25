@@ -190,8 +190,8 @@ fn default_true() -> bool {
     true
 }
 
-/// Preserves backward compatibility with legacy configs missing `pdf_panel_width`.
-fn default_pdf_panel_width() -> f32 {
+/// Default width for the middle-right general panel when omitted from config JSON.
+fn default_general_panel_width() -> f32 {
     420.0
 }
 
@@ -199,14 +199,14 @@ fn default_pdf_panel_width() -> f32 {
 pub struct UiConfig {
     pub left_panel_width: f32,
     pub right_panel_width: f32,
-    #[serde(default = "default_pdf_panel_width")]
-    pub pdf_panel_width: f32,
+    #[serde(default = "default_general_panel_width")]
+    pub general_panel_width: f32,
     #[serde(default = "default_true")]
     pub show_left_panel: bool,
     #[serde(default = "default_true")]
     pub show_right_panel: bool,
     #[serde(default = "default_true")]
-    pub show_pdf_panel: bool,
+    pub show_general_panel: bool,
     pub zoom_factor: f32,
     pub dark_mode: bool,
     pub light_theme: ThemeConfig,
@@ -618,10 +618,10 @@ impl Default for CCslipsConfig {
             ui: UiConfig {
                 left_panel_width: 200.0,
                 right_panel_width: 320.0,
-                pdf_panel_width: default_pdf_panel_width(),
+                general_panel_width: default_general_panel_width(),
                 show_left_panel: default_true(),
                 show_right_panel: default_true(),
-                show_pdf_panel: default_true(),
+                show_general_panel: default_true(),
                 zoom_factor: 1.0,
                 dark_mode: true,
                 light_theme: default_light_theme,
@@ -766,10 +766,10 @@ impl CCslipsApp {
                     self.config.editor.last_opened_file = last_file;
                     self.config.ui.left_panel_width = ui_state.left_panel_width;
                     self.config.ui.right_panel_width = ui_state.right_panel_width;
-                    self.config.ui.pdf_panel_width = ui_state.pdf_panel_width;
+                    self.config.ui.general_panel_width = ui_state.general_panel_width;
                     self.config.ui.show_left_panel = ui_state.show_left_panel;
                     self.config.ui.show_right_panel = ui_state.show_right_panel;
-                    self.config.ui.show_pdf_panel = ui_state.show_pdf_panel;
+                    self.config.ui.show_general_panel = ui_state.show_general_panel;
                     self.config.ui.zoom_factor = ui_state.zoom_factor;
                     self.config.ui.dark_mode = ui_state.dark_mode;
                 }

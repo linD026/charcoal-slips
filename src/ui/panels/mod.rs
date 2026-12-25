@@ -5,6 +5,8 @@
 //! `right_panel`, and `pdf_panel`.
 
 pub mod central;
+pub mod document_pane;
+pub mod general;
 pub mod left;
 pub mod pdf;
 pub mod right;

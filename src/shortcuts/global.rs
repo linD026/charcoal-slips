@@ -3,6 +3,7 @@
 use crate::CCslipsApp;
 use crate::pdf::BuildStatus;
 use crate::shortcuts::AppAction;
+use crate::ui::panels::general::FocusedEditor;
 use eframe::egui;
 
 impl CCslipsApp {
@@ -14,6 +15,12 @@ impl CCslipsApp {
     ) {
         match action {
             AppAction::SaveFile => {
+                if self.general_panel.focused_editor == FocusedEditor::General
+                    && let Some(tab_idx) = self.general_panel.active_editor_tab_idx()
+                {
+                    self.save_general_editor_at(tab_idx);
+                    return;
+                }
                 // Save exactly once even if `execute_build` skips saving (busy/empty command/setting off).
                 if self.pdf_state.build_status == BuildStatus::Compiling
                     || !self.config.build.auto_save_before_build
@@ -27,7 +34,11 @@ impl CCslipsApp {
                 self.reload_built_pdf(ctx);
             }
             AppAction::CloseWindowOrFile => {
-                if self.current_file.is_some() {
+                if self.general_panel.focused_editor == FocusedEditor::General
+                    && let Some(tab_idx) = self.general_panel.active_editor_tab_idx()
+                {
+                    self.close_general_tab(tab_idx);
+                } else if self.current_file.is_some() {
                     if self.close_file() {
                         ctx.memory_mut(|mem| mem.surrender_focus(editor_id));
                     }

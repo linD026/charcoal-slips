@@ -78,8 +78,7 @@ pub struct CCslipsApp {
     pub jump_request: Option<(usize, usize)>,
 
     pub pdf_state: PdfViewerState,
-    pub pdf_panel_hovered: bool,
-    pub pdf_search_has_focus: bool,
+    pub general_panel: ui::panels::general::GeneralPanelState,
 
     pub workspace_intel: WorkspaceIntelState,
     pub active_menu: Option<CompletionMenuState>,
@@ -157,8 +156,7 @@ impl CCslipsApp {
             rx_build,
             jump_request: None,
             pdf_state: PdfViewerState::new(),
-            pdf_panel_hovered: false,
-            pdf_search_has_focus: false,
+            general_panel: ui::panels::general::GeneralPanelState::new(),
             active_menu: None,
             dismissed_prefix: None,
             hover_card: None,
@@ -358,8 +356,8 @@ impl eframe::App for CCslipsApp {
             self.render_right_panel(ctx);
         }
         {
-            let _g = crate::perf_scope!("panel.pdf");
-            self.render_pdf_panel(ctx);
+            let _g = crate::perf_scope!("panel.general");
+            self.render_general_panel(ctx);
         }
         self.render_central_panel(ctx);
 

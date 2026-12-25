@@ -449,7 +449,7 @@ fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
             ui.label("Panels Open:");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut draft.ui.show_left_panel, "Workspace");
-                ui.checkbox(&mut draft.ui.show_pdf_panel, "PDF");
+                ui.checkbox(&mut draft.ui.show_general_panel, "General");
                 ui.checkbox(&mut draft.ui.show_right_panel, "Tools");
             });
             ui.end_row();
@@ -460,9 +460,10 @@ fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
                 ui.add(
                     egui::DragValue::new(&mut draft.ui.left_panel_width).clamp_range(140.0..=600.0),
                 );
-                ui.label("PDF:");
+                ui.label("Gen:");
                 ui.add(
-                    egui::DragValue::new(&mut draft.ui.pdf_panel_width).clamp_range(200.0..=1000.0),
+                    egui::DragValue::new(&mut draft.ui.general_panel_width)
+                        .clamp_range(200.0..=1000.0),
                 );
                 ui.label("R:");
                 ui.add(

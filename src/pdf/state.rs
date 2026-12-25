@@ -880,15 +880,15 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("show_right_panel");
-        val["ui"].as_object_mut().unwrap().remove("show_pdf_panel");
-        val["ui"].as_object_mut().unwrap().remove("pdf_panel_width");
+        val["ui"].as_object_mut().unwrap().remove("show_general_panel");
+        val["ui"].as_object_mut().unwrap().remove("general_panel_width");
 
         let parsed: crate::config::CCslipsConfig = serde_json::from_value(val).unwrap();
         assert_eq!(parsed.build.pdf_path.as_deref(), Some("main.pdf"));
         assert!(parsed.ui.show_left_panel);
         assert!(parsed.ui.show_right_panel);
-        assert!(parsed.ui.show_pdf_panel);
-        assert!((parsed.ui.pdf_panel_width - 420.0).abs() < 1e-4);
+        assert!(parsed.ui.show_general_panel);
+        assert!((parsed.ui.general_panel_width - 420.0).abs() < 1e-4);
     }
 
     #[test]

@@ -5,7 +5,8 @@
 ## Architecture & Modules
 
 - **`src/editor/mod.rs`:**
-  - Owns `rope: ropey::Rope`, selection `(anchor_char, head_char)`, `lines: Vec<CachedLine>`, coalesced undo/redo history (`500 ms` window for single non-whitespace character inserts), monotonic `text_generation: u64`, `inline_spacers: Vec<(usize, f32)>`, and an on-demand `cached_flat_text: Option<String>`.
+  - Owns `buffer: Rc<RefCell<SharedBuffer>>` (sharing `rope: ropey::Rope`, undo/redo history, `cached_flat_text`, `text_generation`, and `dirty_log` across split-view panes), per-pane selection `(anchor_char, head_char)`, `lines: Vec<CachedLine>`, `inline_spacers: Vec<(usize, f32)>`, and a pane-local `local_flat_cache`.
+  - Split-view panes share a `SharedBuffer` via `shared_buffer()` / `attach_shared_buffer()` and reconcile changes lazily via `sync_from_shared()` while preserving independent cursors, scroll offsets (`(editor_id, "virtual_scroll")`), and wrap-width galley caches.
   - `CachedLine` stores `(start_state: LexerState, end_state: LexerState, galley: Option<Arc<egui::Galley>>)`.
   - `propagate_states_from(start_line)` propagates multi-line lexer states (`InlineMath`, `DisplayMath`, `VerbatimBlock`, `LabelBody`) forward and clears `galley = None` on dirty lines without shaping off-screen lines.
   - Bounded language helpers (`find_matching_brackets`, `get_sync_env_edits`, `current_line_prefix`, `token_end_from`) read directly from `rope` without full-buffer string copies.

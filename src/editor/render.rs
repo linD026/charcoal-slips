@@ -74,6 +74,7 @@ impl VirtualCodeEditor {
 
         let avail_w = ui.available_width();
         let wrap_width = (avail_w - gutter_width - 12.0).max(80.0);
+        self.sync_from_shared();
         self.sync_style(
             font_size,
             pixels_per_point,
@@ -92,7 +93,7 @@ impl VirtualCodeEditor {
         let mut output_opt: Option<VirtualEditorOutput> = None;
 
         let mut scroll_area = egui::ScrollArea::vertical()
-            .id_source("editor_virtual_scroll")
+            .id_source((editor_id, "virtual_scroll"))
             .auto_shrink([false, false]);
         let mut recenter_after_layout = false;
         if let Some((target_char, Some(egui::Align::Center))) = self.pending_scroll_char {

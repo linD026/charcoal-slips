@@ -327,43 +327,46 @@ impl VirtualCodeEditor {
     }
 
     pub(crate) fn prev_word_boundary(&self, char_idx: usize) -> usize {
-        let mut idx = char_idx.min(self.len_chars());
-        while idx > 0 && !is_word_char(self.rope.char(idx - 1)) {
+        let buf = self.buffer.borrow();
+        let mut idx = char_idx.min(buf.rope.len_chars());
+        while idx > 0 && !is_word_char(buf.rope.char(idx - 1)) {
             idx -= 1;
         }
-        while idx > 0 && is_word_char(self.rope.char(idx - 1)) {
+        while idx > 0 && is_word_char(buf.rope.char(idx - 1)) {
             idx -= 1;
         }
         idx
     }
 
     pub(crate) fn next_word_boundary(&self, char_idx: usize) -> usize {
-        let total = self.len_chars();
+        let buf = self.buffer.borrow();
+        let total = buf.rope.len_chars();
         let mut idx = char_idx.min(total);
-        while idx < total && !is_word_char(self.rope.char(idx)) {
+        while idx < total && !is_word_char(buf.rope.char(idx)) {
             idx += 1;
         }
-        while idx < total && is_word_char(self.rope.char(idx)) {
+        while idx < total && is_word_char(buf.rope.char(idx)) {
             idx += 1;
         }
         idx
     }
 
     pub(crate) fn word_bounds_at(&self, char_idx: usize) -> (usize, usize) {
-        let total = self.len_chars();
+        let buf = self.buffer.borrow();
+        let total = buf.rope.len_chars();
         if total == 0 {
             return (0, 0);
         }
         let idx = char_idx.min(total.saturating_sub(1));
-        if !is_word_char(self.rope.char(idx)) {
+        if !is_word_char(buf.rope.char(idx)) {
             return (idx, (idx + 1).min(total));
         }
         let mut start = idx;
-        while start > 0 && is_word_char(self.rope.char(start - 1)) {
+        while start > 0 && is_word_char(buf.rope.char(start - 1)) {
             start -= 1;
         }
         let mut end = idx + 1;
-        while end < total && is_word_char(self.rope.char(end)) {
+        while end < total && is_word_char(buf.rope.char(end)) {
             end += 1;
         }
         (start, end)

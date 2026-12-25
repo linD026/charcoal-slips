@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 // Action enum to handle right-clicks and regular clicks
 pub enum TreeAction {
     OpenFile(PathBuf),
+    OpenInMarkdown(PathBuf),
+    OpenInGeneralEditor(PathBuf),
     CreateFile(PathBuf),
     CreateDir(PathBuf),
     Delete(HashSet<PathBuf>),
@@ -70,6 +72,15 @@ pub fn render_dir_tree(
             }
 
             response.context_menu(|ui| {
+                if ui.button("📄 Open in General Editor").clicked() {
+                    action = Some(TreeAction::OpenInGeneralEditor(f.clone()));
+                    ui.close_menu();
+                }
+                if ui.button("📝 Open in Markdown Preview").clicked() {
+                    action = Some(TreeAction::OpenInMarkdown(f.clone()));
+                    ui.close_menu();
+                }
+                ui.separator();
                 if ui.button("🗑 Delete File").clicked() {
                     let mut set = HashSet::new();
                     set.insert(f.clone());
@@ -119,7 +130,21 @@ impl CCslipsApp {
                     ) {
                         match action {
                             TreeAction::OpenFile(path) => {
-                                self.open_file(path, false);
+                                let is_md = path
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+                                if is_md {
+                                    self.open_markdown_in_general(path);
+                                } else {
+                                    self.open_file(path, false);
+                                }
+                            }
+                            TreeAction::OpenInMarkdown(path) => {
+                                self.open_markdown_in_general(path);
+                            }
+                            TreeAction::OpenInGeneralEditor(path) => {
+                                self.open_editor_in_general(path);
                             }
                             TreeAction::CreateFile(path) => {
                                 self.active_file_op = FileOperation::CreateFile(path);

@@ -6,7 +6,10 @@ use eframe::egui;
 
 impl CCslipsApp {
     pub(crate) fn handle_toggle_search_shortcut(&mut self) {
-        if self.config.ui.show_pdf_panel && (self.pdf_panel_hovered || self.pdf_search_has_focus) {
+        let pdf_targeted = self.config.ui.show_general_panel
+            && self.general_panel.is_pdf_active()
+            && (self.general_panel.panel_hovered || self.general_panel.pdf_search_has_focus);
+        if pdf_targeted {
             self.pdf_state.search_open = true;
             self.pdf_state.focus_search_input = true;
         } else {
@@ -25,9 +28,11 @@ impl CCslipsApp {
         ctx: &egui::Context,
         editor_id: egui::Id,
     ) {
-        if self.pdf_state.search_open
-            && (self.pdf_panel_hovered || self.pdf_search_has_focus || !self.search_state.is_active)
-        {
+        let pdf_targeted = self.general_panel.is_pdf_active()
+            && (self.general_panel.panel_hovered
+                || self.general_panel.pdf_search_has_focus
+                || !self.search_state.is_active);
+        if self.pdf_state.search_open && pdf_targeted {
             if self.shortcuts.check_action(ctx, AppAction::AbortOrClose) {
                 self.pdf_state.search_open = false;
                 self.pdf_state.metadata_cache.search_matches.clear();
