@@ -3,12 +3,13 @@
 //! Supports headings (`#`–`######`), fenced code blocks, display math (`$$...$$`,
 //! `\[...\]`) and inline math (`$...$`), recursive/nested blockquotes (`>`, `>>`),
 //! nested unordered (`-`, `*`, `+`) and ordered (`1.`, `1)`) lists with painted
-//! vector bullets, task checkboxes (`[ ]`/`[x]`), horizontal rules, and inline
-//! `**bold**`, `*italic*`, `` `code` ``, and `~~strikethrough~~` spans without
-//! external dependencies.
+//! vector bullets, task checkboxes (`[ ]`/`[x]`), GFM pipe tables (`| h | ... |`),
+//! horizontal rules, and inline `**bold**`, `*italic*`, `` `code` ``, and
+//! `~~strikethrough~~` spans without external dependencies.
 
 use eframe::egui;
 use eframe::egui::text::LayoutJob;
+use std::borrow::Cow;
 
 /// Maximum blockquote recursion depth to guard against pathological input.
 const MAX_QUOTE_DEPTH: usize = 6;
@@ -52,6 +53,316 @@ struct ParsedListItem<'a> {
     indent_spaces: usize,
     marker: ListMarker<'a>,
     text: &'a str,
+}
+
+/// Column horizontal alignment declared by a GFM table delimiter row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Parsed GFM pipe table ready for wrapped column rendering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedTable<'a> {
+    headers: Vec<Cow<'a, str>>,
+    alignments: Vec<TableAlign>,
+    rows: Vec<Vec<Cow<'a, str>>>,
+}
+
+/// Splits one GFM table row into trimmed cells, preserving `\|` and pipes inside `` `...` ``.
+fn split_table_row(raw: &str) -> Vec<Cow<'_, str>> {
+    fn push_cell<'a>(out: &mut Vec<Cow<'a, str>>, slice: &'a str) {
+        let trimmed = slice.trim();
+        if trimmed.contains("\\|") {
+            out.push(Cow::Owned(trimmed.replace("\\|", "|")));
+        } else {
+            out.push(Cow::Borrowed(trimmed));
+        }
+    }
+
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix('|') {
+        s = rest;
+    }
+    if s.ends_with('|') && !s.ends_with("\\|") {
+        s = &s[..s.len() - 1];
+    }
+
+    let mut cells = Vec::new();
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    let mut in_code = false;
+
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'|' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'|' && !in_code {
+            push_cell(&mut cells, &s[start..i]);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    push_cell(&mut cells, &s[start..]);
+    cells
+}
+
+/// Parses a GFM table delimiter row (e.g., `|---|:---:|---:|`), returning column alignments.
+fn parse_table_delimiter_row(raw: &str) -> Option<Vec<TableAlign>> {
+    let trimmed = raw.trim();
+    if !trimmed.contains('|') && !trimmed.contains('-') {
+        return None;
+    }
+    let cells = split_table_row(trimmed);
+    if cells.is_empty() {
+        return None;
+    }
+    let mut aligns = Vec::with_capacity(cells.len());
+    for cell in cells {
+        let c = cell.trim();
+        if c.is_empty() {
+            return None;
+        }
+        let left = c.starts_with(':');
+        let right = c.ends_with(':');
+        let inner = c
+            .strip_prefix(':')
+            .unwrap_or(c)
+            .strip_suffix(':')
+            .unwrap_or(c.strip_prefix(':').unwrap_or(c));
+        if inner.is_empty() || !inner.bytes().all(|b| b == b'-') {
+            return None;
+        }
+        let align = match (left, right) {
+            (true, true) => TableAlign::Center,
+            (false, true) => TableAlign::Right,
+            _ => TableAlign::Left,
+        };
+        aligns.push(align);
+    }
+    Some(aligns)
+}
+
+/// Attempts to parse a GFM table starting at `lines[*idx]`, advancing `*idx` past all rows.
+fn consume_table<'a>(lines: &[&'a str], idx: &mut usize) -> Option<ParsedTable<'a>> {
+    if *idx + 1 >= lines.len() {
+        return None;
+    }
+    let header_line = lines[*idx].trim();
+    if !header_line.contains('|') {
+        return None;
+    }
+    let alignments = parse_table_delimiter_row(lines[*idx + 1])?;
+    let mut headers = split_table_row(header_line);
+    if headers.is_empty() || headers.len() != alignments.len() {
+        return None;
+    }
+
+    let col_count = alignments.len();
+    headers.truncate(col_count);
+    *idx += 2;
+
+    let mut rows = Vec::new();
+    while *idx < lines.len() {
+        let line = lines[*idx].trim();
+        if line.is_empty() || !line.contains('|') {
+            break;
+        }
+        let mut cells = split_table_row(line);
+        cells.resize_with(col_count, || Cow::Borrowed(""));
+        rows.push(cells);
+        *idx += 1;
+    }
+
+    Some(ParsedTable {
+        headers,
+        alignments,
+        rows,
+    })
+}
+
+/// Computes bounded column widths summing to `avail_w`, weighted by `sqrt(max_chars)`.
+fn compute_table_col_widths(table: &ParsedTable<'_>, avail_w: f32, min_col_w: f32) -> Vec<f32> {
+    let cols = table.alignments.len();
+    let mut weights = Vec::with_capacity(cols);
+    for c in 0..cols {
+        let mut max_chars = table.headers.get(c).map_or(1, |h| h.chars().count().max(1));
+        for row in &table.rows {
+            if let Some(cell) = row.get(c) {
+                max_chars = max_chars.max(cell.chars().count());
+            }
+        }
+        // Square-root weighting gives prose columns room to breathe without starving short label columns.
+        weights.push((max_chars as f32).sqrt().max(2.0));
+    }
+    let total_w: f32 = weights.iter().sum();
+    let mut widths: Vec<f32> = weights
+        .into_iter()
+        .map(|w| (avail_w * (w / total_w)).max(min_col_w))
+        .collect();
+
+    // Scale down excess above `min_col_w` so columns fit `avail_w` whenever mathematically possible.
+    let min_total = min_col_w * cols as f32;
+    let sum: f32 = widths.iter().sum();
+    if avail_w > min_total && sum > avail_w {
+        let excess_avail = avail_w - min_total;
+        let excess_cur = sum - min_total;
+        if excess_cur > 0.0 {
+            for w in &mut widths {
+                *w = min_col_w + (*w - min_col_w) * (excess_avail / excess_cur);
+            }
+        }
+    }
+    widths
+}
+
+/// Renders one row of a GFM table with exact column widths, alignment, dividers, and striping.
+#[allow(clippy::too_many_arguments)]
+fn render_table_row(
+    ui: &mut egui::Ui,
+    cells: &[Cow<'_, str>],
+    col_widths: &[f32],
+    alignments: &[TableAlign],
+    bg: Option<egui::Color32>,
+    style: &MarkdownStyle,
+    cell_font_size: f32,
+    is_header: bool,
+) {
+    let pad_x = 8.0;
+    let pad_y = 5.0;
+    let total_w: f32 = col_widths.iter().sum();
+    let start_pos = ui.cursor().min;
+
+    let mut cell_style = *style;
+    if is_header {
+        cell_style.body = style.heading;
+    }
+
+    // Reserve a background slot only when filled so cell text paints above it after measuring height.
+    let bg_layer = bg.map(|_| ui.painter().add(egui::Shape::Noop));
+    let mut max_h = cell_font_size + pad_y * 2.0;
+    let mut x = start_pos.x;
+
+    for (c_idx, col_w) in col_widths.iter().enumerate() {
+        let text = cells.get(c_idx).map_or("", Cow::as_ref);
+        let align = match alignments.get(c_idx).copied().unwrap_or(TableAlign::Left) {
+            TableAlign::Left => egui::Align::LEFT,
+            TableAlign::Center => egui::Align::Center,
+            TableAlign::Right => egui::Align::RIGHT,
+        };
+        let inner_w = (*col_w - pad_x * 2.0).max(20.0);
+        let cell_rect = egui::Rect::from_min_size(
+            egui::pos2(x + pad_x, start_pos.y + pad_y),
+            egui::vec2(inner_w, cell_font_size),
+        );
+        let mut child_ui = ui.child_ui(cell_rect, egui::Layout::top_down(align));
+        child_ui.set_width(inner_w);
+        child_ui.set_max_width(inner_w);
+        render_inline_markdown_styled(&mut child_ui, text, &cell_style, cell_font_size, is_header);
+        max_h = max_h.max(child_ui.min_rect().height() + pad_y * 2.0);
+        x += *col_w;
+    }
+
+    let row_rect = egui::Rect::from_min_size(start_pos, egui::vec2(total_w, max_h));
+    if let (Some(slot), Some(fill)) = (bg_layer, bg) {
+        ui.painter()
+            .set(slot, egui::Shape::rect_filled(row_rect, 0.0, fill));
+    }
+
+    let stroke = egui::Stroke::new(1.0, style.border);
+    let painter = ui.painter();
+    painter.line_segment([row_rect.left_bottom(), row_rect.right_bottom()], stroke);
+
+    // Internal vertical column separators.
+    let mut div_x = row_rect.left();
+    for col_w in col_widths.iter().take(col_widths.len().saturating_sub(1)) {
+        div_x += *col_w;
+        painter.line_segment(
+            [
+                egui::pos2(div_x, row_rect.top()),
+                egui::pos2(div_x, row_rect.bottom()),
+            ],
+            stroke,
+        );
+    }
+
+    // Advance parent cursor past the full height of the tallest wrapped cell in this row.
+    ui.advance_cursor_after_rect(row_rect);
+}
+
+/// Renders a GFM pipe table bounded to the current container width (horizontal scroll if very narrow).
+fn render_table(ui: &mut egui::Ui, table: &ParsedTable<'_>, style: &MarkdownStyle) {
+    let cols = table.alignments.len();
+    let avail_w = (ui.available_width() - 2.0).max(120.0);
+    let min_col_w = 64.0_f32;
+    let needs_hscroll = (cols as f32) * min_col_w > avail_w;
+    let table_w = if needs_hscroll {
+        (cols as f32) * min_col_w
+    } else {
+        avail_w
+    };
+    let col_widths = compute_table_col_widths(table, table_w, min_col_w);
+    let cell_font_size = (style.font_size - 0.5).max(11.5);
+
+    let paint_table = |ui: &mut egui::Ui| {
+        let frame_resp = egui::Frame::none()
+            .fill(style.block_bg)
+            .stroke(egui::Stroke::new(1.0, style.border))
+            .rounding(4.0)
+            .inner_margin(0.0)
+            .show(ui, |ui| {
+                ui.set_width(table_w);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                render_table_row(
+                    ui,
+                    &table.headers,
+                    &col_widths,
+                    &table.alignments,
+                    Some(style.code_bg),
+                    style,
+                    cell_font_size,
+                    true,
+                );
+                let stripe_bg = style.code_bg.linear_multiply(0.35);
+                for (r_idx, row) in table.rows.iter().enumerate() {
+                    let bg = (r_idx % 2 == 1).then_some(stripe_bg);
+                    render_table_row(
+                        ui,
+                        row,
+                        &col_widths,
+                        &table.alignments,
+                        bg,
+                        style,
+                        cell_font_size,
+                        false,
+                    );
+                }
+            });
+        // Re-stroke outer border on top so inner row fills do not cover its edges.
+        ui.painter().rect_stroke(
+            frame_resp.response.rect,
+            4.0,
+            egui::Stroke::new(1.0, style.border),
+        );
+    };
+
+    if needs_hscroll {
+        egui::ScrollArea::horizontal()
+            .id_source(("md_table_hscroll", ui.next_auto_id()))
+            .show(ui, |ui| paint_table(ui));
+    } else {
+        paint_table(ui);
+    }
+    ui.add_space(4.0);
 }
 
 fn flush_plain<'a>(spans: &mut Vec<InlineSpan<'a>>, input: &'a str, start: usize, end: usize) {
@@ -177,18 +488,28 @@ fn find_inline_math_end(input: &str, start: usize) -> Option<usize> {
 /// subscripts (e.g., `$X_{a/b}$`), superscripts, fractions, and radicals align
 /// vertically in `egui 0.27`.
 fn render_inline_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, size: f32) {
+    render_inline_markdown_styled(ui, text, style, size, false);
+}
+
+fn render_inline_markdown_styled(
+    ui: &mut egui::Ui,
+    text: &str,
+    style: &MarkdownStyle,
+    size: f32,
+    bold: bool,
+) {
     let spans = parse_inline_spans(text);
     // Fast-path: skip recursive `spans_contain_math` scan on lines without `$`.
     if !text.contains('$') || !spans_contain_math(&spans) {
         let mut job = LayoutJob::default();
-        append_inline_spans_to_job(&mut job, ui, &spans, style, size, false, false, false);
+        append_inline_spans_to_job(&mut job, ui, &spans, style, size, bold, false, false);
         ui.add(egui::Label::new(job).wrap(true));
         return;
     }
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        render_inline_spans_flow(ui, &spans, style, size, false, false, false);
+        render_inline_spans_flow(ui, &spans, style, size, bold, false, false);
     });
 }
 
@@ -724,6 +1045,12 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
             continue;
         }
 
+        // GFM pipe table: header row + delimiter row (|---|---|) + body rows.
+        if let Some(table) = consume_table(&lines, &mut i) {
+            render_table(ui, &table, style);
+            continue;
+        }
+
         // Unordered, ordered, and task lists (preserving nested indentation levels).
         if parse_list_item(raw).is_some() {
             let mut indent_stack: Vec<usize> = Vec::new();
@@ -944,5 +1271,67 @@ $$
             vec![InlineSpan::Plain("Costs $5 and $10.")]
         );
         assert!(spans_contain_math(&parse_inline_spans("**$FOO_{a/b}$**")));
+    }
+
+    #[test]
+    fn parses_gfm_table_headers_alignments_and_escaped_pipes() {
+        let md = "\
+| Problem | Existing approach | SHELF/Spice approach |
+|:---|:---:|---:|
+| Memory restore | Layout ≈ ELF (`a|b`) | SHELF \\| spliceVMA |
+| Metadata restore | Many syscalls | Bulk in-kernel path |
+";
+        let lines: Vec<&str> = md.lines().collect();
+        let mut idx = 0;
+        let table = consume_table(&lines, &mut idx).expect("should parse table");
+        assert_eq!(idx, 4);
+        assert_eq!(
+            table.headers,
+            vec!["Problem", "Existing approach", "SHELF/Spice approach"]
+        );
+        assert_eq!(
+            table.alignments,
+            vec![TableAlign::Left, TableAlign::Center, TableAlign::Right]
+        );
+        assert_eq!(table.rows.len(), 2);
+        assert_eq!(table.rows[0][1], "Layout ≈ ELF (`a|b`)");
+        assert_eq!(table.rows[0][2], "SHELF | spliceVMA");
+    }
+
+    #[test]
+    fn renders_markdown_table_without_panicking() {
+        let ctx = egui::Context::default();
+        let style = MarkdownStyle {
+            font_size: 14.0,
+            body: egui::Color32::WHITE,
+            muted: egui::Color32::GRAY,
+            heading: egui::Color32::WHITE,
+            accent: egui::Color32::LIGHT_BLUE,
+            code_fg: egui::Color32::YELLOW,
+            code_bg: egui::Color32::DARK_GRAY,
+            block_bg: egui::Color32::BLACK,
+            border: egui::Color32::GRAY,
+        };
+        let md = "\
+The Two Prongs and Why They're Coherent
+| Problem | Existing approach | SHELF/Spice approach |
+|---|---|---|
+| Memory restore | On-disk layout ≈ virtual layout (ELF segments). Sparse or reordered mappings force copies, extra faults, or wasted I/O. | SHELF + spliceVMA: decouple physical storage order from virtual address layout. Pages can be stored compactly/sparingly and mapped into arbitrary VAs in-kernel, no copy, no fault storm. |
+| Metadata restore | Thousands of syscalls from userspace (setrlimit, prctl, fcntl, …) to rebuild fd table, signal masks, thread state, etc. | Bulk in-kernel restore path: one (or few) kernel calls reconstruct the full process metadata. |
+";
+        for width in [320.0_f32, 720.0_f32] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 600.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_markdown(ui, md, &style);
+                });
+            });
+        }
     }
 }
