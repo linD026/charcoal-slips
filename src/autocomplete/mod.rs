@@ -279,14 +279,35 @@ impl MonitoredResource for WorkspaceIntelState {
     }
 }
 
+/// Returns `true` when `haystack` contains `needle_lower` (already lowercase) ignoring ASCII case.
+#[inline]
+fn contains_ci_ascii(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    let hb = haystack.as_bytes();
+    let nb = needle_lower.as_bytes();
+    if nb.len() > hb.len() {
+        return false;
+    }
+    hb.windows(nb.len())
+        .any(|w| w.eq_ignore_ascii_case(nb))
+}
+
 pub fn get_file_suggestions(workspace: &Path, prefix: &str) -> Vec<String> {
     let mut suggestions = Vec::new();
     let search_term = prefix.to_lowercase();
+    let ascii_term = search_term.is_ascii();
 
     for path in collect_workspace_files(workspace, None, &["build", "out"]) {
         if let Ok(rel_path) = path.strip_prefix(workspace) {
             let rel_path_str = rel_path.to_string_lossy().replace('\\', "/");
-            if rel_path_str.to_lowercase().contains(&search_term) {
+            let matched = if ascii_term {
+                contains_ci_ascii(&rel_path_str, &search_term)
+            } else {
+                rel_path_str.to_lowercase().contains(&search_term)
+            };
+            if matched {
                 suggestions.push(rel_path_str);
             }
         }
@@ -751,6 +772,7 @@ impl CCslipsApp {
                 if self.dismissed_prefix.as_ref() != Some(&prefix) {
                     let is_at_trigger = prefix.starts_with('@');
                     let search_term = prefix.trim_start_matches(['\\', '@']).to_lowercase();
+                    let ascii_term = search_term.is_ascii();
 
                     let mut candidates: Vec<MacroCandidate<'_>> = self
                         .config
@@ -762,7 +784,11 @@ impl CCslipsApp {
                             if is_at_trigger != c_is_at {
                                 return None;
                             }
-                            let c_name = c.trigger.trim_start_matches(['\\', '@']).to_lowercase();
+                            let trimmed = c.trigger.trim_start_matches(['\\', '@']);
+                            if ascii_term && !contains_ci_ascii(trimmed, &search_term) {
+                                return None;
+                            }
+                            let c_name = trimmed.to_lowercase();
                             c_name.contains(&search_term).then(|| MacroCandidate {
                                 display: Cow::Borrowed(&c.trigger),
                                 lower_name: c_name,
@@ -773,6 +799,9 @@ impl CCslipsApp {
 
                     if !is_at_trigger {
                         for (name, m) in &self.workspace_intel.latex_index.macros {
+                            if ascii_term && !contains_ci_ascii(name, &search_term) {
+                                continue;
+                            }
                             let lower_name = name.to_lowercase();
                             if lower_name.contains(&search_term) {
                                 candidates.push(MacroCandidate {
