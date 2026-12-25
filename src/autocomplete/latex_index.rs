@@ -391,51 +391,51 @@ impl LatexWorkspaceIndex {
         } else {
             byte_pos
         };
-        if let Some((open_brace, close_brace)) = find_enclosing_braces(bytes, search_back) {
-            if let Some((cmd_start, cmd_name)) = find_cmd_before_brace(code_line, open_brace) {
-                if let Some(hit) = resolve_braced_cmd(
-                    cmd_name,
-                    code_line,
-                    open_brace,
-                    close_brace,
-                    byte_pos,
-                    inclusive_end,
-                ) {
-                    return Some(hit);
-                }
-                // Handle `\newcommand{\sys}` / `\DeclareMathOperator{\sys}` where `byte_pos` is inside `{\sys}`.
-                if is_macro_def_cmd(cmd_name) {
-                    let inner = code_line[open_brace + 1..close_brace].trim();
-                    if let Some(name) = inner.strip_prefix('\\')
-                        && !name.is_empty()
-                        && name.bytes().all(|b| b.is_ascii_alphabetic())
-                    {
-                        return Some(HoverTarget {
-                            kind: SymbolKind::Macro,
-                            is_definition: true,
-                            keys: vec![name.to_string()],
-                        });
-                    }
-                }
-                let _ = cmd_start;
+        if let Some((open_brace, close_brace)) = find_enclosing_braces(bytes, search_back)
+            && let Some((cmd_start, cmd_name)) = find_cmd_before_brace(code_line, open_brace)
+        {
+            if let Some(hit) = resolve_braced_cmd(
+                cmd_name,
+                code_line,
+                open_brace,
+                close_brace,
+                byte_pos,
+                inclusive_end,
+            ) {
+                return Some(hit);
             }
+            // Handle `\newcommand{\sys}` / `\DeclareMathOperator{\sys}` where `byte_pos` is inside `{\sys}`.
+            if is_macro_def_cmd(cmd_name) {
+                let inner = code_line[open_brace + 1..close_brace].trim();
+                if let Some(name) = inner.strip_prefix('\\')
+                    && !name.is_empty()
+                    && name.bytes().all(|b| b.is_ascii_alphabetic())
+                {
+                    return Some(HoverTarget {
+                        kind: SymbolKind::Macro,
+                        is_definition: true,
+                        keys: vec![name.to_string()],
+                    });
+                }
+            }
+            let _ = cmd_start;
         }
 
         // 2. Check if `byte_pos` is on a `\cmd` prefix itself (e.g. `\cite`, `\cite[p. 1]{`, `\sys`).
         if let Some((cmd_start, cmd_end, cmd_name)) =
             find_cmd_at_pos(code_line, byte_pos, inclusive_end)
         {
-            if let Some((open_brace, close_brace)) = find_braced_arg_after(bytes, cmd_end) {
-                if let Some(hit) = resolve_braced_cmd(
+            if let Some((open_brace, close_brace)) = find_braced_arg_after(bytes, cmd_end)
+                && let Some(hit) = resolve_braced_cmd(
                     cmd_name,
                     code_line,
                     open_brace,
                     close_brace,
                     byte_pos,
                     inclusive_end,
-                ) {
-                    return Some(hit);
-                }
+                )
+            {
+                return Some(hit);
             }
             if is_macro_def_prefix_before(code_line, cmd_start) {
                 return Some(HoverTarget {
@@ -457,19 +457,18 @@ impl LatexWorkspaceIndex {
         // 3. Check if `byte_pos` is inside `[...]{...}` or on `{` of `\cite[...]{...}`.
         if let Some((cmd_end, cmd_name)) =
             find_cmd_before_bracket_or_open_brace(code_line, byte_pos)
+            && let Some((open_brace, close_brace)) = find_braced_arg_after(bytes, cmd_end)
+            && byte_pos >= cmd_end
+            && byte_pos <= open_brace
         {
-            if let Some((open_brace, close_brace)) = find_braced_arg_after(bytes, cmd_end) {
-                if byte_pos >= cmd_end && byte_pos <= open_brace {
-                    return resolve_braced_cmd(
-                        cmd_name,
-                        code_line,
-                        open_brace,
-                        close_brace,
-                        byte_pos,
-                        inclusive_end,
-                    );
-                }
-            }
+            return resolve_braced_cmd(
+                cmd_name,
+                code_line,
+                open_brace,
+                close_brace,
+                byte_pos,
+                inclusive_end,
+            );
         }
 
         None

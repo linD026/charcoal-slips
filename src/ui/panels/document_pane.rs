@@ -145,6 +145,7 @@ pub fn render_tab_chip_frame(
 
 /// Renders one VS Code-style file tab chip with icon, relative label, vector dirty dot,
 /// optional active highlight, and `×` close button.
+#[allow(clippy::too_many_arguments)]
 pub fn render_file_tab_chip(
     ui: &mut egui::Ui,
     palette: &UiPalette,

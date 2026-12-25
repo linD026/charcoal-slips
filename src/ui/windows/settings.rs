@@ -867,10 +867,12 @@ mod tests {
     fn run_tab_width_test(tab: SettingsTab, show_browser: bool, zoom: f32) {
         let ctx = egui::Context::default();
         ctx.set_zoom_factor(zoom);
-        let mut st = SettingsState::default();
-        st.is_open = true;
-        st.active_tab = tab;
-        st.show_browser = show_browser;
+        let mut st = SettingsState {
+            is_open: true,
+            active_tab: tab,
+            show_browser,
+            ..Default::default()
+        };
         st.browser_root = PathBuf::from(
             "very/long/nested/workspace/directory/path/that/should/truncate/instead/of/widening",
         );

@@ -401,10 +401,11 @@ fn score_caption_match(
     if pdf_flat == tex_flat {
         return Some(10_000 + tex_flat.len());
     }
-    if pdf_flat.len() >= 8 && tex_flat.len() >= 8 {
-        if tex_flat.contains(&pdf_flat) || pdf_flat.contains(&tex_flat) {
-            return Some(5_000 + pdf_flat.len().min(tex_flat.len()));
-        }
+    if pdf_flat.len() >= 8
+        && tex_flat.len() >= 8
+        && (tex_flat.contains(&pdf_flat) || pdf_flat.contains(&tex_flat))
+    {
+        return Some(5_000 + pdf_flat.len().min(tex_flat.len()));
     }
 
     let pdf_set: HashSet<&str> = pdf_words.iter().map(String::as_str).collect();
@@ -505,8 +506,8 @@ fn search_float_hint(
 
     // Pass F1: Score all float blocks of `hint.kind` whose `\caption` matches `hint.caption`.
     if !hint.caption.trim().is_empty() {
-        let mut matched: Vec<(usize, u8, PathBuf, usize, usize, Option<usize>, Vec<String>)> =
-            Vec::new();
+        type FloatCaptionHit = (usize, u8, PathBuf, usize, usize, Option<usize>, Vec<String>);
+        let mut matched: Vec<FloatCaptionHit> = Vec::new();
         for path in &float_files {
             let tier = float_file_tier(working_dir, path, hint.kind);
             let Some(content) = read_source(path) else {

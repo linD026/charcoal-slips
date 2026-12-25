@@ -110,7 +110,7 @@ impl MonitoredResource for TerminalLogResource<'_> {
     }
 }
 
-/// Monitors `CCslipsApp::chat` (`src/ai/chat.rs`, `src/ui/panels/tabs/ai_chat.rs`).
+/// Monitors `CCslipsApp::chat` (`src/ai/chat.rs`, `src/ui/panels/tabs/ai_chat/`).
 /// Cleanup discards stored AI chat cards and PMM conversation history.
 pub struct AiChatResource<'a>(pub &'a mut ChatState);
 

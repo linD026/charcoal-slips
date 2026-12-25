@@ -409,9 +409,7 @@ impl<'a> MathParser<'a> {
 
         if ch == '\\' {
             self.bump();
-            let Some(next) = self.peek() else {
-                return None;
-            };
+            let next = self.peek()?;
             // Single non-alpha control symbol (`\,`, `\;`, `\!`, `\{`, `\\`, `\ `).
             if !next.is_ascii_alphabetic() {
                 self.bump();

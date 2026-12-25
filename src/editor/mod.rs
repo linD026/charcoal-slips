@@ -770,6 +770,7 @@ impl VirtualCodeEditor {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn sync_style(
         &mut self,
         font_size: f32,

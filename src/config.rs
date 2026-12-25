@@ -19,14 +19,14 @@ pub fn parse_hex(hex: &str) -> egui::Color32 {
             let b = (rgb & 0xFF) as u8;
             return egui::Color32::from_rgb(r, g, b);
         }
-    } else if hex.len() == 8 {
-        if let Ok(rgba) = u32::from_str_radix(hex, 16) {
-            let r = ((rgba >> 24) & 0xFF) as u8;
-            let g = ((rgba >> 16) & 0xFF) as u8;
-            let b = ((rgba >> 8) & 0xFF) as u8;
-            let a = (rgba & 0xFF) as u8;
-            return egui::Color32::from_rgba_unmultiplied(r, g, b, a);
-        }
+    } else if hex.len() == 8
+        && let Ok(rgba) = u32::from_str_radix(hex, 16)
+    {
+        let r = ((rgba >> 24) & 0xFF) as u8;
+        let g = ((rgba >> 16) & 0xFF) as u8;
+        let b = ((rgba >> 8) & 0xFF) as u8;
+        let a = (rgba & 0xFF) as u8;
+        return egui::Color32::from_rgba_unmultiplied(r, g, b, a);
     }
 
     eprintln!(

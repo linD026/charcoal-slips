@@ -640,7 +640,7 @@ fn render_inline_markdown_styled(
     // Fast-path: skip recursive `spans_contain_math` scan on lines without `$`.
     if !text.contains('$') || !spans_contain_math(&spans) {
         let mut job = LayoutJob::default();
-        append_inline_spans_to_job(&mut job, ui, &spans, style, size, bold, false, false);
+        append_inline_spans_to_job(&mut job, &spans, style, size, bold, false, false);
         ui.add(egui::Label::new(job).wrap(true));
         return;
     }
@@ -692,7 +692,6 @@ fn build_inline_text_format(
 #[allow(clippy::too_many_arguments)]
 fn append_inline_spans_to_job(
     job: &mut LayoutJob,
-    ui: &egui::Ui,
     spans: &[InlineSpan<'_>],
     style: &MarkdownStyle,
     size: f32,
@@ -715,7 +714,6 @@ fn append_inline_spans_to_job(
             InlineSpan::Bold(s) => {
                 append_inline_spans_to_job(
                     job,
-                    ui,
                     &parse_inline_spans(s),
                     style,
                     size,
@@ -727,7 +725,6 @@ fn append_inline_spans_to_job(
             InlineSpan::Italic(s) => {
                 append_inline_spans_to_job(
                     job,
-                    ui,
                     &parse_inline_spans(s),
                     style,
                     size,
@@ -739,7 +736,6 @@ fn append_inline_spans_to_job(
             InlineSpan::Strike(s) => {
                 append_inline_spans_to_job(
                     job,
-                    ui,
                     &parse_inline_spans(s),
                     style,
                     size,
