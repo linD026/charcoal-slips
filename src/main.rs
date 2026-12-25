@@ -23,11 +23,12 @@ use ui::windows::settings::SettingsState;
 
 use eframe::egui;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Instant, SystemTime};
 
 pub const CONFIG_PATH: &str = ".ccslips/config_charcoal_slips.json";
+pub const DB_PATH: &str = ".ccslips/ccslips.db";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RightTab {
@@ -193,6 +194,18 @@ impl CCslipsApp {
             }
         }
 
+        app.chat
+            .memory
+            .update_limits(app.config.ai.pmm_max_messages, app.config.ai.pmm_max_chars);
+        match ai::pmm::db::load_pmm(Path::new(DB_PATH), &mut app.chat.memory) {
+            Ok(n) if n > 0 => app.append_log(&format!(
+                "[AI] Loaded {} PMM message(s) from {}",
+                n, DB_PATH
+            )),
+            Ok(_) => {}
+            Err(err) => app.append_log(&format!("[AI] Failed to load PMM DB: {}", err)),
+        }
+
         app.reload_built_pdf(&_cc.egui_ctx);
 
         app
@@ -228,6 +241,11 @@ impl eframe::App for CCslipsApp {
             } else {
                 // Always saves the config (preserving external disk edits)
                 self.save_config();
+                if let Err(err) =
+                    ai::pmm::db::save_pmm_if_non_empty(Path::new(DB_PATH), &self.chat.memory)
+                {
+                    self.append_log(&format!("[AI] Failed to save PMM DB: {}", err));
+                }
             }
         }
 
