@@ -33,6 +33,9 @@ impl VirtualCodeEditor {
 
         let mut window_just_focused = false;
         let events = ui.input(|i| {
+            if i.events.is_empty() {
+                return Vec::new();
+            }
             for e in &i.events {
                 if let egui::Event::WindowFocused(true) = e {
                     window_just_focused = true;
@@ -40,6 +43,9 @@ impl VirtualCodeEditor {
             }
             i.events.clone()
         });
+        if events.is_empty() {
+            return false;
+        }
 
         let mut changed = false;
 

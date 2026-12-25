@@ -136,6 +136,9 @@ pub struct VirtualCodeEditor {
     syntax_theme: Option<SyntaxTheme>,
     colors: Option<SyntaxColors>,
     label_cmds: Vec<String>,
+    /// Pre-built hash set mirroring `label_cmds` so per-line lexing avoids allocating
+    /// a temporary `HashSet` on every `ensure_line_galley` / `propagate_states_from` call.
+    label_cmd_set: HashSet<String>,
     pub(crate) row_height: f32,
     pub(crate) line_y_offsets: Vec<f32>,
     pub(crate) offsets_dirty: bool,
@@ -178,6 +181,7 @@ impl VirtualCodeEditor {
             syntax_theme: None,
             colors: None,
             label_cmds: Vec::new(),
+            label_cmd_set: HashSet::new(),
             row_height: 16.0,
             line_y_offsets: vec![0.0, 16.0],
             offsets_dirty: true,
@@ -720,7 +724,6 @@ impl VirtualCodeEditor {
             }
             return;
         };
-        let label_set: HashSet<&str> = self.label_cmds.iter().map(String::as_str).collect();
         let font_size = f32::from_bits(self.font_size_bits).max(8.0);
         let wrap_width = f32::from_bits(self.wrap_width_bits).max(80.0);
 
@@ -741,7 +744,12 @@ impl VirtualCodeEditor {
 
             let line_str = self.line_str_trimmed(idx);
             let (_, new_end) = highlight_latex_line(
-                &line_str, cur_state, font_size, wrap_width, &colors, &label_set,
+                &line_str,
+                cur_state,
+                font_size,
+                wrap_width,
+                &colors,
+                &self.label_cmd_set,
             );
             self.lines[idx].start_state = cur_state;
             self.lines[idx].end_state = new_end;
@@ -785,6 +793,7 @@ impl VirtualCodeEditor {
             self.syntax_theme = Some(syntax_theme.clone());
             self.colors = Some(SyntaxColors::from_theme(syntax_theme));
             self.label_cmds = label_cmds.to_vec();
+            self.label_cmd_set = label_cmds.iter().cloned().collect();
             self.last_gutter_digits = 0;
             for line in &mut self.lines {
                 line.galley = None;
@@ -849,7 +858,6 @@ impl VirtualCodeEditor {
         let colors = self
             .colors
             .expect("sync_style must run before ensure_line_galley");
-        let label_set: HashSet<&str> = self.label_cmds.iter().map(String::as_str).collect();
         let start_state = if line_idx == 0 {
             LexerState::Normal
         } else {
@@ -865,7 +873,7 @@ impl VirtualCodeEditor {
                 font_size,
                 wrap_width,
                 &colors,
-                &label_set,
+                &self.label_cmd_set,
             )
         };
         let galley = {

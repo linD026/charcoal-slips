@@ -25,13 +25,17 @@ pub fn is_searchable_workspace_file(
         })
 }
 
-/// Normalizes `path` relative to `working_dir`, resolving relative/canonical mismatches and
-/// stripping any leading `./` (`Component::CurDir`) components.
-pub fn relative_workspace_path(working_dir: &Path, path: &Path) -> PathBuf {
+/// Normalizes `path` relative to `working_dir`, using pre-canonicalized `canon_wd`
+/// to avoid redundant `fs::canonicalize(working_dir)` syscalls during batch sorting.
+fn relative_workspace_path_with_canon(
+    working_dir: &Path,
+    canon_wd: Option<&Path>,
+    path: &Path,
+) -> PathBuf {
     let rel = if let Ok(r) = path.strip_prefix(working_dir) {
         r.to_path_buf()
-    } else if let (Ok(wd), Ok(p)) = (fs::canonicalize(working_dir), fs::canonicalize(path)) {
-        p.strip_prefix(&wd).map(Path::to_path_buf).unwrap_or(p)
+    } else if let (Some(wd), Ok(p)) = (canon_wd, fs::canonicalize(path)) {
+        p.strip_prefix(wd).map(Path::to_path_buf).unwrap_or(p)
     } else {
         path.to_path_buf()
     };
@@ -41,10 +45,19 @@ pub fn relative_workspace_path(working_dir: &Path, path: &Path) -> PathBuf {
         .collect()
 }
 
-/// Returns hierarchical priority tier for a workspace path relative to `working_dir`:
-/// `0` = `src/`, `1` = `bib/`, `2` = `fig/`, `3` = `tab/`, `4` = root file, `5` = global/other.
-pub fn workspace_tier(working_dir: &Path, path: &Path) -> u8 {
-    let rel = relative_workspace_path(working_dir, path);
+/// Normalizes `path` relative to `working_dir`, resolving relative/canonical mismatches and
+/// stripping any leading `./` (`Component::CurDir`) components.
+pub fn relative_workspace_path(working_dir: &Path, path: &Path) -> PathBuf {
+    let canon_wd = if path.strip_prefix(working_dir).is_err() {
+        fs::canonicalize(working_dir).ok()
+    } else {
+        None
+    };
+    relative_workspace_path_with_canon(working_dir, canon_wd.as_deref(), path)
+}
+
+/// Computes the hierarchical tier from an already-normalized relative path.
+fn tier_from_relative_path(rel: &Path) -> u8 {
     let mut comps = rel.components();
     match (comps.next(), comps.next()) {
         (Some(std::path::Component::Normal(first)), Some(_)) => {
@@ -61,16 +74,28 @@ pub fn workspace_tier(working_dir: &Path, path: &Path) -> u8 {
     }
 }
 
+/// Returns hierarchical priority tier for a workspace path relative to `working_dir`:
+/// `0` = `src/`, `1` = `bib/`, `2` = `fig/`, `3` = `tab/`, `4` = root file, `5` = global/other.
+pub fn workspace_tier(working_dir: &Path, path: &Path) -> u8 {
+    let rel = relative_workspace_path(working_dir, path);
+    tier_from_relative_path(&rel)
+}
+
 /// Sorts `paths` in place by `(workspace_tier, relative_workspace_path)`.
+///
+/// Uses `sort_by_cached_key` and canonicalizes `working_dir` once so each path is
+/// normalized once (O(N)) rather than on every comparator call (O(N log N)).
 pub fn sort_paths_by_workspace_priority(working_dir: &Path, paths: &mut [PathBuf]) {
-    paths.sort_by(|a, b| {
-        workspace_tier(working_dir, a)
-            .cmp(&workspace_tier(working_dir, b))
-            .then_with(|| {
-                relative_workspace_path(working_dir, a)
-                    .cmp(&relative_workspace_path(working_dir, b))
-            })
-            .then_with(|| a.cmp(b))
+    let need_canon = paths.iter().any(|p| p.strip_prefix(working_dir).is_err());
+    let canon_wd = if need_canon {
+        fs::canonicalize(working_dir).ok()
+    } else {
+        None
+    };
+    paths.sort_by_cached_key(|p| {
+        let rel = relative_workspace_path_with_canon(working_dir, canon_wd.as_deref(), p);
+        let tier = tier_from_relative_path(&rel);
+        (tier, rel, p.clone())
     });
 }
 

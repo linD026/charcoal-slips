@@ -203,10 +203,14 @@ impl ShortcutRegistry {
 impl CCslipsApp {
     /// Routes global and editor-level keyboard shortcuts for the current frame.
     pub fn process_shortcuts(&mut self, ctx: &egui::Context, editor_id: egui::Id) {
-        let global_shortcuts = self.shortcuts.global.clone();
-        for shortcut in global_shortcuts {
-            if shortcut.consume(ctx) {
-                self.handle_global_shortcut(shortcut.action, ctx, editor_id);
+        // Index loop avoids cloning `Vec<ShortcutDef>` on every frame.
+        for idx in 0..self.shortcuts.global.len() {
+            let action = {
+                let shortcut = &self.shortcuts.global[idx];
+                shortcut.consume(ctx).then_some(shortcut.action)
+            };
+            if let Some(action) = action {
+                self.handle_global_shortcut(action, ctx, editor_id);
             }
         }
 

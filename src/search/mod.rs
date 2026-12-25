@@ -9,7 +9,7 @@ pub mod pdf_sync;
 use crate::CCslipsApp;
 use crate::fileops::collect_workspace_files;
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
@@ -111,12 +111,12 @@ impl SearchState {
     /// Recomputes `remaining_matches` across [`Self::file_summaries`] from [`Self::matches`]
     /// while preserving `initial_matches` and `replaced_count`.
     pub fn sync_remaining_counts(&mut self) {
-        let mut counts: BTreeMap<&PathBuf, usize> = BTreeMap::new();
+        let mut counts: HashMap<&Path, usize> = HashMap::new();
         for m in &self.matches {
-            *counts.entry(&m.file).or_insert(0) += 1;
+            *counts.entry(m.file.as_path()).or_insert(0) += 1;
         }
         for summary in &mut self.file_summaries {
-            summary.remaining_matches = counts.get(&summary.file).copied().unwrap_or(0);
+            summary.remaining_matches = counts.get(summary.file.as_path()).copied().unwrap_or(0);
         }
     }
 
@@ -329,8 +329,9 @@ impl CCslipsApp {
             .min(self.search_state.matches.len().saturating_sub(1));
 
         let match_item = self.search_state.matches[self.search_state.current_match_idx].clone();
-        self.open_match_file(&match_item.file);
-        self.jump_request = Some((match_item.start, match_item.end));
+        if self.open_match_file(&match_item.file) {
+            self.jump_request = Some((match_item.start, match_item.end));
+        }
     }
 
     /// Jumps to the first active match belonging to `file`, or opens `file` if all matches were replaced.
@@ -349,17 +350,16 @@ impl CCslipsApp {
         }
     }
 
-    fn open_match_file(&mut self, file: &Path) {
-        if self.current_file.as_deref() != Some(file) && file.exists() {
-            // Persist live editor edits before switching to another file.
-            if let Some(path) = &self.current_file {
-                let _ = fs::write(path, self.editor.flat_text());
-            }
-            if let Ok(content) = fs::read_to_string(file) {
-                self.editor.set_text(&content);
-                self.current_file = Some(file.to_path_buf());
-            }
+    /// Switches to `file` via [`CCslipsApp::open_file`] so conflict checks, sync snapshots,
+    /// `last_opened_file`, and `FileEventKind::Saved` hooks stay consistent.
+    fn open_match_file(&mut self, file: &Path) -> bool {
+        if self.current_file.as_deref() == Some(file) {
+            return true;
         }
+        if !file.exists() {
+            return false;
+        }
+        self.open_file(file.to_path_buf(), true)
     }
 
     /// Replaces the currently selected match, increments `(Updated X/N)`, and advances to the next.
@@ -427,9 +427,9 @@ impl CCslipsApp {
         let replace_with = self.search_state.replace_query.clone();
 
         if self.search_state.search_all_files {
-            // Flush live buffer first so disk-backed workspace replacement stays consistent.
-            if let Some(path) = &self.current_file {
-                let _ = fs::write(path, self.editor.flat_text());
+            // Flush live buffer via `save_current_file` so external conflicts are respected.
+            if self.current_file.is_some() && !self.save_current_file() {
+                return;
             }
 
             let files =
@@ -444,6 +444,7 @@ impl CCslipsApp {
                     let _ = fs::write(&path, &new_content);
                     if self.current_file.as_ref() == Some(&path) {
                         self.editor.set_text(&new_content);
+                        self.record_open_file_snapshot(&path, &new_content);
                     }
                     self.search_state.record_file_replaced(&path, count);
                     self.notify_file_event(crate::fileops::FileEventKind::Saved, Some(&path));

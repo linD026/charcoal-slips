@@ -89,6 +89,7 @@ impl CCslipsApp {
                     {
                         self.editor.clear();
                         self.current_file = None;
+                        self.file_sync.reset();
                         self.config.editor.last_opened_file = None;
                         self.save_config();
                     }

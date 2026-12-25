@@ -161,9 +161,10 @@ impl ChatState {
                 thinking_delta,
                 content_delta,
             } => {
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.job_id == job_id) {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
                     let slot =
-                        if let Some(existing) = entry.turns.iter_mut().find(|t| t.turn == turn) {
+                        if let Some(existing) = entry.turns.iter_mut().rev().find(|t| t.turn == turn)
+                        {
                             existing
                         } else {
                             entry.turns.push(TurnOutput {
@@ -186,7 +187,7 @@ impl ChatState {
                 step,
                 usage,
             } => {
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.job_id == job_id) {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
                     entry.steps.push(step);
                     entry.usage = usage;
                 }
@@ -199,17 +200,14 @@ impl ChatState {
                 usage,
             } => {
                 let mut log_msg = None;
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.job_id == job_id) {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
                     entry.status = status;
-                    entry.response_text = response_text.clone();
                     entry.usage = usage;
                     // Ensure non-streamed error/final text is still visible as a turn section.
-                    if !response_text.trim().is_empty()
-                        && !entry
-                            .turns
-                            .iter()
-                            .any(|t| t.content.trim() == response_text.trim())
-                    {
+                    let resp_trimmed = response_text.trim();
+                    let needs_turn = !resp_trimmed.is_empty()
+                        && !entry.turns.iter().any(|t| t.content.trim() == resp_trimmed);
+                    if needs_turn {
                         let next_turn = entry.usage.turns_used.max(entry.turns.len() + 1);
                         entry.turns.push(TurnOutput {
                             turn: next_turn,
@@ -217,22 +215,21 @@ impl ChatState {
                             content: response_text.clone(),
                         });
                     }
+                    let resp_len = response_text.len();
+                    entry.response_text = response_text;
                     // Rebuild PMM in entry order so in-place reruns preserve chronology.
                     let needs_rebuild = entry.in_memory;
                     if status != AiStatus::Done {
                         entry.in_memory = false;
                     }
+                    log_msg = Some(if status == AiStatus::Failed {
+                        (true, format!("[AI] ❌ Failed: {}", entry.response_text))
+                    } else {
+                        (false, format!("[AI] ✅ Completed ({} chars)", resp_len))
+                    });
                     if needs_rebuild {
                         self.rebuild_memory();
                     }
-                    log_msg = Some(if status == AiStatus::Failed {
-                        (true, format!("[AI] ❌ Failed: {}", response_text))
-                    } else {
-                        (
-                            false,
-                            format!("[AI] ✅ Completed ({} chars)", response_text.len()),
-                        )
-                    });
                 }
                 self.is_generating = self.entries.iter().any(|e| e.status == AiStatus::Running);
                 log_msg

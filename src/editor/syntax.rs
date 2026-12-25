@@ -99,7 +99,7 @@ pub fn highlight_latex_line(
     font_size: f32,
     wrap_width: f32,
     colors: &SyntaxColors,
-    label_cmds: &HashSet<&str>,
+    label_cmds: &HashSet<String>,
 ) -> (egui::text::LayoutJob, LexerState) {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap_width;
