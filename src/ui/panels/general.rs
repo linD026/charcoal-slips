@@ -768,7 +768,7 @@ impl CCslipsApp {
             self.general_panel.focus_on_general_panel = true;
         }
 
-        let mut alt_log = apply_alt_drag_update_for(
+        let alt_log = apply_alt_drag_update_for(
             ctx,
             editor_id,
             frame_res.output.alt_drag,
@@ -776,13 +776,6 @@ impl CCslipsApp {
             &mut pane.vertical_cursor,
             &mut pane.last_vc_action_time,
         );
-        if frame_res.output.response.clicked()
-            && frame_res.output.alt_drag.is_none()
-            && pane.vertical_cursor.is_some()
-        {
-            pane.vertical_cursor = None;
-            alt_log = Some("[SYSTEM] Vertical edit mode deactivated.");
-        }
 
         render_vertical_cursors_for(
             ui,

@@ -239,8 +239,18 @@ impl VirtualCodeEditor {
                             drag_scroll_to_pointer = true;
                         }
                     } else if response.clicked() {
-                        let shift = ui.input(|i| i.modifiers.shift);
-                        if shift {
+                        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
+                        if alt {
+                            let line = self.char_to_line(hit_char);
+                            let col = hit_char.saturating_sub(self.line_to_char(line));
+                            self.set_cursor(hit_char, hit_char, false);
+                            alt_drag = Some(super::AltDragUpdate {
+                                anchor_line: line,
+                                active_line: line,
+                                col,
+                                stopped: true,
+                            });
+                        } else if shift {
                             self.head_char = hit_char;
                         } else {
                             self.set_cursor(hit_char, hit_char, false);

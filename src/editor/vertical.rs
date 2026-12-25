@@ -199,7 +199,11 @@ pub fn handle_vertical_edit_input_for(
     }
 }
 
-/// Applies an `Alt + drag` column-selection update to any editor pane.
+/// Applies an `Alt + mouse` / `Alt + drag` update to any editor pane.
+///
+/// Simply enters/updates `vertical_cursor` (single- or multi-line) and leaves
+/// deactivation strictly to the shared `Alt + V` rules (`Esc`, `Alt + V`, or a
+/// plain non-`Alt` click).
 pub fn apply_alt_drag_update_for(
     ctx: &egui::Context,
     editor_id: egui::Id,
@@ -209,15 +213,7 @@ pub fn apply_alt_drag_update_for(
     last_vc_action_time: &mut f64,
 ) -> Option<&'static str> {
     let update = update?;
-    let was_multiline = vertical_cursor.is_some_and(|v| v.anchor_line != v.active_line);
-    let is_multiline = update.anchor_line != update.active_line;
-
-    if update.stopped && !is_multiline {
-        let active_idx = editor.line_col_to_char(update.active_line, update.col);
-        editor.set_cursor(active_idx, active_idx, false);
-        *vertical_cursor = None;
-        return was_multiline.then_some("[SYSTEM] Vertical edit mode deactivated.");
-    }
+    let was_active = vertical_cursor.is_some();
 
     *vertical_cursor = Some(VerticalCursor {
         anchor_line: update.anchor_line,
@@ -231,7 +227,7 @@ pub fn apply_alt_drag_update_for(
     if update.stopped {
         ctx.memory_mut(|mem| mem.request_focus(editor_id));
     }
-    (is_multiline && !was_multiline).then_some("[SYSTEM] Vertical edit mode activated.")
+    (!was_active).then_some("[SYSTEM] Vertical edit mode activated.")
 }
 
 fn apply_vertical_line_edit_on(
@@ -319,5 +315,185 @@ mod tests {
         });
 
         assert_eq!(results, vec![(1, 6), (2, 6), (3, 6), (2, 1)]);
+    }
+
+    #[test]
+    fn alt_drag_stays_active_while_typing_until_escape() {
+        let ctx = egui::Context::default();
+        let mut editor = VirtualCodeEditor::new();
+        editor.set_text("aaa\nbbb\nccc\nddd");
+        let editor_id = egui::Id::new("test_vc_editor");
+        let theme = crate::config::SyntaxTheme {
+            normal: "#D4D4D4".into(),
+            command: "#56B6C2".into(),
+            comment: "#98C379".into(),
+            bracket: "#E5C07B".into(),
+            math: "#C678DD".into(),
+            label: "#5C6370".into(),
+        };
+        let mut vc: Option<VerticalCursor> = None;
+        let mut scroll_to_vc = false;
+        let mut last_time = 0.0;
+
+        let step = |ctx: &egui::Context,
+                    raw: egui::RawInput,
+                    editor: &mut VirtualCodeEditor,
+                    vc: &mut Option<VerticalCursor>,
+                    scroll_to_vc: &mut bool,
+                    last_time: &mut f64| {
+            let mut text_origin = egui::Pos2::ZERO;
+            let mut y1 = 0.0;
+            let mut y2 = 0.0;
+            let mut x1 = 0.0;
+            let _ = ctx.run(raw, |ctx| {
+                handle_vertical_edit_input_for(
+                    ctx,
+                    editor_id,
+                    false,
+                    editor,
+                    vc,
+                    scroll_to_vc,
+                    last_time,
+                );
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = editor.show(
+                        ui,
+                        editor_id,
+                        14.0,
+                        true,
+                        &theme,
+                        &[],
+                        egui::Color32::GRAY,
+                        egui::Color32::BLUE,
+                        egui::Color32::WHITE,
+                        vc.is_some(),
+                    );
+                    text_origin = out.text_origin;
+                    y1 = text_origin.y + editor.line_y_offsets[0] + 4.0;
+                    y2 = text_origin.y + editor.line_y_offsets[2] + 4.0;
+                    x1 = text_origin.x + 12.0;
+                    apply_alt_drag_update_for(
+                        ctx,
+                        editor_id,
+                        out.alt_drag,
+                        editor,
+                        vc,
+                        last_time,
+                    );
+                });
+            });
+            (egui::pos2(x1, y1), egui::pos2(x1, y2))
+        };
+
+        let (p_start, p_end) = step(&ctx, egui::RawInput::default(), &mut editor, &mut vc, &mut scroll_to_vc, &mut last_time);
+
+        let alt_mod = egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        // Press Alt + primary at line 0.
+        let _ = step(
+            &ctx,
+            egui::RawInput {
+                modifiers: alt_mod,
+                events: vec![
+                    egui::Event::PointerMoved(p_start),
+                    egui::Event::PointerButton {
+                        pos: p_start,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: alt_mod,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut editor,
+            &mut vc,
+            &mut scroll_to_vc,
+            &mut last_time,
+        );
+        // Drag to line 2.
+        let _ = step(
+            &ctx,
+            egui::RawInput {
+                modifiers: alt_mod,
+                events: vec![egui::Event::PointerMoved(p_end)],
+                ..Default::default()
+            },
+            &mut editor,
+            &mut vc,
+            &mut scroll_to_vc,
+            &mut last_time,
+        );
+        // Release primary and Alt.
+        let _ = step(
+            &ctx,
+            egui::RawInput {
+                modifiers: egui::Modifiers::NONE,
+                events: vec![egui::Event::PointerButton {
+                    pos: p_end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            &mut editor,
+            &mut vc,
+            &mut scroll_to_vc,
+            &mut last_time,
+        );
+        assert!(vc.is_some(), "vc should stay active after Alt+Drag release");
+
+        // Type first character 'X', then 'Y'.
+        let _ = step(
+            &ctx,
+            egui::RawInput {
+                events: vec![egui::Event::Text("X".into())],
+                ..Default::default()
+            },
+            &mut editor,
+            &mut vc,
+            &mut scroll_to_vc,
+            &mut last_time,
+        );
+        assert!(vc.is_some(), "vc should stay active after typing 'X'");
+        let _ = step(
+            &ctx,
+            egui::RawInput {
+                events: vec![egui::Event::Text("Y".into())],
+                ..Default::default()
+            },
+            &mut editor,
+            &mut vc,
+            &mut scroll_to_vc,
+            &mut last_time,
+        );
+        assert_eq!(
+            editor.flat_text(),
+            "aXYaa\nbXYbb\ncXYcc\nddd",
+            "XY should be inserted on lines 0..=2 at col 1"
+        );
+        assert!(vc.is_some(), "vc should stay active after typing 'Y'");
+
+        // Press Escape to cancel.
+        let _ = step(
+            &ctx,
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            &mut editor,
+            &mut vc,
+            &mut scroll_to_vc,
+            &mut last_time,
+        );
+        assert!(vc.is_none(), "Escape should deactivate vc");
     }
 }
