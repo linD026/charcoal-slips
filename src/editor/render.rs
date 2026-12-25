@@ -348,12 +348,15 @@ impl VirtualCodeEditor {
                 let _g_gutter = crate::perf_scope!("editor.gutter_paint");
                 let painter = ui.painter();
                 let gutter_x = full_rect.min.x + gutter_width - 10.0;
+                // Reuse one stack buffer to avoid a heap `String` allocation per visible line.
+                let mut num_buf = [0u8; 20];
                 for line_idx in first_vis..=last_vis {
                     let line_y = text_origin.y + self.line_y_offsets[line_idx];
+                    let line_str = format_line_number(line_idx + 1, &mut num_buf);
                     painter.text(
                         egui::pos2(gutter_x, line_y),
                         egui::Align2::RIGHT_TOP,
-                        (line_idx + 1).to_string(),
+                        line_str,
                         font.clone(),
                         gutter_color,
                     );
@@ -616,4 +619,20 @@ impl VirtualCodeEditor {
             ),
         )
     }
+}
+
+/// Formats a 1-based gutter line number into `buf` without allocating a `String`.
+fn format_line_number(mut n: usize, buf: &mut [u8; 20]) -> &str {
+    let mut i = buf.len();
+    if n == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    } else {
+        while n > 0 {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
 }
