@@ -1,22 +1,28 @@
 # Charcoal Slips
 
-Charcoal Slips (ccslips) is a latex editor with a LLM-based grammar checking.
+Charcoal Slips (ccslips) is a latex editor with a lightwight agentic system for writing, such as grammar checking.
 It targets to help the user to check the grammar for the writing.
 ccslips provides the basic latex editor features, such as search-replace, syntax highlighting, and autocompletion.
-ccslips allows the user to configure the editor features statically (need to relaunch the program).
+ccslips allows the user to configure the editor features.
 
 ## Build
 
-to build ccslips, use the following commands:
+To build ccslips, use the following commands:
 
 ```
 cargo build --release
-cp ./target/debug/ccslips <your-location>
+cp ./target/release/ccslips <your-location>
 ```
+
+## Agentic system
+
+ccslips supports a minimal agentic system that is able to fetch the context to check the writing.
+By default, it support the one-shot and stateless grammar checking skill, while also provide the chat session with basic prompt memory management.
+ccslips also support Ollama and OpenAi endpoints, which tested with Gemma 4, Qwen 3.8, and gpt-oss:120b.
 
 ## Configuration
 
-When you run ccslips, it will generate the config file, `config_charcoal_slips.json`.
+When you run ccslips, it will generate the config file, `.ccslips/config_charcoal_slips.json`.
 You can modify `config_charcoal_slips.json` to change the configuration, such as color, autocomplete template, and more.
 
 ## Shortcuts
