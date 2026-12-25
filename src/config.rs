@@ -120,11 +120,62 @@ fn default_pmm_max_chars() -> usize {
     32_768
 }
 
+/// Wire protocol used by the configured generative chat endpoint.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AiApiFormat {
+    /// Native Ollama `/api/chat` (NDJSON streaming) and `/api/tags`.
+    #[default]
+    Ollama,
+    /// OpenAI-compatible `/chat/completions` (SSE streaming or JSON) and `/models`.
+    OpenAi,
+}
+
+impl AiApiFormat {
+    pub const ALL: [Self; 2] = [Self::Ollama, Self::OpenAi];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ollama => "Ollama",
+            Self::OpenAi => "OpenAI",
+        }
+    }
+
+    pub fn models_path_hint(self) -> &'static str {
+        match self {
+            Self::Ollama => "/api/tags",
+            Self::OpenAi => "/models",
+        }
+    }
+
+    pub fn endpoint_hint(self) -> &'static str {
+        match self {
+            Self::Ollama => "http://localhost:11434/api/chat",
+            Self::OpenAi => "https://api.openai.com/v1/chat/completions",
+        }
+    }
+
+    pub fn env_key_hint(self) -> &'static str {
+        match self {
+            Self::Ollama => "OLLAMA_API_KEY",
+            Self::OpenAi => "OPENAI_API_KEY / LLM_API_KEY",
+        }
+    }
+
+    /// Brief hover explanation contrasting the two supported wire formats.
+    pub const COMPARISON_TOOLTIP: &'static str =
+        "Ollama: native /api/chat (NDJSON stream), lists models via GET {origin}/api/tags, sends options/think fields, reads OLLAMA_API_KEY env fallback.\n\n\
+         OpenAI: standard /chat/completions (SSE data: stream or JSON), lists models via GET {base}/models, sends top-level temperature/max_tokens/reasoning_effort and tool_call_id, reads OPENAI_API_KEY or LLM_API_KEY env fallback.";
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AiConfig {
+    /// Wire format of `url`: `"ollama"` (`/api/chat` NDJSON) or `"openai"` (`/chat/completions` SSE/JSON).
+    #[serde(default)]
+    pub api_format: AiApiFormat,
     pub url: String,
     /// Optional Bearer API key sent as `Authorization: Bearer <key>`.
-    /// Falls back to the `OLLAMA_API_KEY` environment variable when unset/empty.
+    /// Falls back to `OLLAMA_API_KEY` (`ollama`) or `OPENAI_API_KEY`/`LLM_API_KEY` (`openai`).
     #[serde(default)]
     pub api_key: Option<String>,
     pub model: String,
@@ -592,6 +643,7 @@ impl Default for CCslipsConfig {
 
         Self {
             ai: AiConfig {
+                api_format: AiApiFormat::default(),
                 url: "http://localhost:11434/api/chat".into(),
                 api_key: None,
                 model: "gemma4:e2b".into(),

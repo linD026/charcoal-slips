@@ -1,0 +1,965 @@
+//! Blocking OpenAI-compatible `/chat/completions` client modeled on Sashiko's
+//! `openai.rs` and `openai_common.rs`.
+//!
+//! Treats `config.url` as the exact chat-completions endpoint URL (no legacy URL rewriting),
+//! supports both Server-Sent Events (`data: {...}`) streaming and single-JSON responses,
+//! and converts responses directly into the shared `OllamaMessage` / `OllamaResponse` types
+//! used by `src/ai/agent.rs` and `src/ai/pmm/` so no extra provider trait layer is needed.
+
+use crate::ai::providers::ollama::{
+    OllamaError, OllamaMessage, OllamaResponse, OllamaToolCall, OllamaToolCallFunction, ThinkMode,
+    classify_http_error, origin_from_endpoint, preview_snippet, resolve_api_key,
+};
+use crate::config::AiConfig;
+use reqwest::StatusCode;
+use reqwest::blocking::Client;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// Deserializes an optional usage sub-object, dropping it if an endpoint sends an unexpected shape.
+fn lenient_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or(None))
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct OpenAiRequest {
+    pub model: String,
+    pub messages: Vec<OpenAiMessage>,
+    pub stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct OpenAiMessage {
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<OpenAiToolCall>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// Chain of thought used by OpenAI/vLLM/DeepSeek reasoning models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
+    /// Alternate chain-of-thought field emitted by OpenRouter and newer vLLM builds.
+    /// Kept separate (not a serde alias) so payloads carrying both do not fail to decode.
+    #[serde(default, skip_serializing)]
+    pub reasoning: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct OpenAiToolCall {
+    #[serde(default)]
+    pub id: String,
+    #[serde(rename = "type", default = "default_tool_type")]
+    pub tool_type: String,
+    pub function: OpenAiToolCallFunction,
+}
+
+fn default_tool_type() -> String {
+    "function".to_string()
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct OpenAiToolCallFunction {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct OpenAiResponse {
+    #[serde(default)]
+    pub choices: Vec<OpenAiChoice>,
+    #[serde(default, deserialize_with = "lenient_option")]
+    pub usage: Option<OpenAiUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OpenAiChoice {
+    #[serde(default)]
+    pub message: OpenAiMessage,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
+}
+
+impl Default for OpenAiMessage {
+    fn default() -> Self {
+        Self {
+            role: "assistant".to_string(),
+            content: None,
+            tool_calls: None,
+            tool_call_id: None,
+            reasoning_content: None,
+            reasoning: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct OpenAiUsage {
+    #[serde(default)]
+    pub prompt_tokens: u32,
+    #[serde(default)]
+    pub completion_tokens: u32,
+}
+
+/// Model-listing response supporting both standard OpenAI (`{ "data": [{ "id" }] }`)
+/// and Open WebUI-style gateways (`{ "models": [{ "id" | "name" }] }`).
+#[derive(Debug, Deserialize)]
+struct ModelsListResponse {
+    #[serde(default)]
+    data: Vec<ModelListItem>,
+    #[serde(default)]
+    models: Vec<ModelListItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelListItem {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Derives the sibling `/models` endpoint URL from a configured chat-completions URL.
+///
+/// Examples:
+/// - `https://host/v1/chat/completions` -> `https://host/v1/models`
+/// - `https://host/api/chat/completions` -> `https://host/api/models`
+/// - `https://host/chat/completions` -> `https://host/models`
+/// - `https://host/v1` -> `https://host/v1/models`
+pub fn models_url_from_endpoint(endpoint: &str) -> Option<String> {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(prefix) = trimmed.strip_suffix("/chat/completions") {
+        let base = prefix.trim_end_matches('/');
+        if base.is_empty() {
+            return None;
+        }
+        return Some(format!("{}/models", base));
+    }
+    if trimmed.ends_with("/models") {
+        return Some(trimmed.to_string());
+    }
+    let origin = origin_from_endpoint(trimmed)?;
+    let path = trimmed
+        .strip_prefix(&origin)
+        .unwrap_or("")
+        .trim_end_matches('/');
+    if path.is_empty() {
+        Some(format!("{}/models", origin))
+    } else {
+        Some(format!("{}{}/models", origin, path))
+    }
+}
+
+/// Converts shared internal messages into OpenAI-compatible wire messages.
+fn to_openai_messages(messages: Vec<OllamaMessage>) -> Vec<OpenAiMessage> {
+    messages
+        .into_iter()
+        .map(|msg| {
+            let tool_calls = msg.tool_calls.map(|calls| {
+                calls
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, tc)| {
+                        let args = match tc.function.arguments {
+                            Value::String(s) => s,
+                            other => other.to_string(),
+                        };
+                        OpenAiToolCall {
+                            id: tc.id.unwrap_or_else(|| format!("call_{}", i)),
+                            tool_type: "function".to_string(),
+                            function: OpenAiToolCallFunction {
+                                name: tc.function.name,
+                                arguments: args,
+                            },
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            });
+            // Some OpenAI-compatible backends reject assistant tool-call turns when `content` is omitted.
+            let content = if msg.role == "assistant"
+                && tool_calls.as_ref().is_some_and(|c| !c.is_empty())
+                && msg.content.is_none()
+            {
+                Some(String::new())
+            } else {
+                msg.content
+            };
+            OpenAiMessage {
+                role: msg.role,
+                content,
+                tool_calls,
+                tool_call_id: msg.tool_call_id,
+                reasoning_content: None,
+                reasoning: None,
+            }
+        })
+        .collect()
+}
+
+/// Converts an OpenAI response object into the shared `OllamaResponse` shape.
+fn to_ollama_response(resp: OpenAiResponse) -> Result<OllamaResponse, OllamaError> {
+    let choice = resp.choices.into_iter().next().ok_or_else(|| {
+        OllamaError::Decode("OpenAI response contained no choices".to_string())
+    })?;
+    let thinking = choice
+        .message
+        .reasoning_content
+        .or(choice.message.reasoning)
+        .filter(|s| !s.is_empty());
+    let tool_calls = choice.message.tool_calls.and_then(|calls| {
+        if calls.is_empty() {
+            return None;
+        }
+        Some(
+            calls
+                .into_iter()
+                .map(|tc| {
+                    let parsed_args = if tc.function.arguments.trim().is_empty() {
+                        Value::Object(serde_json::Map::new())
+                    } else {
+                        serde_json::from_str::<Value>(&tc.function.arguments)
+                            .unwrap_or_else(|_| Value::String(tc.function.arguments))
+                    };
+                    OllamaToolCall {
+                        id: (!tc.id.is_empty()).then_some(tc.id),
+                        function: OllamaToolCallFunction {
+                            name: tc.function.name,
+                            arguments: parsed_args,
+                        },
+                    }
+                })
+                .collect(),
+        )
+    });
+    let usage = resp.usage.unwrap_or_default();
+    Ok(OllamaResponse {
+        message: OllamaMessage {
+            role: if choice.message.role.is_empty() {
+                "assistant".to_string()
+            } else {
+                choice.message.role
+            },
+            content: Some(choice.message.content.unwrap_or_default()),
+            thinking,
+            tool_calls,
+            tool_call_id: None,
+        },
+        prompt_eval_count: usage.prompt_tokens,
+        eval_count: usage.completion_tokens,
+        done_reason: choice.finish_reason,
+        ..Default::default()
+    })
+}
+
+/// Detects whether a 400/422 response explicitly rejected the `temperature` parameter
+/// (adapted from Sashiko's `openai_common.rs`).
+pub fn rejects_temperature_parameter(status: StatusCode, body: &str) -> bool {
+    if !matches!(
+        status,
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+    ) {
+        return false;
+    }
+    let parsed = serde_json::from_str::<Value>(body).ok();
+    let detail = parsed.as_ref().map(|v| &v["error"]);
+    let param = detail.and_then(|v| v["param"].as_str());
+    let kind = detail.and_then(|v| v["type"].as_str());
+    let code = detail.and_then(|v| v["code"].as_str());
+    if param == Some("temperature")
+        && (kind == Some("invalid_request_error") || code == Some("unsupported_parameter"))
+    {
+        return true;
+    }
+    let msg = detail
+        .and_then(|v| v["message"].as_str())
+        .unwrap_or(body)
+        .to_ascii_lowercase();
+    msg.contains("unsupported parameter: 'temperature'")
+        || msg.contains("unsupported parameter: \"temperature\"")
+        || msg.contains("unsupported parameter: temperature")
+        || msg.contains("temperature is not supported")
+        || msg.contains("'temperature' is not supported")
+        || msg.contains("does not support temperature")
+}
+
+#[derive(Debug, Default)]
+struct ToolCallDelta {
+    id: Option<String>,
+    name: Option<String>,
+    arguments: String,
+}
+
+/// Accumulates SSE tool-call fragments by wire `index`, tolerating servers that omit `index`
+/// or reuse `index: 0` with distinct `id`s (modeled on Sashiko's `openai.rs`).
+#[derive(Debug, Default)]
+struct ToolCallsAccumulator {
+    calls: Vec<ToolCallDelta>,
+    by_index: BTreeMap<u64, usize>,
+}
+
+impl ToolCallsAccumulator {
+    fn slot(&mut self, index: Option<u64>, id: Option<&str>) -> &mut ToolCallDelta {
+        let starts_new = |call: &ToolCallDelta| {
+            id.is_some_and(|new_id| call.id.as_deref().is_some_and(|known| known != new_id))
+        };
+        let existing = match index {
+            Some(idx) => self.by_index.get(&idx).copied(),
+            None => self.calls.len().checked_sub(1),
+        }
+        .filter(|&pos| !starts_new(&self.calls[pos]));
+        let pos = existing.unwrap_or_else(|| {
+            self.calls.push(ToolCallDelta::default());
+            self.calls.len() - 1
+        });
+        if let Some(idx) = index {
+            self.by_index.insert(idx, pos);
+        }
+        &mut self.calls[pos]
+    }
+
+    fn push_delta(&mut self, call: &Value) {
+        let index = call.get("index").and_then(Value::as_u64);
+        let id = call
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let slot = self.slot(index, id);
+        if let Some(id_val) = id {
+            slot.id = Some(id_val.to_string());
+        }
+        if let Some(function) = call.get("function") {
+            if let Some(name) = function
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                slot.name = Some(name.to_string());
+            }
+            if let Some(args) = function.get("arguments").and_then(Value::as_str) {
+                slot.arguments.push_str(args);
+            }
+        }
+    }
+
+    fn into_tool_calls(self) -> Option<Vec<OpenAiToolCall>> {
+        if self.calls.is_empty() {
+            return None;
+        }
+        Some(
+            self.calls
+                .into_iter()
+                .enumerate()
+                .map(|(i, c)| OpenAiToolCall {
+                    id: c.id.unwrap_or_else(|| format!("call_{}", i)),
+                    tool_type: default_tool_type(),
+                    function: OpenAiToolCallFunction {
+                        name: c.name.unwrap_or_default(),
+                        arguments: c.arguments,
+                    },
+                })
+                .collect(),
+        )
+    }
+}
+
+/// Folds SSE `chat.completion.chunk` events into a single [`OpenAiResponse`], emitting live
+/// `(thinking_delta, content_delta)` callbacks along the way.
+#[derive(Debug, Default)]
+struct SseStreamAssembler {
+    role: Option<String>,
+    content: String,
+    reasoning_content: String,
+    reasoning: String,
+    tool_calls: ToolCallsAccumulator,
+    finish_reason: Option<String>,
+    usage: Option<OpenAiUsage>,
+    saw_done: bool,
+}
+
+impl SseStreamAssembler {
+    fn on_data<F>(&mut self, data: &str, on_delta: &mut F) -> Result<bool, OllamaError>
+    where
+        F: FnMut(&str, &str),
+    {
+        if data == "[DONE]" {
+            self.saw_done = true;
+            return Ok(true);
+        }
+        let chunk: Value = serde_json::from_str(data).map_err(|e| {
+            OllamaError::Decode(format!(
+                "SSE chunk decode error: {} — data: {:?}",
+                e,
+                preview_snippet(data, 120)
+            ))
+        })?;
+        if chunk.is_null() {
+            return Err(OllamaError::RateLimitExceeded(
+                "API returned JSON null (rate limit exceeded); wait and retry.".to_string(),
+            ));
+        }
+        if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
+            return Err(OllamaError::ApiError(StatusCode::OK, error.to_string()));
+        }
+        if let Some(usage_val) = chunk.get("usage").filter(|u| !u.is_null())
+            && let Ok(parsed) = serde_json::from_value::<OpenAiUsage>(usage_val.clone())
+        {
+            self.usage = Some(parsed);
+        }
+        if let Some(choices) = chunk.get("choices").and_then(Value::as_array)
+            && let Some(choice) = choices.first()
+        {
+            if let Some(reason) = choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                self.finish_reason = Some(reason.to_string());
+            }
+            if let Some(delta) = choice.get("delta").filter(|d| !d.is_null()) {
+                if let Some(role) = delta
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.role = Some(role.to_string());
+                }
+                let rc = delta
+                    .get("reasoning_content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let r = delta.get("reasoning").and_then(Value::as_str).unwrap_or("");
+                let content_delta = delta.get("content").and_then(Value::as_str).unwrap_or("");
+                let think_delta = if !rc.is_empty() {
+                    self.reasoning_content.push_str(rc);
+                    rc
+                } else if !r.is_empty() {
+                    self.reasoning.push_str(r);
+                    r
+                } else {
+                    ""
+                };
+                if !content_delta.is_empty() {
+                    self.content.push_str(content_delta);
+                }
+                if !think_delta.is_empty() || !content_delta.is_empty() {
+                    on_delta(think_delta, content_delta);
+                }
+                if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                    for call in calls {
+                        self.tool_calls.push_delta(call);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn complete_at_eof(&self) -> bool {
+        self.saw_done
+            || self
+                .finish_reason
+                .as_deref()
+                .is_some_and(|r| !r.is_empty() && r != "error")
+            || !self.content.is_empty()
+    }
+
+    fn into_response(self) -> OpenAiResponse {
+        OpenAiResponse {
+            choices: vec![OpenAiChoice {
+                message: OpenAiMessage {
+                    role: self.role.unwrap_or_else(|| "assistant".to_string()),
+                    content: Some(self.content),
+                    tool_calls: self.tool_calls.into_tool_calls(),
+                    tool_call_id: None,
+                    reasoning_content: (!self.reasoning_content.is_empty())
+                        .then_some(self.reasoning_content),
+                    reasoning: (!self.reasoning.is_empty()).then_some(self.reasoning),
+                },
+                finish_reason: self.finish_reason,
+            }],
+            usage: self.usage,
+        }
+    }
+}
+
+/// Decodes a plain non-streaming JSON body, explicitly surfacing JSON `null` as a rate-limit error.
+fn decode_plain_json_response(body: &str) -> Result<OpenAiResponse, OllamaError> {
+    let trimmed = body.trim();
+    if trimmed == "null" {
+        return Err(OllamaError::RateLimitExceeded(
+            "API returned JSON null (rate limit exceeded); wait and retry.".to_string(),
+        ));
+    }
+    serde_json::from_str::<OpenAiResponse>(trimmed).map_err(|e| {
+        OllamaError::Decode(format!(
+            "OpenAI JSON decode error: {} — body: {:?}",
+            e,
+            preview_snippet(trimmed, 120)
+        ))
+    })
+}
+
+/// Parses a model list JSON payload into sorted unique model ID strings.
+fn parse_models_list(body: &str) -> Result<Vec<String>, OllamaError> {
+    let trimmed = body.trim();
+    if trimmed == "null" {
+        return Err(OllamaError::RateLimitExceeded(
+            "API returned JSON null while listing models; wait and retry.".to_string(),
+        ));
+    }
+    let parsed: ModelsListResponse = serde_json::from_str(trimmed).map_err(|e| {
+        OllamaError::Decode(format!(
+            "Decode /models error: {} — body: {:?}",
+            e,
+            preview_snippet(trimmed, 120)
+        ))
+    })?;
+    let mut out = Vec::new();
+    for item in parsed.data.into_iter().chain(parsed.models) {
+        if let Some(id) = item
+            .id
+            .or(item.name)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// Lightweight blocking client for OpenAI-compatible `/chat/completions` endpoints.
+pub struct OpenAiClient {
+    pub endpoint: String,
+    /// Optional Bearer token (never logged or included in error strings).
+    api_key: Option<String>,
+    pub model: String,
+    pub max_tokens: u32,
+    pub temperature: Option<f32>,
+    pub think_mode: ThinkMode,
+    pub timeout_secs: u64,
+    temperature_unsupported: AtomicBool,
+    client: Client,
+}
+
+impl OpenAiClient {
+    pub fn from_config(config: &AiConfig) -> Result<Self, OllamaError> {
+        let timeout_secs = config.timeout_secs.max(1);
+        let client = Client::builder()
+            .timeout(Duration::from_secs(timeout_secs))
+            .build()
+            .map_err(|e| OllamaError::Transport(format!("Failed to build HTTP client: {}", e)))?;
+        let env_key = std::env::var("OPENAI_API_KEY")
+            .or_else(|_| std::env::var("LLM_API_KEY"))
+            .ok();
+        let api_key = resolve_api_key(config.api_key.as_deref(), env_key.as_deref());
+
+        Ok(Self {
+            endpoint: config.url.trim().to_string(),
+            api_key,
+            model: config.model.clone(),
+            max_tokens: config.max_tokens,
+            temperature: config.temperature,
+            think_mode: ThinkMode::from_config(config.think, &config.think_effort),
+            timeout_secs,
+            temperature_unsupported: AtomicBool::new(false),
+            client,
+        })
+    }
+
+    fn apply_auth(
+        &self,
+        req: reqwest::blocking::RequestBuilder,
+    ) -> reqwest::blocking::RequestBuilder {
+        match self.api_key.as_deref() {
+            Some(key) if !key.is_empty() => req.bearer_auth(key),
+            _ => req,
+        }
+    }
+
+    fn build_request(
+        &self,
+        messages: Vec<OllamaMessage>,
+        tools: Option<Vec<Value>>,
+        stream: bool,
+        include_temperature: bool,
+    ) -> OpenAiRequest {
+        let reasoning_effort = match self.think_mode {
+            ThinkMode::Low => Some("low".to_string()),
+            ThinkMode::Medium => Some("medium".to_string()),
+            ThinkMode::High => Some("high".to_string()),
+            ThinkMode::Off | ThinkMode::Auto => None,
+        };
+        let temperature = if include_temperature && !self.temperature_unsupported.load(Ordering::Relaxed)
+        {
+            self.temperature
+        } else {
+            None
+        };
+        OpenAiRequest {
+            model: self.model.clone(),
+            messages: to_openai_messages(messages),
+            stream,
+            tools,
+            temperature,
+            max_tokens: Some(self.max_tokens),
+            reasoning_effort,
+        }
+    }
+
+    fn map_send_error(&self, err: reqwest::Error) -> OllamaError {
+        if err.is_timeout() {
+            OllamaError::Transport(format!(
+                "Timeout after {}s waiting for model '{}': {}",
+                self.timeout_secs, self.model, err
+            ))
+        } else if err.is_connect() {
+            OllamaError::Transport(format!(
+                "Connection failed at {}: {}",
+                self.endpoint, err
+            ))
+        } else {
+            OllamaError::Transport(err.to_string())
+        }
+    }
+
+    /// Queries the sibling `GET /models` endpoint derived from `self.endpoint`.
+    pub fn list_models(&self) -> Result<Vec<String>, OllamaError> {
+        let models_url = models_url_from_endpoint(&self.endpoint).ok_or_else(|| {
+            OllamaError::BadRequest(format!("Invalid endpoint URL: '{}'", self.endpoint))
+        })?;
+        let res = self
+            .apply_auth(self.client.get(&models_url).timeout(Duration::from_secs(10)))
+            .send()
+            .map_err(|e| self.map_send_error(e))?;
+
+        if !res.status().is_success() {
+            let status = res.status();
+            let body = res.text().unwrap_or_default();
+            return Err(classify_http_error(status, body));
+        }
+
+        let body = res
+            .text()
+            .map_err(|e| OllamaError::Transport(format!("Failed to read /models body: {}", e)))?;
+        parse_models_list(&body)
+    }
+
+    /// Sends one chat turn to `self.endpoint` with `stream: true`.
+    ///
+    /// Automatically reads SSE `data:` streams with live `on_delta(thinking, content)` callbacks,
+    /// falls back to plain JSON decoding if the server answers with a non-streaming JSON body,
+    /// and retries once without `temperature` if a reasoning model rejects the field.
+    pub fn chat_stream<F>(
+        &self,
+        messages: Vec<OllamaMessage>,
+        tools: Option<Vec<Value>>,
+        mut on_delta: F,
+    ) -> Result<OllamaResponse, OllamaError>
+    where
+        F: FnMut(&str, &str),
+    {
+        let req = self.build_request(messages.clone(), tools.clone(), true, true);
+        let res = self
+            .apply_auth(self.client.post(&self.endpoint).json(&req))
+            .send()
+            .map_err(|e| self.map_send_error(e))?;
+
+        if !res.status().is_success() {
+            let status = res.status();
+            let error_text = res.text().unwrap_or_default();
+            if req.temperature.is_some() && rejects_temperature_parameter(status, &error_text) {
+                self.temperature_unsupported.store(true, Ordering::Relaxed);
+                let retry_req = self.build_request(messages, tools, true, false);
+                let retry_res = self
+                    .apply_auth(self.client.post(&self.endpoint).json(&retry_req))
+                    .send()
+                    .map_err(|e| self.map_send_error(e))?;
+                return self.read_chat_response(retry_res, &mut on_delta);
+            }
+            return Err(classify_http_error(status, error_text));
+        }
+
+        self.read_chat_response(res, &mut on_delta)
+    }
+
+    fn read_chat_response<F>(
+        &self,
+        res: reqwest::blocking::Response,
+        on_delta: &mut F,
+    ) -> Result<OllamaResponse, OllamaError>
+    where
+        F: FnMut(&str, &str),
+    {
+        if !res.status().is_success() {
+            let status = res.status();
+            let error_text = res.text().unwrap_or_default();
+            return Err(classify_http_error(status, error_text));
+        }
+
+        let is_sse = res
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+
+        if !is_sse {
+            let body = res
+                .text()
+                .map_err(|e| OllamaError::Transport(format!("Response read error: {}", e)))?;
+            let trimmed = body.trim_start();
+            // Some gateways stream SSE lines without setting Content-Type: text/event-stream.
+            if trimmed.starts_with("data:") || trimmed.starts_with(':') {
+                let mut assembler = SseStreamAssembler::default();
+                for line in body.lines() {
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with(':') {
+                        continue;
+                    }
+                    if let Some(data) = t.strip_prefix("data:")
+                        && assembler.on_data(data.trim(), on_delta)?
+                    {
+                        break;
+                    }
+                }
+                return to_ollama_response(assembler.into_response());
+            }
+            let parsed = decode_plain_json_response(&body)?;
+            let ollama_resp = to_ollama_response(parsed)?;
+            let think = ollama_resp.message.thinking.as_deref().unwrap_or("");
+            let content = ollama_resp.message.content.as_deref().unwrap_or("");
+            if !think.is_empty() || !content.is_empty() {
+                on_delta(think, content);
+            }
+            return Ok(ollama_resp);
+        }
+
+        let mut reader = BufReader::new(res);
+        let mut line = String::new();
+        let mut assembler = SseStreamAssembler::default();
+
+        loop {
+            line.clear();
+            let bytes_read = reader
+                .read_line(&mut line)
+                .map_err(|e| OllamaError::Transport(format!("Stream read error: {}", e)))?;
+            if bytes_read == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with(':') {
+                continue;
+            }
+            if let Some(data) = trimmed.strip_prefix("data:") {
+                if assembler.on_data(data.trim(), on_delta)? {
+                    break;
+                }
+            }
+        }
+
+        if !assembler.complete_at_eof() {
+            return Err(OllamaError::Transport(
+                "SSE stream ended before [DONE] or finish_reason".to_string(),
+            ));
+        }
+
+        to_ollama_response(assembler.into_response())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn models_url_derives_sibling_models_endpoint() {
+        assert_eq!(
+            models_url_from_endpoint("https://api.openai.com/v1/chat/completions"),
+            Some("https://api.openai.com/v1/models".into())
+        );
+        assert_eq!(
+            models_url_from_endpoint("https://example.invalid/api/chat/completions/"),
+            Some("https://example.invalid/api/models".into())
+        );
+        assert_eq!(
+            models_url_from_endpoint("http://localhost:8000/v1"),
+            Some("http://localhost:8000/v1/models".into())
+        );
+        assert_eq!(
+            models_url_from_endpoint("http://localhost:8000"),
+            Some("http://localhost:8000/models".into())
+        );
+    }
+
+    #[test]
+    fn request_maps_openai_fields_and_tool_call_history() {
+        let msgs = vec![
+            OllamaMessage {
+                role: "assistant".into(),
+                content: None,
+                thinking: None,
+                tool_calls: Some(vec![OllamaToolCall {
+                    id: Some("call_abc".into()),
+                    function: OllamaToolCallFunction {
+                        name: "grep_para".into(),
+                        arguments: json!({ "ids": ["P1"] }),
+                    },
+                }]),
+                tool_call_id: None,
+            },
+            OllamaMessage::tool_result("call_abc", "para text"),
+        ];
+        let req = OpenAiRequest {
+            model: "test-model".into(),
+            messages: to_openai_messages(msgs),
+            stream: true,
+            tools: None,
+            temperature: Some(0.2),
+            max_tokens: Some(1024),
+            reasoning_effort: Some("medium".into()),
+        };
+        let val = serde_json::to_value(&req).unwrap();
+        assert!(val.get("options").is_none());
+        assert!(val.get("think").is_none());
+        assert_eq!(val["max_tokens"], 1024);
+        assert_eq!(val["reasoning_effort"], "medium");
+        assert_eq!(val["messages"][0]["content"], "");
+        assert_eq!(val["messages"][0]["tool_calls"][0]["id"], "call_abc");
+        assert_eq!(
+            val["messages"][0]["tool_calls"][0]["function"]["arguments"],
+            "{\"ids\":[\"P1\"]}"
+        );
+        assert_eq!(val["messages"][1]["role"], "tool");
+        assert_eq!(val["messages"][1]["tool_call_id"], "call_abc");
+    }
+
+    #[test]
+    fn sse_assembler_collects_content_reasoning_tool_calls_and_usage() {
+        let mut asm = SseStreamAssembler::default();
+        let mut deltas = Vec::new();
+        let mut cb = |t: &str, c: &str| deltas.push((t.to_string(), c.to_string()));
+
+        assert!(
+            !asm.on_data(
+                r#"{"choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Think "}}]}"#,
+                &mut cb
+            )
+            .unwrap()
+        );
+        assert!(
+            !asm.on_data(
+                r#"{"choices":[{"index":0,"delta":{"content":"Hel"}}]}"#,
+                &mut cb
+            )
+            .unwrap()
+        );
+        assert!(
+            !asm.on_data(
+                r#"{"choices":[{"index":0,"delta":{"content":"lo","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"grep_para","arguments":"{\"ids\":"}}]}}]}"#,
+                &mut cb
+            )
+            .unwrap()
+        );
+        assert!(
+            !asm.on_data(
+                r#"{"choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,"function":{"arguments":"[\"P2\"]}"}}]}}],"usage":{"prompt_tokens":11,"completion_tokens":7}}"#,
+                &mut cb
+            )
+            .unwrap()
+        );
+        assert!(asm.on_data("[DONE]", &mut cb).unwrap());
+
+        assert_eq!(
+            deltas,
+            vec![
+                ("Think ".into(), "".into()),
+                ("".into(), "Hel".into()),
+                ("".into(), "lo".into()),
+            ]
+        );
+        let resp = to_ollama_response(asm.into_response()).unwrap();
+        assert_eq!(resp.message.content.as_deref(), Some("Hello"));
+        assert_eq!(resp.message.thinking.as_deref(), Some("Think "));
+        assert_eq!(resp.prompt_eval_count, 11);
+        assert_eq!(resp.eval_count, 7);
+        assert_eq!(resp.done_reason.as_deref(), Some("tool_calls"));
+        let calls = resp.message.tool_calls.unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id.as_deref(), Some("c1"));
+        assert_eq!(calls[0].function.name, "grep_para");
+        assert_eq!(calls[0].function.arguments, json!({ "ids": ["P2"] }));
+    }
+
+    #[test]
+    fn plain_json_and_null_rate_limit_decode_cleanly() {
+        let null_err = decode_plain_json_response("null").unwrap_err();
+        assert!(matches!(null_err, OllamaError::RateLimitExceeded(_)));
+
+        let body = r#"{
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": "Context window is bounded." }
+            }],
+            "usage": { "prompt_tokens": 15, "completion_tokens": 6 }
+        }"#;
+        let resp = to_ollama_response(decode_plain_json_response(body).unwrap()).unwrap();
+        assert_eq!(
+            resp.message.content.as_deref(),
+            Some("Context window is bounded.")
+        );
+        assert_eq!(resp.prompt_eval_count, 15);
+        assert_eq!(resp.eval_count, 6);
+        assert_eq!(resp.done_reason.as_deref(), Some("stop"));
+    }
+
+    #[test]
+    fn parses_openai_and_models_array_envelopes() {
+        let openai = r#"{"data":[{"id":"model-a"},{"id":"model-b"}]}"#;
+        assert_eq!(parse_models_list(openai).unwrap(), vec!["model-a", "model-b"]);
+        let alt = r#"{"models":[{"id":"m1"},{"name":"m2"}]}"#;
+        assert_eq!(parse_models_list(alt).unwrap(), vec!["m1", "m2"]);
+        assert!(matches!(
+            parse_models_list("null").unwrap_err(),
+            OllamaError::RateLimitExceeded(_)
+        ));
+    }
+
+    #[test]
+    fn detects_temperature_rejection_errors() {
+        let body = r#"{"error":{"message":"Unsupported value: 'temperature' does not support 0.0","type":"invalid_request_error","param":"temperature","code":"unsupported_value"}}"#;
+        assert!(rejects_temperature_parameter(StatusCode::BAD_REQUEST, body));
+        assert!(!rejects_temperature_parameter(
+            StatusCode::UNAUTHORIZED,
+            body
+        ));
+        assert!(!rejects_temperature_parameter(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"param":"max_tokens","type":"invalid_request_error"}}"#
+        ));
+    }
+}

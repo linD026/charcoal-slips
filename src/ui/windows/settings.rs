@@ -526,6 +526,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
         ui,
         body_w,
         &[
+            "API Format:",
             "Endpoint URL:",
             "API Key:",
             "Model:",
@@ -539,9 +540,11 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
     );
     ui.add(
         egui::Label::new(
-            egui::RichText::new("Direct Ollama /api/chat settings (endpoint URL is sent verbatim and never rewritten).")
-                .weak()
-                .small(),
+            egui::RichText::new(
+                "Choose Ollama (/api/chat NDJSON) or OpenAI-compatible (/chat/completions SSE/JSON). URL is sent verbatim.",
+            )
+            .weak()
+            .small(),
         )
         .wrap(true),
     );
@@ -551,17 +554,39 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
         .num_columns(2)
         .spacing([col_spacing, 8.0])
         .show(ui, |ui| {
-            ui.label("Endpoint URL:")
-                .on_hover_text("Exact Ollama chat URL (e.g. http://localhost:11434/api/chat).");
+            let api_format = draft.ai.api_format;
+            ui.label("API Format:")
+                .on_hover_text(crate::config::AiApiFormat::COMPARISON_TOOLTIP);
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_source("settings_ai_api_format")
+                    .width(120.0)
+                    .selected_text(api_format.label())
+                    .show_ui(ui, |ui| {
+                        for fmt in crate::config::AiApiFormat::ALL {
+                            ui.selectable_value(&mut draft.ai.api_format, fmt, fmt.label());
+                        }
+                    });
+                ui.label(egui::RichText::new("?").weak().small())
+                    .on_hover_text(crate::config::AiApiFormat::COMPARISON_TOOLTIP);
+            });
+            ui.end_row();
+
+            ui.label("Endpoint URL:").on_hover_text(format!(
+                "Exact chat endpoint URL (e.g. {}). Sent verbatim without rewriting.",
+                draft.ai.api_format.endpoint_hint()
+            ));
             ui.add(
                 egui::TextEdit::singleline(&mut draft.ai.url)
-                    .hint_text("http://localhost:11434/api/chat")
+                    .hint_text(draft.ai.api_format.endpoint_hint())
                     .desired_width(field_w),
             );
             ui.end_row();
 
-            ui.label("API Key:")
-                .on_hover_text("Optional Bearer token sent as Authorization: Bearer <key>. Leave empty to use the OLLAMA_API_KEY env var (or no auth for local Ollama).");
+            let env_hint = draft.ai.api_format.env_key_hint();
+            ui.label("API Key:").on_hover_text(format!(
+                "Optional Bearer token sent as Authorization: Bearer <key>. Leave empty to use {} env var (or no auth for local endpoints).",
+                env_hint
+            ));
             ui.horizontal(|ui| {
                 let reveal_id = egui::Id::new("settings_ai_reveal_api_key");
                 let mut reveal = ui
@@ -575,7 +600,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
                     .add(
                         egui::TextEdit::singleline(&mut key_buf)
                             .password(!reveal)
-                            .hint_text("Optional (or set OLLAMA_API_KEY env var)")
+                            .hint_text(format!("Optional (or set {} env var)", env_hint))
                             .desired_width(key_input_w),
                     )
                     .changed()

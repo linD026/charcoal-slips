@@ -327,17 +327,23 @@ impl CCslipsApp {
                                         }
                                     });
 
+                                let models_path = self.config.ai.api_format.models_path_hint();
+                                let fmt_label = self.config.ai.api_format.label();
                                 if self.chat.models_loading {
                                     ui.add_sized(
                                         egui::vec2(24.0, 20.0),
                                         egui::Spinner::new().size(15.0),
                                     )
-                                    .on_hover_text("Loading models from Ollama (/api/tags)...");
+                                    .on_hover_text(format!(
+                                        "Loading models from {} ({})...",
+                                        fmt_label, models_path
+                                    ));
                                 } else if ui
                                     .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("🔄"))
-                                    .on_hover_text(
-                                        "Refresh available models from Ollama (/api/tags)",
-                                    )
+                                    .on_hover_text(format!(
+                                        "Refresh available models from {} ({})",
+                                        fmt_label, models_path
+                                    ))
                                     .clicked()
                                 {
                                     refresh_models(
@@ -384,6 +390,13 @@ impl CCslipsApp {
                                 } else {
                                     palette.info
                                 };
+                                pill_badge_tip(
+                                    ui,
+                                    self.config.ai.api_format.label(),
+                                    palette.muted,
+                                    false,
+                                    crate::config::AiApiFormat::COMPARISON_TOOLTIP,
+                                );
                                 pill_badge_tip(
                                     ui,
                                     &format!("PMM: {} msg", self.chat.memory.len()),

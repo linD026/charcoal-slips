@@ -1,6 +1,6 @@
 # AI Chat, Unified Tools & Agent Subsystem (`src/ai/`)
 
-`src/ai/` implements a streaming multi-turn AI Chat tab (`RightTab::Chat`), session-scoped conversation memory (PMM), unified executable and prompt-only tools (`ToolSpec`), and an Ollama `/api/chat` + `/api/tags` client. Background requests run via `reqwest::blocking` and stream live `AiEvent` updates back to `egui` without blocking the UI thread.
+`src/ai/` implements a streaming multi-turn AI Chat tab (`RightTab::Chat`), session-scoped conversation memory (PMM), unified executable and prompt-only tools (`ToolSpec`), and direct clients for both Ollama (`/api/chat` NDJSON + `/api/tags`) and OpenAI-compatible (`/chat/completions` SSE/JSON + `/models`) endpoints. Background requests run via `reqwest::blocking` and stream live `AiEvent` updates back to `egui` without blocking the UI thread.
 
 ## End-to-End Execution Flow
 
@@ -10,6 +10,7 @@ flowchart LR
     Dispatch -->|"ChatState + PMM boundary"| Agent["run_agent_request\n(src/ai/agent.rs)"]
     Agent --> PMM["prompts.rs & context.rs\n(src/ai/pmm/)"]
     Agent <-->|"NDJSON stream: true"| Ollama["OllamaClient::chat_stream\n(src/ai/providers/ollama.rs)"]
+    Agent <-->|"SSE / JSON"| OpenAi["OpenAiClient::chat_stream\n(src/ai/providers/openai.rs)"]
     Agent <-->|"ToolSpec registry"| Tools["grep_para / grammar\n(src/ai/tools/)"]
     Agent -->|"AiEvent::Delta / Step / Finished\n+ request_repaint()"| App["CCslipsApp::update\n(src/main.rs)"]
     App --> ChatUI["RightTab::Chat + Tools Window\n(ai_chat.rs, windows/tools.rs)"]
@@ -23,14 +24,15 @@ flowchart LR
 | `src/ai/mod.rs` | Shared types: `AiStatus` (`Running`/`Done`/`Failed`), `AgentStep`, `AgentStepKind` (`Reasoning`, `Tool`, `Error` + hover `description()`), `TurnOutput`, `TokenUsage`, `SelectionContext`, and `AiEvent`. |
 | `src/ai/chat.rs` | `ChatEntry` (holding `turns: Vec<TurnOutput>`, `tool_name`, `in_memory`, `steps`, `usage`), `ChatState`, `handle_event()`, `rebuild_memory()`, `send_chat_message()`, `run_tool()`, `rerun_entry()` (in-place replace in Chat & PMM), `refresh_models()`, and `approx_bytes()`. |
 | `src/ai/agent.rs` | Shared streaming `run_agent_request()` loop with bounded `max_turns`, unified `ToolSpec` dispatch (skipping execution when `!has_executor`), single-turn duration/token reporting (no duplicate metrics across `Reasoning` and `Response`), and live `AiEvent` streaming. |
-| `src/ai/providers/ollama.rs` | Direct blocking Ollama client modeled on Sashiko's `./ollama.rs`. Adds `ThinkMode` (`Off`, `Auto`, `Low`, `Medium`, `High` serialized as `bool` or effort string), NDJSON `chat_stream()`, `origin_from_endpoint()`, and `list_models()` (`GET {origin}/api/tags`). Never rewrites `AiConfig::url`. |
+| `src/ai/providers/ollama.rs` | Direct blocking Ollama client modeled on Sashiko's `./ollama.rs`. Adds `ThinkMode` (`Off`, `Auto`, `Low`, `Medium`, `High` serialized as `bool` or effort string), NDJSON `chat_stream()`, `origin_from_endpoint()`, `list_models()` (`GET {origin}/api/tags`), and shared `resolve_api_key` / `classify_http_error` / `preview_snippet` helpers. Reports JSON decode failures via `OllamaError::Decode` with a truncated line preview (not HTTP 500). Never rewrites `AiConfig::url`. |
+| `src/ai/providers/openai.rs` | Direct blocking OpenAI-compatible `/chat/completions` client modeled on Sashiko's `openai.rs` and `openai_common.rs`. Handles SSE `data:` streams (live deltas, `reasoning_content`/`reasoning`, chunked `tool_calls` by `index`, inline `error` objects, EOF after `finish_reason`), plain JSON fallback, JSON `null` rate-limit detection, single retry without `temperature` when rejected (400/422), and `list_models()` (`GET {base}/models` supporting `{data:[{id}]}` and `{models:[{id|name}]}`). |
 | `src/ai/tools/mod.rs` | Unified `ToolSpec` registry combining executable context tools (`list_paras`, `grep_para`) and prompt-only skills (`grammar`). Provides `all_tools()`, `chip_tools()`, `find_tool()`, `tool_schemas_excluding()`, and `tool_guidelines_block()`. |
 | `src/ai/tools/list_paras.rs` | Executable global paragraph indexer (`LIST_PARAS_TOOL`). Scans the active snapshot top-to-bottom and returns `[P1] (Section, Lstart-Lend) [SELECTED|CURSOR]` lines plus 120-char UI hover previews. |
 | `src/ai/tools/grep_para.rs` | Executable ID-based paragraph extractor (`GREP_PARA_TOOL`). Fetches full comment-stripped `[Paragraph P#]` blocks for IDs picked from `list_paras`, joining across full-line `%` comments. |
 | `src/ai/tools/grammar.rs` | Prompt-only skill tool (`GRAMMAR_TOOL`, `has_executor: false`, `stateless_by_default: true`). Skips code execution and attaches its `followup_prompt` for the next inference turn (works for both `Ctrl+I`/chip and LLM tool-calling). |
 | `src/ai/pmm/memory.rs` | Session-scoped `ConversationMemory` (PMM) bounded by `max_messages` and `max_chars`, with `clear()`, `push_turn()`, and `approx_bytes()`. |
 | `src/ai/pmm/prompts.rs` | `build_chat_system_prompt()` combining the base prompt, explicit `Workflow Rules` (`Plan -> Action 1 -> Action 2 -> ... -> Final Response`, no repeating earlier steps), and `tool_guidelines_block()`. |
-| `src/ai/pmm/context.rs` | `AgentContext` framing prior PMM history with `[Conversation History]` and `[Current Request]`, protecting `system` (index `0`) and `current_user_idx` in `trim_to_budget()`, deduplicating `grep_para` directions, and combining tool output + `[Next Step Guideline]` into one `assistant` message. |
+| `src/ai/pmm/context.rs` | `AgentContext` framing prior PMM history with `[Conversation History]` and `[Current Request]`, protecting `system` (index `0`) and `current_user_idx` in `trim_to_budget()`, deduplicating `grep_para` directions, and combining tool output + `[Next Step Guideline]` into `role: "tool"` (with `tool_call_id` for OpenAI format) or one `assistant` message (for Ollama format). |
 
 ## Prompt Routing & PMM Memory Boundary
 
@@ -44,7 +46,7 @@ flowchart LR
 ## UI Components & Rendering
 
 - **Chat Panel (`src/ui/panels/tabs/ai_chat/{mod,cards}.rs`):**
-  - **Bottom Composer & Two-Line Controls Bar:** Auto-attached dismissible selection pill (`📎 L#–L#`), quick `chip_tools()` buttons, multi-line input (`Enter` sends, `Shift+Enter` newline). Directly below sits the two-line controls bar (`Ollama` | model dropdown | refresh/spinner | `Think:`, and `PMM: X msg` | `Clear` | `Tools`) with a right-aligned `Send` button.
+  - **Bottom Composer & Two-Line Controls Bar:** Auto-attached dismissible selection pill (`📎 L#–L#`), quick `chip_tools()` buttons, multi-line input (`Enter` sends, `Shift+Enter` newline). Directly below sits the two-line controls bar (model dropdown | refresh/spinner | `Think:`, and format badge `Ollama`/`OpenAI` with comparison tooltip | `PMM: X msg` | `Clear` | `Tools`) with a right-aligned `Send` button.
   - **Chat Bubbles:** Right-aligned `You` bubble (single timestamp + Selection box containing `⮐ Jump` and quoted preview) and left-aligned `Assistant (<model>)` card (header with status + `Stateless` / `+ Add to Memory`, inline active-turn `Reasoning (live)` while streaming, grouped step outputs separated by thin dividers and `Step N` pills).
   - **Single-Line Summary Bar:** `Turns:X Steps:Y | Token In:A Out:B | Z.Z s`.
   - **Collapsible `Steps & Debug Details`:** Displays `endpoint`, `load`, and `eval` timings, and per-step cards numbered per turn (`T1 Step 1`, `T1 Step 2`, `T2 Step 1`) with `In: X, Out: Y Token` and plain-English badges (`Reasoning`, `Tool`, `Error`) + hover tooltips. Each step's `Context / Details` text is **folded by default** (auto-open only on `Error`).
@@ -57,11 +59,12 @@ flowchart LR
 
 | Field | Default | Purpose |
 | --- | --- | --- |
+| `api_format` | `"ollama"` | Wire protocol: `"ollama"` (`/api/chat` NDJSON, `/api/tags`) or `"openai"` (`/chat/completions` SSE/JSON, `/models`). |
 | `url` | `"http://localhost:11434/api/chat"` | Exact generative chat endpoint URL (never rewritten). |
-| `api_key` | `None` | Optional Bearer token (`Authorization: Bearer <key>`); falls back to `OLLAMA_API_KEY` env var when unset/empty. Never logged. |
-| `model` | `"gemma4:e2b"` | Ollama model identifier. |
+| `api_key` | `None` | Optional Bearer token (`Authorization: Bearer <key>`); falls back to `OLLAMA_API_KEY` (`ollama`) or `OPENAI_API_KEY`/`LLM_API_KEY` (`openai`). Never logged. |
+| `model` | `"gemma4:e2b"` | Model identifier sent to the active endpoint. |
 | `system_prompt` | Agentic LaTeX assistant prompt | Base system prompt combined with Workflow Rules and tool guidelines. |
-| `think` | `false` | Enables reasoning mode in `OllamaRequest::think`. |
+| `think` | `false` | Enables reasoning mode (`OllamaRequest::think` for Ollama; `reasoning_effort` for OpenAI when effort is `low`/`medium`/`high`). |
 | `think_effort` | `"off"` | `"off" | "auto" | "low" | "medium" | "high"`. |
 | `max_turns` | `5` | Maximum model turns per selection-scoped run (tools disabled on final turn). |
 | `num_ctx` | `32768` | Passed to `options.num_ctx` and used to size `AgentContext`. |

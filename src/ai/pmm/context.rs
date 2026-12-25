@@ -68,12 +68,16 @@ impl AgentContext {
         self.trim_to_budget();
     }
 
-    /// Appends tool output and its optional follow-up guideline as a single structured
-    /// `assistant` message (matching Ollama `/api/chat` compatibility without inserting
-    /// a synthetic `user` turn that causes models to restart their reply).
+    /// Appends tool output and its optional follow-up guideline.
+    ///
+    /// - When `tool_call_id` is `Some(id)` (OpenAI-compatible `/chat/completions`), emits a
+    ///   `role: "tool"` message linked to that call ID.
+    /// - When `tool_call_id` is `None` (native Ollama `/api/chat`), emits a single structured
+    ///   `assistant` message without injecting a synthetic `user` turn.
     pub fn push_tool_result(
         &mut self,
         tool_name: &str,
+        tool_call_id: Option<&str>,
         output: String,
         followup_prompt: Option<&str>,
     ) {
@@ -81,8 +85,11 @@ impl AgentContext {
         if let Some(guidance) = followup_prompt.map(str::trim).filter(|s| !s.is_empty()) {
             content.push_str(&format!("\n\n[Next Step Guideline]\n{}", guidance));
         }
-        self.messages
-            .push(OllamaMessage::with_role_and_content("assistant", content));
+        let msg = match tool_call_id {
+            Some(id) => OllamaMessage::tool_result(id, content),
+            None => OllamaMessage::with_role_and_content("assistant", content),
+        };
+        self.messages.push(msg);
         self.trim_to_budget();
     }
 
@@ -159,6 +166,7 @@ mod tests {
         for i in 0..5 {
             ctx.push_tool_result(
                 "grep_para",
+                None,
                 format!("tool output chunk {} {}", i, pad),
                 Some("proceed"),
             );

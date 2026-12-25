@@ -99,6 +99,10 @@ pub struct OllamaMessage {
     pub thinking: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<OllamaToolCall>>,
+    /// Matching call ID for `role: "tool"` messages on OpenAI-compatible endpoints.
+    /// Unused (`None`) for native Ollama `/api/chat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 impl OllamaMessage {
@@ -108,12 +112,26 @@ impl OllamaMessage {
             content: Some(content.into()),
             thinking: None,
             tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: "tool".to_string(),
+            content: Some(content.into()),
+            thinking: None,
+            tool_calls: None,
+            tool_call_id: Some(tool_call_id.into()),
         }
     }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct OllamaToolCall {
+    /// Call identifier echoed back on `role: "tool"` responses for OpenAI-compatible endpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub function: OllamaToolCallFunction,
 }
 
@@ -161,6 +179,7 @@ impl Default for OllamaMessage {
             content: None,
             thinking: None,
             tool_calls: None,
+            tool_call_id: None,
         }
     }
 }
@@ -168,10 +187,12 @@ impl Default for OllamaMessage {
 #[derive(Debug)]
 pub enum OllamaError {
     BadRequest(String),
+    Authentication(String),
     NotFound(String),
     ServerError(String),
     BadGateway(String),
     RateLimitExceeded(String),
+    Decode(String),
     Transport(String),
     ApiError(StatusCode, String),
 }
@@ -180,10 +201,12 @@ impl fmt::Display for OllamaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BadRequest(msg) => write!(f, "Bad request (400): {}", msg),
+            Self::Authentication(msg) => write!(f, "Authentication error: {}", msg),
             Self::NotFound(msg) => write!(f, "Not found (404): {}", msg),
             Self::ServerError(msg) => write!(f, "Server error (500): {}", msg),
             Self::BadGateway(msg) => write!(f, "Bad gateway (502): {}", msg),
             Self::RateLimitExceeded(msg) => write!(f, "Rate limit exceeded (429): {}", msg),
+            Self::Decode(msg) => write!(f, "Response decode error: {}", msg),
             Self::Transport(msg) => write!(f, "Transport error: {}", msg),
             Self::ApiError(code, msg) => write!(f, "API error {}: {}", code, msg),
         }
@@ -239,9 +262,10 @@ pub fn origin_from_endpoint(endpoint: &str) -> Option<String> {
     Some(format!("{}://{}", scheme, authority))
 }
 
-fn classify_http_error(status: StatusCode, error_text: String) -> OllamaError {
+pub(crate) fn classify_http_error(status: StatusCode, error_text: String) -> OllamaError {
     match status.as_u16() {
         400 => OllamaError::BadRequest(error_text),
+        401 | 403 => OllamaError::Authentication(error_text),
         404 => OllamaError::NotFound(error_text),
         429 => OllamaError::RateLimitExceeded(error_text),
         500 => OllamaError::ServerError(error_text),
@@ -250,8 +274,24 @@ fn classify_http_error(status: StatusCode, error_text: String) -> OllamaError {
     }
 }
 
+/// Returns a short single-line preview of unexpected response payloads for diagnostics.
+pub(crate) fn preview_snippet(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for ch in text.chars().take(max_chars) {
+        if ch == '\r' || ch == '\n' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    if text.chars().count() > max_chars {
+        out.push_str("...");
+    }
+    out
+}
+
 /// Resolves the active Bearer API key from config, falling back to `env_key` when unset or blank.
-fn resolve_api_key(config_key: Option<&str>, env_key: Option<&str>) -> Option<String> {
+pub(crate) fn resolve_api_key(config_key: Option<&str>, env_key: Option<&str>) -> Option<String> {
     config_key
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -365,7 +405,7 @@ impl OllamaClient {
             .text()
             .map_err(|e| OllamaError::Transport(format!("Failed to read /api/tags body: {}", e)))?;
         let parsed: OllamaTagsResponse = serde_json::from_str(&body)
-            .map_err(|e| OllamaError::ServerError(format!("Decode /api/tags error: {}", e)))?;
+            .map_err(|e| OllamaError::Decode(format!("Decode /api/tags error: {}", e)))?;
         Ok(parsed.models.into_iter().map(|m| m.name).collect())
     }
 
@@ -413,8 +453,18 @@ impl OllamaClient {
             if trimmed.is_empty() {
                 continue;
             }
-            let chunk: OllamaStreamChunk = serde_json::from_str(trimmed)
-                .map_err(|e| OllamaError::ServerError(format!("Stream decode error: {}", e)))?;
+            let chunk: OllamaStreamChunk = serde_json::from_str(trimmed).map_err(|e| {
+                let snippet = preview_snippet(trimmed, 120);
+                let hint = if trimmed.starts_with("data:") {
+                    " (looks like OpenAI SSE — switch ai.api_format to \"openai\" in Settings)"
+                } else {
+                    ""
+                };
+                OllamaError::Decode(format!(
+                    "Stream decode error: {} — line: {:?}{}",
+                    e, snippet, hint
+                ))
+            })?;
 
             let think_delta = chunk.message.thinking.as_deref().unwrap_or("");
             let content_delta = chunk.message.content.as_deref().unwrap_or("");

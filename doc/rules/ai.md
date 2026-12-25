@@ -3,14 +3,17 @@
 Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat.rs`, `src/ui/windows/tools.rs`, or `src/ui/markdown.rs` must follow these rules:
 
 1. **Direct Endpoint & Simple Provider Layer:**
-   - Treat `AiConfig::url` as the exact chat endpoint URL in `src/ai/providers/ollama.rs`. Do not add legacy `/api/generate` rewriting or abstract cross-provider trait normalization layers.
-   - Derive `GET {origin}/api/tags` using `origin_from_endpoint` for model listing (matching `scripts/test_remote.sh`).
+   - Treat `AiConfig::url` as the exact chat endpoint URL in `src/ai/providers/ollama.rs` and `src/ai/providers/openai.rs`. Do not add legacy `/api/generate` rewriting or abstract cross-provider trait normalization layers.
+   - Select the client directly via `AiConfig::api_format` (`"ollama"` vs. `"openai"`); do not add host- or vendor-specific branches.
+   - For model listing, derive `GET {origin}/api/tags` for Ollama (`origin_from_endpoint`) and sibling `GET {base}/models` for OpenAI-compatible endpoints (`models_url_from_endpoint`).
+   - Report response JSON decode failures as `OllamaError::Decode` with a truncated snippet (never as `ServerError(500)`).
+   - Keep `tool_call_id` / `role: "tool"` for OpenAI-compatible tool turns and never log API keys or `Authorization` headers.
 2. **Strict PMM Memory Boundary & Explicit Context Framing:**
    - Only Chat requests (General Chat and Contextual Chat) read from or append to `ConversationMemory` (`src/ai/pmm/memory.rs`).
    - Prompt-only tools with `stateless_by_default == true` (e.g., `Ctrl+I` `grammar`) bypass PMM and expose a manual `+ Add to Memory` button on the completed card.
    - `rerun_entry` drops and replaces the target entry in-place in both `ChatState::entries` and `ConversationMemory` (via `rebuild_memory()`).
    - `AgentContext::with_history` must explicitly mark `[Conversation History]` and `[Current Request]` and protect both `system` (index `0`) and `current_user_idx` during `trim_to_budget()`.
-   - Combine tool output and `[Next Step Guideline]` into one structured `assistant` message rather than injecting a synthetic `user` role turn.
+   - Combine tool output and `[Next Step Guideline]` into one structured `assistant` message for native Ollama `/api/chat` (no synthetic `user` turn), or a `role: "tool"` message with matching `tool_call_id` for OpenAI-compatible `/chat/completions`.
 3. **Unified Tools Registry (`src/ai/tools/`):**
    - Represent executable context tools (`list_paras`, `grep_para`, `has_executor: true`) and prompt-only skills (`grammar`, `has_executor: false`) as `ToolSpec` entries under `src/ai/tools/`.
    - Each `ToolSpec` must define a compact `guideline` (embedded in `build_chat_system_prompt` via `tool_guidelines_block()`) and a `followup_prompt` (attached after tool output, or in place of execution when `!has_executor`).
@@ -21,7 +24,7 @@ Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat.rs`, `src/ui/windows/too
    - `grep_para` fetches full text by `ids` (`["P4", "P5"]`) and formats `[Paragraph P#]` headers reused by `src/ai/response.rs`.
    - Both strip full-line and unescaped inline `%` comments (reusing `autocomplete::latex_index::is_escaped_byte`), join across full-line comments transparently, and stop at true blank lines and structural commands (`\section`, `\subsection`, `\begin{...}`, `\end{...}`, etc.).
 5. **Bounded Streaming, Step Metrics & UI Rendering:**
-   - Use `OllamaClient::chat_stream` (NDJSON `stream: true`) and emit turn-tagged `AiEvent::Delta`, `AiEvent::Step`, and `AiEvent::Finished` with `egui_ctx.request_repaint()`.
+   - Use `OllamaClient::chat_stream` (NDJSON `stream: true`) or `OpenAiClient::chat_stream` (SSE `data:` stream with plain JSON fallback) and emit turn-tagged `AiEvent::Delta`, `AiEvent::Step`, and `AiEvent::Finished` with `egui_ctx.request_repaint()`.
    - Store per-turn outputs in `ChatEntry::turns: Vec<TurnOutput>` and render them grouped inside one `Assistant (<model>)` card separated by dividers and `Step N` pills.
    - Keep turn timestamps on the `You` bubble, `Jump` inside the Selection box, `Stateless` + `+ Add to Memory` together in the Assistant header, and `Rerun` + `Copy` in the footer. Show only the active unlogged turn's `Reasoning (live)` inline while streaming.
    - Use `Turns:X Steps:Y | Token In:A Out:B | Z.Z s` in the summary bar, `Steps & Debug Details` (no count repeat) for the collapsible header, `T<n> Step <k>` per-turn step numbering, and `In: X, Out: Y Token` formatting.
@@ -30,5 +33,5 @@ Agents modifying `src/ai/`, `src/ui/panels/tabs/ai_chat.rs`, `src/ui/windows/too
    - Render Markdown outputs via the shared `src/ui/markdown.rs` helper.
    - Respect `AiConfig::max_turns`, disable `tools` on the final turn, and serialize `ThinkMode` (`false` / `true` / `"low" | "medium" | "high"`) cleanly.
 6. **Reference File & Monitor Accounting:**
-   - Leave `./ollama.rs` untouched as a reference.
+   - Leave `./ollama.rs`, `./openai.rs`, `./openai_common.rs`, and `./openai_responses.rs` untouched as references.
    - Keep `AiChatResource` (`src/monitor.rs`) updated for any new heap-allocated fields on `ChatState`, `ChatEntry`, `TurnOutput`, or `ConversationMemory`.

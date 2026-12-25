@@ -306,6 +306,14 @@ impl CCslipsApp {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("2.").strong());
+                            ui.label("API Format: In Settings -> AI, choose");
+                            ui.label(egui::RichText::new("Ollama").strong().code());
+                            ui.label("(/api/chat NDJSON, /api/tags) or");
+                            ui.label(egui::RichText::new("OpenAI").strong().code());
+                            ui.label("(/chat/completions SSE/JSON, /models). Hover the format badge in Chat or Settings to compare details.");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("3.").strong());
                             ui.label("Paragraph Tools:");
                             ui.label(egui::RichText::new("list_paras").strong().code());
                             ui.label("and");
@@ -319,7 +327,7 @@ impl CCslipsApp {
                             ui.label("in the Chat bar to inspect prompts and schemas.");
                         });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("3.").strong());
+                            ui.label(egui::RichText::new("4.").strong());
                             ui.label("External File Edits: Checked on close, file switch, exit, and save. Clean buffers auto-reload (undoable with");
                             ui.label(egui::RichText::new("Ctrl/Cmd + Z").strong().code());
                             ui.label("). With unsaved edits, changed blocks open inline with");
@@ -331,7 +339,7 @@ impl CCslipsApp {
                             ui.label("navigator banner.");
                         });
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new("4.").strong());
+                            ui.label(egui::RichText::new("5.").strong());
                             ui.label("Perf & Monitor Tabs: Use");
                             ui.label(egui::RichText::new("Perf").strong().code());
                             ui.label("to record/pause frame timings and export reports, and");

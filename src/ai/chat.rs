@@ -5,6 +5,7 @@ use crate::ai::agent::{AgentRequest, run_agent_request};
 use crate::ai::pmm::memory::ConversationMemory;
 use crate::ai::pmm::prompts::build_user_prompt;
 use crate::ai::providers::ollama::{OllamaClient, OllamaMessage};
+use crate::ai::providers::openai::OpenAiClient;
 use crate::ai::tools::ToolSpec;
 use crate::ai::{AgentStep, AiEvent, AiStatus, SelectionContext, TokenUsage, TurnOutput};
 use crate::config::AiConfig;
@@ -514,7 +515,8 @@ fn dispatch_request(
     );
 }
 
-/// Queries Ollama `GET /api/tags` on a background thread and posts [`AiEvent::ModelsLoaded`].
+/// Queries available models on a background thread (`/api/tags` for Ollama, `/models` for
+/// OpenAI-compatible endpoints) and posts [`AiEvent::ModelsLoaded`].
 pub fn refresh_models(
     chat: &mut ChatState,
     config: AiConfig,
@@ -527,9 +529,15 @@ pub fn refresh_models(
     chat.models_loading = true;
     chat.models_error = None;
     thread::spawn(move || {
-        let result = OllamaClient::from_config(&config)
-            .and_then(|client| client.list_models())
-            .map_err(|e| e.to_string());
+        let result = match config.api_format {
+            crate::config::AiApiFormat::Ollama => {
+                OllamaClient::from_config(&config).and_then(|client| client.list_models())
+            }
+            crate::config::AiApiFormat::OpenAi => {
+                OpenAiClient::from_config(&config).and_then(|client| client.list_models())
+            }
+        }
+        .map_err(|e| e.to_string());
         let _ = tx.send(AiEvent::ModelsLoaded { models: result });
         egui_ctx.request_repaint();
     });

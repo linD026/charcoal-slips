@@ -7,13 +7,14 @@
 
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
-use crate::ai::providers::ollama::{OllamaClient, OllamaMessage};
+use crate::ai::providers::ollama::{OllamaClient, OllamaError, OllamaMessage, OllamaResponse};
+use crate::ai::providers::openai::OpenAiClient;
 use crate::ai::tools::grep_para::{
     IndexedParagraph, PREVIEW_MAX_CHARS, index_paragraphs, parse_para_ids_arg,
 };
 use crate::ai::tools::{find_tool, tool_schemas_excluding};
 use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, TokenUsage};
-use crate::config::AiConfig;
+use crate::config::{AiApiFormat, AiConfig};
 use eframe::egui;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -34,6 +35,35 @@ pub struct AgentRequest {
     pub direct_tool_name: Option<String>,
     pub tx: Sender<AiEvent>,
     pub egui_ctx: egui::Context,
+}
+
+enum ActiveClient {
+    Ollama(OllamaClient),
+    OpenAi(OpenAiClient),
+}
+
+impl ActiveClient {
+    fn from_config(config: &AiConfig) -> Result<Self, OllamaError> {
+        match config.api_format {
+            AiApiFormat::Ollama => OllamaClient::from_config(config).map(Self::Ollama),
+            AiApiFormat::OpenAi => OpenAiClient::from_config(config).map(Self::OpenAi),
+        }
+    }
+
+    fn chat_stream<F>(
+        &self,
+        messages: Vec<OllamaMessage>,
+        tools: Option<Vec<serde_json::Value>>,
+        on_delta: F,
+    ) -> Result<OllamaResponse, OllamaError>
+    where
+        F: FnMut(&str, &str),
+    {
+        match self {
+            Self::Ollama(c) => c.chat_stream(messages, tools, on_delta),
+            Self::OpenAi(c) => c.chat_stream(messages, tools, on_delta),
+        }
+    }
 }
 
 /// Executes a bounded multi-turn streaming agent request on the current thread.
@@ -65,7 +95,7 @@ pub fn run_agent_request(req: AgentRequest) {
         egui_ctx.request_repaint();
     };
 
-    let client = match OllamaClient::from_config(&config) {
+    let client = match ActiveClient::from_config(&config) {
         Ok(c) => c,
         Err(err) => {
             let msg = format!("Error: {}", err);
@@ -207,9 +237,27 @@ pub fn run_agent_request(req: AgentRequest) {
 
         let (file_snapshot, start_char, end_char, is_selection) =
             document_context.as_ref().unwrap();
-        agent_ctx.push_assistant(resp.message);
+        let mut assistant_msg = resp.message;
+        // Ensure OpenAI-compatible tool calls always carry stable IDs matching their replies.
+        let call_ids: Vec<Option<String>> = if config.api_format == AiApiFormat::OpenAi {
+            if let Some(ref mut calls) = assistant_msg.tool_calls {
+                calls
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(i, tc)| {
+                        let id = tc.id.get_or_insert_with(|| format!("call_{}", i)).clone();
+                        Some(id)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            vec![None; tool_calls.len()]
+        };
+        agent_ctx.push_assistant(assistant_msg);
 
-        for call in tool_calls {
+        for (call, call_id) in tool_calls.into_iter().zip(call_ids.into_iter()) {
             let name = call.function.name.trim();
             let args_str = call.function.arguments.to_string();
 
@@ -233,7 +281,7 @@ pub fn run_agent_request(req: AgentRequest) {
                     .with_metrics(tool_ms, 0, 0),
                 &usage,
             );
-            agent_ctx.push_tool_result(name, result_text, followup_prompt);
+            agent_ctx.push_tool_result(name, call_id.as_deref(), result_text, followup_prompt);
         }
     }
 
