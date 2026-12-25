@@ -1,7 +1,7 @@
 //! Chat session state, prompt routing, PMM boundary enforcement, in-place rerun,
 //! and Ollama model discovery.
 
-use crate::ai::agent::{AgentRequest, run_agent_request};
+use crate::ai::agent::{AgentRequest, WorkspaceContext, run_agent_request};
 use crate::ai::endpoints::ollama::OllamaMessage;
 use crate::ai::endpoints::{ActiveClient, EndpointCooldown};
 use crate::ai::pmm::compress::build_filtered_context;
@@ -510,7 +510,7 @@ impl ChatState {
             return cached;
         }
 
-        let sys_prompt = plan_phase_prompt(&config.system_prompt, None, false);
+        let sys_prompt = plan_phase_prompt(&config.system_prompt, None, false, false);
         let sys_tools = if has_document {
             tool_guidelines_for(ToolCaller::Main, None, &[])
         } else {
@@ -673,6 +673,7 @@ fn spawn_agent_job(
     history: Vec<OllamaMessage>,
     user_prompt: String,
     document_context: Option<(String, usize, usize, bool)>,
+    workspace_context: Option<WorkspaceContext>,
     direct_tool_name: Option<String>,
     cooldown: Arc<EndpointCooldown>,
     tx: Sender<AiEvent>,
@@ -685,6 +686,7 @@ fn spawn_agent_job(
             history,
             user_prompt,
             document_context,
+            workspace_context,
             direct_tool_name,
             cooldown,
             tx,
@@ -701,6 +703,7 @@ pub fn send_chat_message(
     user_message: String,
     selection: Option<SelectionContext>,
     document_context: Option<(String, usize, usize, bool)>,
+    workspace_context: Option<WorkspaceContext>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
@@ -716,6 +719,7 @@ pub fn send_chat_message(
         user_message,
         selection,
         document_context,
+        workspace_context,
         Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
@@ -735,6 +739,7 @@ pub fn run_tool(
     user_note: String,
     selection: Option<SelectionContext>,
     document_context: Option<(String, usize, usize, bool)>,
+    workspace_context: Option<WorkspaceContext>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
@@ -755,6 +760,7 @@ pub fn run_tool(
         user_note,
         selection,
         document_context,
+        workspace_context,
         Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
@@ -769,6 +775,7 @@ pub fn rerun_entry(
     job_id: u64,
     config: AiConfig,
     document_context: Option<(String, usize, usize, bool)>,
+    workspace_context: Option<WorkspaceContext>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) -> bool {
@@ -822,6 +829,7 @@ pub fn rerun_entry(
         history,
         old.memory_user_prompt,
         document_context,
+        workspace_context,
         old.tool_name,
         Arc::clone(&chat.shared_cooldown),
         tx,
@@ -839,6 +847,7 @@ fn dispatch_request(
     user_message: String,
     selection: Option<SelectionContext>,
     document_context: Option<(String, usize, usize, bool)>,
+    workspace_context: Option<WorkspaceContext>,
     cooldown: Arc<EndpointCooldown>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
@@ -868,6 +877,7 @@ fn dispatch_request(
         history,
         memory_user_prompt,
         document_context,
+        workspace_context,
         tool_name,
         cooldown,
         tx,

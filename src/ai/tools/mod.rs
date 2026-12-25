@@ -8,7 +8,9 @@
 pub mod fork_subagents;
 pub mod grammar;
 pub mod grep_para;
+pub mod list_dir;
 pub mod list_paras;
+pub mod read_file;
 pub mod report_status;
 
 use serde_json::Value;
@@ -86,6 +88,8 @@ pub fn all_tools() -> &'static [ToolSpec] {
     &[
         list_paras::LIST_PARAS_TOOL,
         grep_para::GREP_PARA_TOOL,
+        read_file::READ_FILE_TOOL,
+        list_dir::LIST_DIR_TOOL,
         grammar::GRAMMAR_TOOL,
         fork_subagents::FORK_SUBAGENTS_TOOL,
         report_status::REPORT_STATUS_TOOL,
@@ -101,6 +105,16 @@ pub fn chip_tools() -> impl Iterator<Item = &'static ToolSpec> {
 pub fn find_tool(name: &str) -> Option<&'static ToolSpec> {
     let key = name.trim();
     all_tools().iter().find(|t| t.name == key)
+}
+
+/// Appends tool names whose required context (`has_document` or `has_workspace`) is absent.
+pub fn push_unavailable_tools(out: &mut Vec<&str>, has_document: bool, has_workspace: bool) {
+    if !has_document {
+        out.extend(["list_paras", "grep_para", "grammar"]);
+    }
+    if !has_workspace {
+        out.extend(["read_file", "list_dir"]);
+    }
 }
 
 fn tool_matches_filter(
@@ -141,9 +155,13 @@ pub fn tool_guidelines_for(
     exclude: &[&str],
 ) -> String {
     let mut out = String::from("\n\nAvailable Tools & Guidelines:\n");
+    let mut has_para_tools = false;
     for tool in all_tools() {
         if !tool_matches_filter(tool, caller, allowlist, exclude) {
             continue;
+        }
+        if matches!(tool.name, "list_paras" | "grep_para") {
+            has_para_tools = true;
         }
         out.push_str(&format!(
             "- `{}` ({}): {}\n  Guideline: {}\n",
@@ -153,10 +171,12 @@ pub fn tool_guidelines_for(
             tool.guideline
         ));
     }
-    out.push_str(
-        "- Comments (`% ...`) are stripped automatically by `grep_para`.\n\
-         - Paragraph entries from `list_paras`/`grep_para` may include figure/table contents and LaTeX commands/comments (e.g., `\\includegraphics`, `\\centering`, `\\label`, `\\ref`, tabular markup, or inline review/comment macros). Do not treat those non-prose commands or figure/table markup as words when checking grammar or transitions; skip figure/table markup unless specifically asked.\n\
-         - Be concise, accurate, and grounded in the provided LaTeX context.",
-    );
+    if has_para_tools {
+        out.push_str(
+            "- Comments (`% ...`) are stripped automatically by `grep_para`.\n\
+             - Paragraph entries from `list_paras`/`grep_para` may include figure/table contents and LaTeX commands/comments (e.g., `\\includegraphics`, `\\centering`, `\\label`, `\\ref`, tabular markup, or inline review/comment macros). Do not treat those non-prose commands or figure/table markup as words when checking grammar or transitions; skip figure/table markup unless specifically asked.\n",
+        );
+    }
+    out.push_str("- Be concise, accurate, and grounded in the provided context.");
     out
 }

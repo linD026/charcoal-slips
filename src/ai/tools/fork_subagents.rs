@@ -165,7 +165,7 @@ pub fn fork_subagents_tool_schema() -> Value {
                                 "tools": {
                                     "type": "array",
                                     "items": { "type": "string" },
-                                    "description": "Optional allowed sub-agent tool names (`list_paras`, `grep_para`, `grammar`). `report_status` is always included."
+                                    "description": "Optional allowed sub-agent tool names (`list_paras`, `grep_para`, `read_file`, `list_dir`, `grammar`). `report_status` is always included."
                                 }
                             },
                             "required": ["name", "task_prompt"]

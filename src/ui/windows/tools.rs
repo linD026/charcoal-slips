@@ -47,7 +47,7 @@ impl CCslipsApp {
                                     let (kind_color, kind_tip) = if tool.has_executor {
                                         (
                                             palette.succ,
-                                            "Runs local read-only code against the in-memory editor snapshot.",
+                                            "Runs local read-only code against the in-memory editor snapshot or workspace.",
                                         )
                                     } else {
                                         (

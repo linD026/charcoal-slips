@@ -31,10 +31,54 @@ pub fn invalidate_dir_cache() {
 }
 
 /// Returns `true` for hidden dot-components (except `.` and `..`), `"target"`, or `extra_ignored`.
-fn is_ignored_workspace_component(name: &str, extra_ignored: &[&str]) -> bool {
+pub(crate) fn is_ignored_workspace_component(name: &str, extra_ignored: &[&str]) -> bool {
     (name.starts_with('.') && name != "." && name != "..")
         || name == "target"
         || extra_ignored.contains(&name)
+}
+
+/// Resolves `raw_path` (relative to `canon_root` or absolute inside it) to `(canonical_path, rel_path)`.
+///
+/// Rejects empty paths, paths escaping `canon_root` via `..` or symlinks, and paths whose
+/// relative components enter any ignored directory or dot-file/dir (`.git`, `.ccslips`, `target`, etc.).
+pub(crate) fn resolve_workspace_path(
+    canon_root: &Path,
+    raw_path: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("Path must not be empty.".to_string());
+    }
+    let raw = Path::new(trimmed);
+    let candidate = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        canon_root.join(raw)
+    };
+    let canon = fs::canonicalize(&candidate)
+        .map_err(|err| format!("Path '{}' not found or inaccessible: {}", trimmed, err))?;
+    if !canon.starts_with(canon_root) {
+        return Err(format!(
+            "Path '{}' resolves outside the workspace root.",
+            trimmed
+        ));
+    }
+    let rel = canon
+        .strip_prefix(canon_root)
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    if rel.components().any(|c| match c {
+        std::path::Component::Normal(part) => {
+            is_ignored_workspace_component(&part.to_string_lossy(), &[])
+        }
+        _ => false,
+    }) {
+        return Err(format!(
+            "Path '{}' is ignored by workspace rules (hidden/dot, .git, .ccslips, or target).",
+            trimmed
+        ));
+    }
+    Ok((canon, rel))
 }
 
 /// Returns `true` when `path` is a regular file whose path relative to `working_dir` does not

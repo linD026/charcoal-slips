@@ -93,6 +93,32 @@ impl CCslipsApp {
         self.selection_context_for_span(path, start, end)
     }
 
+    /// Snapshots `working_directory` and all open editor buffers (Central + General Editor tabs)
+    /// for lock-free `read_file` and `list_dir` access on background agent threads.
+    pub(crate) fn ai_workspace_context(&mut self) -> Option<crate::ai::agent::WorkspaceContext> {
+        let wd = self.config.build.working_directory.trim();
+        if wd.is_empty() {
+            return None;
+        }
+        let root = std::path::PathBuf::from(wd);
+        let mut open_buffers = std::collections::HashMap::new();
+        if let Some(ref path) = self.current_file {
+            let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            open_buffers.insert(key, self.editor.flat_text().to_string());
+        }
+        for tab in &mut self.general_panel.tabs {
+            if let crate::ui::panels::general::GeneralTabItem::Editor(pane) = tab
+                && let Some(ref path) = pane.file
+            {
+                let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+                open_buffers
+                    .entry(key)
+                    .or_insert_with(|| pane.editor.flat_text().to_string());
+            }
+        }
+        Some(crate::ai::agent::WorkspaceContext { root, open_buffers })
+    }
+
     /// Captures the focused document snapshot + focus span for AI tools whenever a file is open.
     ///
     /// When `attached_sel` is `Some`, marks `[SELECTED]`; otherwise uses the caret's char index
@@ -165,12 +191,14 @@ impl CCslipsApp {
                 if (enter_send || btn_send) && !self.chat.input.trim().is_empty() {
                     let user_msg = std::mem::take(&mut self.chat.input).trim().to_string();
                     let doc_ctx = self.active_document_context(attached_sel.as_ref());
+                    let ws_ctx = self.ai_workspace_context();
                     send_chat_message(
                         &mut self.chat,
                         self.config.ai.clone(),
                         user_msg,
                         attached_sel.clone(),
                         doc_ctx,
+                        ws_ctx,
                         self.tx_ai.clone(),
                         ui.ctx().clone(),
                     );
@@ -214,11 +242,13 @@ impl CCslipsApp {
         // --- 3. Deferred Card Actions ---
         if let Some(job_id) = actions.rerun_id {
             let doc_ctx = self.active_document_context(attached_sel.as_ref());
+            let ws_ctx = self.ai_workspace_context();
             if rerun_entry(
                 &mut self.chat,
                 job_id,
                 self.config.ai.clone(),
                 doc_ctx,
+                ws_ctx,
                 self.tx_ai.clone(),
                 ui.ctx().clone(),
             ) {
@@ -648,6 +678,7 @@ impl CCslipsApp {
                         .cloned()
                         .or_else(|| self.cursor_paragraph_context());
                     let doc_ctx = self.active_document_context(target_sel.as_ref());
+                    let ws_ctx = self.ai_workspace_context();
                     run_tool(
                         &mut self.chat,
                         tool,
@@ -655,6 +686,7 @@ impl CCslipsApp {
                         user_note,
                         target_sel,
                         doc_ctx,
+                        ws_ctx,
                         self.tx_ai.clone(),
                         ui.ctx().clone(),
                     );

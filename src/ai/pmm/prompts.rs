@@ -10,7 +10,7 @@
 //! - `subagent_system_prompt()`: isolated stateless sub-agent prompt with scoped tools and
 //!   `report_status` guidance.
 
-use crate::ai::tools::{ToolCaller, tool_guidelines_for};
+use crate::ai::tools::{ToolCaller, push_unavailable_tools, tool_guidelines_for};
 
 /// Shared base persona derived from `AiConfig::system_prompt`.
 pub fn generic_base_prompt(user_system_prompt: &str) -> &str {
@@ -28,7 +28,7 @@ pub const PLAN_PHASE_WORKFLOW: &str = "Workflow Rules (Plan Phase):\n\
 - Start by briefly stating your plan and deciding whether this request needs a **single-agent** path or the **multi-agent fork-join** workflow.\n\
 - Use `fork_subagents` when the task splits cleanly into multiple independent subtasks (e.g., checking grammar for 3 separate paragraphs). Pass unique short names and self-contained `task_prompt`s.\n\
 - For simple direct questions or single-paragraph requests, skip `fork_subagents` and execute directly.\n\
-- Execute one distinct action per step (e.g., first call `list_paras`, then fetch IDs with `grep_para` or call `fork_subagents`).\n\
+- Execute one distinct action per step (e.g., first list paragraphs or directory entries, then fetch target IDs/files or call `fork_subagents`).\n\
 - Invoke tools using structured tool/function calls only—never write tool calls as plain text.\n\
 - Do not repeat greetings, summaries, or outputs you already sent in earlier steps; emit only new progress or results.\n\
 - Always finish with a non-empty, user-facing final output/result after all tool calls complete.";
@@ -54,12 +54,16 @@ pub fn plan_phase_prompt(
     user_system_prompt: &str,
     direct_tool: Option<&str>,
     has_document: bool,
+    has_workspace: bool,
 ) -> String {
     let header = generic_base_prompt(user_system_prompt);
-    let guidelines = if has_document {
-        let exclude = direct_tool.map(str::trim).filter(|s| !s.is_empty());
-        let ex_slice: Vec<&str> = exclude.into_iter().collect();
-        tool_guidelines_for(ToolCaller::Main, None, &ex_slice)
+    let guidelines = if has_document || has_workspace {
+        let mut excl = Vec::new();
+        push_unavailable_tools(&mut excl, has_document, has_workspace);
+        if let Some(name) = direct_tool.map(str::trim).filter(|s| !s.is_empty()) {
+            excl.push(name);
+        }
+        tool_guidelines_for(ToolCaller::Main, None, &excl)
     } else {
         String::new()
     };
@@ -80,10 +84,16 @@ pub fn plan_phase_prompt(
 ///
 /// Installed into `messages[0]` via `AgentContext::set_system_prompt` so all prior turns
 /// and joined sub-agent outputs remain visible while `fork_subagents` is removed.
-pub fn join_phase_prompt(user_system_prompt: &str, has_document: bool) -> String {
+pub fn join_phase_prompt(
+    user_system_prompt: &str,
+    has_document: bool,
+    has_workspace: bool,
+) -> String {
     let header = generic_base_prompt(user_system_prompt);
-    let guidelines = if has_document {
-        tool_guidelines_for(ToolCaller::Main, None, &["fork_subagents"])
+    let guidelines = if has_document || has_workspace {
+        let mut excl = vec!["fork_subagents"];
+        push_unavailable_tools(&mut excl, has_document, has_workspace);
+        tool_guidelines_for(ToolCaller::Main, None, &excl)
     } else {
         String::new()
     };
@@ -96,21 +106,16 @@ pub fn subagent_system_prompt(
     role: Option<&str>,
     allowed_tools: &[String],
     has_document: bool,
+    has_workspace: bool,
 ) -> String {
     let role_clause = role
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|r| format!(" ({})", r))
         .unwrap_or_default();
-    let guidelines = if has_document {
-        tool_guidelines_for(ToolCaller::Subagent, Some(allowed_tools), &[])
-    } else {
-        tool_guidelines_for(
-            ToolCaller::Subagent,
-            Some(&["report_status".to_string()]),
-            &[],
-        )
-    };
+    let mut excl = Vec::new();
+    push_unavailable_tools(&mut excl, has_document, has_workspace);
+    let guidelines = tool_guidelines_for(ToolCaller::Subagent, Some(allowed_tools), &excl);
     format!(
         "You are sub-agent \"{}\"{}, executing one independent subtask for a parent academic LaTeX assistant.\n\n{}{}",
         name, role_clause, SUBAGENT_RULES, guidelines
@@ -156,32 +161,63 @@ mod tests {
 
     #[test]
     fn phase_and_subagent_prompts_enforce_tool_scoping() {
-        let plan = plan_phase_prompt("Custom base.", None, true);
+        let plan = plan_phase_prompt("Custom base.", None, true, true);
         assert!(plan.contains("Custom base."));
         assert!(plan.contains("Plan Phase"));
         assert!(plan.contains("- `fork_subagents`"));
+        assert!(plan.contains("- `read_file`"));
+        assert!(plan.contains("- `list_dir`"));
         assert!(!plan.contains("- `report_status`"));
 
-        let join = join_phase_prompt("Custom base.", true);
+        let join = join_phase_prompt("Custom base.", true, true);
         assert!(join.contains("Join & Summary Phase"));
         assert!(!join.contains("- `fork_subagents`"));
         assert!(join.contains("`grep_para`"));
+        assert!(join.contains("`read_file`"));
 
-        let no_doc = plan_phase_prompt("Custom base.", None, false);
-        assert!(!no_doc.contains("Available Tools & Guidelines:"));
+        let no_ctx = plan_phase_prompt("Custom base.", None, false, false);
+        assert!(!no_ctx.contains("Available Tools & Guidelines:"));
 
-        let direct = plan_phase_prompt("Custom base.", Some("grammar"), true);
+        let ws_only = plan_phase_prompt("Custom base.", None, false, true);
+        assert!(ws_only.contains("- `read_file`"));
+        assert!(ws_only.contains("- `list_dir`"));
+        assert!(ws_only.contains("- `fork_subagents`"));
+        assert!(!ws_only.contains("- `list_paras`"));
+        assert!(!ws_only.contains("- `grep_para`"));
+        assert!(!ws_only.contains("`grep_para`"));
+
+        let direct = plan_phase_prompt("Custom base.", Some("grammar"), true, true);
         assert!(direct.contains("[Active Tool: grammar]"));
 
         let sub = subagent_system_prompt(
             "Para P4",
             Some("Grammar reviewer"),
-            &["grep_para".into(), "report_status".into()],
+            &[
+                "grep_para".into(),
+                "read_file".into(),
+                "report_status".into(),
+            ],
+            true,
             true,
         );
         assert!(sub.contains("sub-agent \"Para P4\" (Grammar reviewer)"));
         assert!(sub.contains("`report_status`"));
         assert!(sub.contains("`grep_para`"));
+        assert!(sub.contains("`read_file`"));
         assert!(!sub.contains("`fork_subagents`"));
+
+        let sub_no_doc = subagent_system_prompt(
+            "Reader",
+            None,
+            &[
+                "grep_para".into(),
+                "read_file".into(),
+                "report_status".into(),
+            ],
+            false,
+            true,
+        );
+        assert!(sub_no_doc.contains("`read_file`"));
+        assert!(!sub_no_doc.contains("- `grep_para`"));
     }
 }

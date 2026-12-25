@@ -2,6 +2,7 @@
 
 use crate::ai::endpoints::ollama::OllamaMessage;
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 /// Manages message history, char budget, explicit history framing, and tool-fetch deduplication.
 pub struct AgentContext {
@@ -11,6 +12,8 @@ pub struct AgentContext {
     pub max_chars: usize,
     pub listed_paras: bool,
     pub fetched_para_ids: HashSet<usize>,
+    read_file_keys: HashSet<(PathBuf, usize, usize)>,
+    listed_dir_keys: HashSet<(PathBuf, usize)>,
 }
 
 impl AgentContext {
@@ -50,6 +53,8 @@ impl AgentContext {
             max_chars: max_chars.max(1024),
             listed_paras: false,
             fetched_para_ids: HashSet::new(),
+            read_file_keys: HashSet::new(),
+            listed_dir_keys: HashSet::new(),
         };
         ctx.trim_to_budget();
         ctx
@@ -61,6 +66,22 @@ impl AgentContext {
 
     pub fn mark_fetched_id(&mut self, id: usize) {
         self.fetched_para_ids.insert(id);
+    }
+
+    pub fn already_read_file(&self, key: &(PathBuf, usize, usize)) -> bool {
+        self.read_file_keys.contains(key)
+    }
+
+    pub fn mark_read_file(&mut self, key: (PathBuf, usize, usize)) {
+        self.read_file_keys.insert(key);
+    }
+
+    pub fn already_listed_dir(&self, key: &(PathBuf, usize)) -> bool {
+        self.listed_dir_keys.contains(key)
+    }
+
+    pub fn mark_listed_dir(&mut self, key: (PathBuf, usize)) {
+        self.listed_dir_keys.insert(key);
     }
 
     pub fn push_assistant(&mut self, msg: OllamaMessage) {

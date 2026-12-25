@@ -5,15 +5,15 @@
 //! strictly stateless (never reading from or writing to PMM / `.ccslips/ccslips.db`).
 
 use crate::ai::agent::{
-    SharedDocIndex, agent_char_budget, assign_tool_call_ids, execute_common_tool,
-    format_tool_detail, run_inference_turn,
+    SharedDocIndex, SharedWorkspace, WorkspaceToolLimits, agent_char_budget, assign_tool_call_ids,
+    execute_common_tool, format_tool_detail, run_inference_turn,
 };
 use crate::ai::endpoints::{ActiveClient, EndpointCooldown, RetryPolicy};
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{final_turn_nudge, subagent_system_prompt};
 use crate::ai::tools::fork_subagents::ParsedSubagentTask;
 use crate::ai::tools::report_status::parse_status_arg;
-use crate::ai::tools::{ToolCaller, tool_schemas_for};
+use crate::ai::tools::{ToolCaller, push_unavailable_tools, tool_schemas_for};
 use crate::ai::{
     AgentStep, AgentStepKind, AiEvent, AiStatus, RetryNotice, SubagentState, TokenUsage,
 };
@@ -40,6 +40,7 @@ pub struct SubagentForkCtx<'a> {
     pub after_turn: usize,
     pub config: &'a AiConfig,
     pub doc_index: &'a SharedDocIndex,
+    pub workspace: &'a SharedWorkspace,
     pub cooldown: &'a Arc<EndpointCooldown>,
     pub tx: &'a Sender<AiEvent>,
     pub egui_ctx: &'a egui::Context,
@@ -195,17 +196,22 @@ fn run_single_subagent(
     };
 
     let has_doc = ctx.doc_index.has_document();
+    let has_workspace = ctx.workspace.has_workspace();
+    let ws_limits = WorkspaceToolLimits::from_config(config);
     let max_chars = agent_char_budget(config);
     let sys_prompt = subagent_system_prompt(
         &task.name,
         task.role.as_deref(),
         &task.allowed_tools,
         has_doc,
+        has_workspace,
     );
     // Strictly stateless: empty PMM history (`&[]`).
     let mut agent_ctx =
         AgentContext::with_history(sys_prompt, &[], task.task_prompt.clone(), max_chars);
-    let tool_list = tool_schemas_for(ToolCaller::Subagent, Some(&task.allowed_tools), &[]);
+    let mut sub_excl = Vec::new();
+    push_unavailable_tools(&mut sub_excl, has_doc, has_workspace);
+    let tool_list = tool_schemas_for(ToolCaller::Subagent, Some(&task.allowed_tools), &sub_excl);
     let retry_policy = RetryPolicy::from_config(config);
 
     let mut final_text = String::new();
@@ -306,6 +312,8 @@ fn run_single_subagent(
                             name,
                             &call.function.arguments,
                             ctx.doc_index,
+                            ctx.workspace,
+                            ws_limits,
                             &mut agent_ctx,
                         )
                     };

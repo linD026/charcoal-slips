@@ -378,6 +378,16 @@ impl CCslipsApp {
                             ui.label("and strip");
                             ui.label(egui::RichText::new("%").strong().code());
                             ui.label("comments;");
+                            ui.label(egui::RichText::new("read_file").strong().code());
+                            ui.label("and");
+                            ui.label(egui::RichText::new("list_dir").strong().code());
+                            ui.label("inspect workspace files (read-only, ignoring");
+                            ui.label(egui::RichText::new(".git").strong().code());
+                            ui.label("/");
+                            ui.label(egui::RichText::new(".ccslips").strong().code());
+                            ui.label("/");
+                            ui.label(egui::RichText::new("target").strong().code());
+                            ui.label("and dotfiles, even with no file open);");
                             ui.label(egui::RichText::new("fork_subagents").strong().code());
                             ui.label("is MainOnly and");
                             ui.label(egui::RichText::new("report_status").strong().code());

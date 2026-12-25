@@ -144,6 +144,18 @@ fn default_pmm_max_chars() -> usize {
     32_768
 }
 
+fn default_ai_read_file_max_lines() -> usize {
+    400
+}
+
+fn default_ai_read_file_max_bytes() -> usize {
+    24_576
+}
+
+fn default_ai_list_dir_max_entries() -> usize {
+    200
+}
+
 /// Wire protocol used by the configured generative chat endpoint.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -249,6 +261,15 @@ pub struct AiConfig {
     /// Maximum total character count retained in session PMM conversation memory.
     #[serde(default = "default_pmm_max_chars")]
     pub pmm_max_chars: usize,
+    /// Maximum lines returned by one `read_file` tool call.
+    #[serde(default = "default_ai_read_file_max_lines")]
+    pub read_file_max_lines: usize,
+    /// Maximum UTF-8 bytes returned by one `read_file` tool call.
+    #[serde(default = "default_ai_read_file_max_bytes")]
+    pub read_file_max_bytes: usize,
+    /// Maximum entries returned by one `list_dir` tool call.
+    #[serde(default = "default_ai_list_dir_max_entries")]
+    pub list_dir_max_entries: usize,
 }
 
 /// Default built PDF filename used when `build.pdf_path` is omitted from config JSON.
@@ -707,6 +728,9 @@ impl Default for CCslipsConfig {
                 post_join_max_turns: default_ai_post_join_max_turns(),
                 pmm_max_messages: default_pmm_max_messages(),
                 pmm_max_chars: default_pmm_max_chars(),
+                read_file_max_lines: default_ai_read_file_max_lines(),
+                read_file_max_bytes: default_ai_read_file_max_bytes(),
+                list_dir_max_entries: default_ai_list_dir_max_entries(),
             },
             build: BuildConfig {
                 command: "make".into(),

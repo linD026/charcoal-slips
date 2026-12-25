@@ -178,6 +178,7 @@ impl CCslipsApp {
             };
             let selected_str = sel_ctx.text.clone();
             let doc_ctx = self.active_document_context(Some(&sel_ctx));
+            let ws_ctx = self.ai_workspace_context();
             run_tool(
                 &mut self.chat,
                 &GRAMMAR_TOOL,
@@ -185,6 +186,7 @@ impl CCslipsApp {
                 String::new(),
                 Some(sel_ctx),
                 doc_ctx,
+                ws_ctx,
                 self.tx_ai.clone(),
                 ui.ctx().clone(),
             );

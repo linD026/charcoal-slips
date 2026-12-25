@@ -752,7 +752,9 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
             ui.horizontal_wrapped(|ui| {
                 ui.label("Max Turns:");
                 ui.add(egui::DragValue::new(&mut draft.ai.max_turns).clamp_range(1..=12))
-                    .on_hover_text("Max reasoning/tool steps per run when a file is open.");
+                    .on_hover_text(
+                        "Max reasoning/tool steps per run when a file is open or a workspace directory is set.",
+                    );
                 ui.add_space(8.0);
                 ui.label("Request Timeout (s):");
                 ui.add(
@@ -805,6 +807,34 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
                         .speed(5.0),
                 )
                 .on_hover_text("Wait time when the server sends no Retry-After hint. Shared across concurrent workers.");
+            });
+            ui.end_row();
+
+            ui.label("Workspace Tools:");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Read Lines:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.read_file_max_lines)
+                        .clamp_range(10..=5_000)
+                        .speed(10.0),
+                )
+                .on_hover_text("Maximum lines returned per read_file call.");
+                ui.add_space(8.0);
+                ui.label("Read Bytes:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.read_file_max_bytes)
+                        .clamp_range(1_024..=262_144)
+                        .speed(512.0),
+                )
+                .on_hover_text("Maximum UTF-8 bytes returned per read_file call.");
+                ui.add_space(8.0);
+                ui.label("Dir Entries:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.list_dir_max_entries)
+                        .clamp_range(10..=2_000)
+                        .speed(10.0),
+                )
+                .on_hover_text("Maximum entries returned per list_dir call (depth 1-3).");
             });
             ui.end_row();
         });
@@ -923,11 +953,11 @@ fn render_ai_system_prompts(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w
         .id_source("settings_ai_prompt_compiled_plan")
         .default_open(false)
         .show(ui, |ui| {
-            let preview = plan_phase_prompt(&draft.ai.system_prompt, None, true);
+            let preview = plan_phase_prompt(&draft.ai.system_prompt, None, true, true);
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(
-                        "Exact initial system prompt assembled when a file is open.",
+                        "Exact initial system prompt assembled when a file is open and a workspace directory is set.",
                     )
                     .weak()
                     .small(),

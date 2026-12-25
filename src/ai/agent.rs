@@ -15,10 +15,14 @@ use crate::ai::tools::fork_subagents::{FORK_SUBAGENTS_TOOL, parse_fork_subagents
 use crate::ai::tools::grep_para::{
     IndexedParagraph, PREVIEW_MAX_CHARS, index_paragraphs, parse_para_ids_arg,
 };
-use crate::ai::tools::{ToolCaller, find_tool, tool_schemas_for};
+use crate::ai::tools::list_dir::execute_list_dir;
+use crate::ai::tools::read_file::execute_read_file;
+use crate::ai::tools::{ToolCaller, find_tool, push_unavailable_tools, tool_schemas_for};
 use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, RetryNotice, TokenUsage};
 use crate::config::{AiApiFormat, AiConfig};
 use eframe::egui;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -60,6 +64,67 @@ impl SharedDocIndex {
     }
 }
 
+/// Immutable workspace root and open-editor buffer snapshot passed to background AI runs.
+#[derive(Clone, Debug, Default)]
+pub struct WorkspaceContext {
+    pub root: PathBuf,
+    pub open_buffers: HashMap<PathBuf, String>,
+}
+
+/// Shares a canonicalized workspace root and open-editor snapshots across main and sub-agents.
+pub struct SharedWorkspace {
+    canon_root: Option<PathBuf>,
+    open_buffers: HashMap<PathBuf, String>,
+}
+
+impl SharedWorkspace {
+    pub fn new(ctx: Option<WorkspaceContext>) -> Self {
+        match ctx {
+            Some(ws) => {
+                let canon_root = std::fs::canonicalize(&ws.root).ok();
+                Self {
+                    canon_root,
+                    open_buffers: ws.open_buffers,
+                }
+            }
+            None => Self {
+                canon_root: None,
+                open_buffers: HashMap::new(),
+            },
+        }
+    }
+
+    pub fn has_workspace(&self) -> bool {
+        self.canon_root.is_some()
+    }
+
+    pub fn canon_root(&self) -> Option<&Path> {
+        self.canon_root.as_deref()
+    }
+
+    pub fn open_buffers(&self) -> &HashMap<PathBuf, String> {
+        &self.open_buffers
+    }
+}
+
+/// Configurable workspace tool output caps shared between main and sub-agents.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WorkspaceToolLimits {
+    pub read_file_max_lines: usize,
+    pub read_file_max_bytes: usize,
+    pub list_dir_max_entries: usize,
+}
+
+impl WorkspaceToolLimits {
+    pub fn from_config(config: &AiConfig) -> Self {
+        Self {
+            read_file_max_lines: config.read_file_max_lines,
+            read_file_max_bytes: config.read_file_max_bytes,
+            list_dir_max_entries: config.list_dir_max_entries,
+        }
+    }
+}
+
 /// Parameters for one background streaming AI run (Chat or unified tool).
 pub struct AgentRequest {
     pub job_id: u64,
@@ -71,6 +136,8 @@ pub struct AgentRequest {
     /// Optional active file snapshot, char span, and `is_selection` flag enabling tools.
     /// When `is_selection` is `false`, `list_paras` marks the caret's paragraph `[CURSOR]`.
     pub document_context: Option<(String, usize, usize, bool)>,
+    /// Optional workspace root and open-editor snapshots enabling `read_file` and `list_dir`.
+    pub workspace_context: Option<WorkspaceContext>,
     /// Name of a tool invoked directly by the user (e.g., `Ctrl+I` / `Grammar` chip),
     /// excluded from the `tools` array to avoid redundant self-calls during reasoning.
     pub direct_tool_name: Option<String>,
@@ -277,14 +344,23 @@ pub fn run_agent_request(req: AgentRequest) {
         history,
         user_prompt,
         document_context,
+        workspace_context,
         direct_tool_name,
         cooldown,
         tx,
         egui_ctx,
     } = req;
 
+    let workspace = SharedWorkspace::new(workspace_context);
     let has_doc = document_context.is_some();
-    let mut max_turns = if has_doc { config.max_turns.max(1) } else { 1 };
+    let has_workspace = workspace.has_workspace();
+    let has_any_tool = has_doc || has_workspace;
+    let ws_limits = WorkspaceToolLimits::from_config(&config);
+    let mut max_turns = if has_any_tool {
+        config.max_turns.max(1)
+    } else {
+        1
+    };
     let retry_policy = RetryPolicy::from_config(&config);
     let mut usage = TokenUsage::from_config(&config);
 
@@ -318,21 +394,29 @@ pub fn run_agent_request(req: AgentRequest) {
 
     let max_chars = agent_char_budget(&config);
     let mut agent_ctx = AgentContext::with_history(
-        plan_phase_prompt(&config.system_prompt, direct_tool_name.as_deref(), has_doc),
+        plan_phase_prompt(
+            &config.system_prompt,
+            direct_tool_name.as_deref(),
+            has_doc,
+            has_workspace,
+        ),
         &history,
         user_prompt,
         max_chars,
     );
 
     let doc_index = SharedDocIndex::new(document_context);
-    let direct_excl: Vec<&str> = direct_tool_name
+    let mut plan_excl: Vec<&str> = Vec::new();
+    push_unavailable_tools(&mut plan_excl, has_doc, has_workspace);
+    if let Some(name) = direct_tool_name
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .into_iter()
-        .collect();
+    {
+        plan_excl.push(name);
+    }
     let mut phase = AgentPhase::Plan;
-    let mut tool_list = has_doc.then(|| tool_schemas_for(ToolCaller::Main, None, &direct_excl));
+    let mut tool_list = has_any_tool.then(|| tool_schemas_for(ToolCaller::Main, None, &plan_excl));
     let mut final_text = String::new();
     let mut status = AiStatus::Done;
 
@@ -362,7 +446,7 @@ pub fn run_agent_request(req: AgentRequest) {
             &agent_ctx.messages,
             tools,
             turn_num,
-            is_last_turn || !has_doc,
+            is_last_turn || !has_any_tool,
             &mut usage,
             |thinking_delta, content_delta| {
                 let _ = tx_delta.send(AiEvent::Delta {
@@ -438,6 +522,7 @@ pub fn run_agent_request(req: AgentRequest) {
                                     after_turn: turn_num,
                                     config: &config,
                                     doc_index: &doc_index,
+                                    workspace: &workspace,
                                     cooldown: &cooldown,
                                     tx: &tx,
                                     egui_ctx: &egui_ctx,
@@ -474,6 +559,8 @@ pub fn run_agent_request(req: AgentRequest) {
                     name,
                     &call.function.arguments,
                     &doc_index,
+                    &workspace,
+                    ws_limits,
                     &mut agent_ctx,
                 )
             };
@@ -497,10 +584,14 @@ pub fn run_agent_request(req: AgentRequest) {
 
         if transitioned_to_join {
             phase = AgentPhase::Join;
-            agent_ctx.set_system_prompt(join_phase_prompt(&config.system_prompt, has_doc));
-            let mut join_excl = direct_excl.clone();
+            agent_ctx.set_system_prompt(join_phase_prompt(
+                &config.system_prompt,
+                has_doc,
+                has_workspace,
+            ));
+            let mut join_excl = plan_excl.clone();
             join_excl.push("fork_subagents");
-            tool_list = has_doc.then(|| tool_schemas_for(ToolCaller::Main, None, &join_excl));
+            tool_list = has_any_tool.then(|| tool_schemas_for(ToolCaller::Main, None, &join_excl));
             // Guarantee at least `post_join_max_turns` remaining turns for synthesis/follow-ups.
             let min_total = turn_num.saturating_add(config.post_join_max_turns.max(1));
             if max_turns < min_total {
@@ -549,14 +640,17 @@ pub(crate) fn assign_tool_call_ids(
     }
 }
 
-/// Dispatches shared document/skill tools (`list_paras`, `grep_para`, `grammar`) with
-/// strict [`ToolScope`] and optional per-sub-agent allowlist enforcement.
+/// Dispatches shared document, workspace, and skill tools (`list_paras`, `grep_para`,
+/// `read_file`, `list_dir`, `grammar`) with strict [`ToolScope`] and optional allowlist checks.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_common_tool(
     caller: ToolCaller,
     allowlist: Option<&[String]>,
     name: &str,
     args: &serde_json::Value,
     doc_index: &SharedDocIndex,
+    workspace: &SharedWorkspace,
+    ws_limits: WorkspaceToolLimits,
     agent_ctx: &mut AgentContext,
 ) -> (String, Option<&'static str>, Vec<(String, String)>) {
     let Some(spec) = find_tool(name) else {
@@ -600,6 +694,28 @@ pub(crate) fn execute_common_tool(
             Some(spec.followup_prompt),
             Vec::new(),
         );
+    }
+
+    if spec.name == "read_file" {
+        let out = execute_read_file(
+            args,
+            workspace.canon_root(),
+            workspace.open_buffers(),
+            ws_limits.read_file_max_lines,
+            ws_limits.read_file_max_bytes,
+            agent_ctx,
+        );
+        return (out, Some(spec.followup_prompt), Vec::new());
+    }
+
+    if spec.name == "list_dir" {
+        let out = execute_list_dir(
+            args,
+            workspace.canon_root(),
+            ws_limits.list_dir_max_entries,
+            agent_ctx,
+        );
+        return (out, Some(spec.followup_prompt), Vec::new());
     }
 
     let paragraphs = doc_index.paragraphs();
@@ -688,6 +804,12 @@ mod tests {
         let start = doc.find("Second").unwrap();
         let end = start + "Second para.".len();
         let doc_index = SharedDocIndex::new(Some((doc.to_string(), start, end, true)));
+        let ws = SharedWorkspace::new(None);
+        let ws_limits = WorkspaceToolLimits {
+            read_file_max_lines: 400,
+            read_file_max_bytes: 24_576,
+            list_dir_max_entries: 200,
+        };
 
         let (bad, bad_guide, _) = execute_common_tool(
             ToolCaller::Main,
@@ -695,6 +817,8 @@ mod tests {
             "shell",
             &json!({}),
             &doc_index,
+            &ws,
+            ws_limits,
             &mut ctx,
         );
         assert!(bad.contains("not permitted"));
@@ -707,6 +831,8 @@ mod tests {
             "fork_subagents",
             &json!({}),
             &doc_index,
+            &ws,
+            ws_limits,
             &mut ctx,
         );
         assert!(sub_fork.contains("MainOnly"));
@@ -716,6 +842,8 @@ mod tests {
             "report_status",
             &json!({}),
             &doc_index,
+            &ws,
+            ws_limits,
             &mut ctx,
         );
         assert!(main_status.contains("SubagentOnly"));
@@ -726,6 +854,8 @@ mod tests {
             "list_paras",
             &json!({}),
             &doc_index,
+            &ws,
+            ws_limits,
             &mut ctx,
         );
         assert!(list_out.contains("[P1] (Intro"));
@@ -742,6 +872,8 @@ mod tests {
             "grep_para",
             &json!({ "ids": ["P1", "P2"] }),
             &doc_index,
+            &ws,
+            ws_limits,
             &mut ctx,
         );
         assert!(fetched.contains("[Paragraph P1]\nFirst para."));
@@ -757,6 +889,8 @@ mod tests {
             "grep_para",
             &json!({ "ids": ["P1"] }),
             &doc_index,
+            &ws,
+            ws_limits,
             &mut ctx,
         );
         assert!(dup.contains("already fetched"));
@@ -767,6 +901,8 @@ mod tests {
             "grammar",
             &json!({}),
             &doc_index,
+            &ws,
+            ws_limits,
             &mut ctx,
         );
         assert!(gram_msg.contains("no executor"));
