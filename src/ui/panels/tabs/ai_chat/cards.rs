@@ -183,7 +183,7 @@ fn render_subagents_panel(
                     .saturating_add(sub.usage.completion_tokens);
                 let meta = if tok_total > 0 || sub.usage.total_duration_ms > 0 {
                     format!(
-                        "{} tok · {}",
+                        "{} token · {}",
                         tok_total,
                         format_duration_ms(sub.usage.total_duration_ms)
                     )
@@ -1303,7 +1303,7 @@ impl CCslipsApp {
                         });
                         ui.end_row();
 
-                        // Timings (with tok/s throughput when eval timing is reported).
+                        // Timings (with token/s throughput when eval timing is reported).
                         key(ui, "Timing");
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
@@ -1355,7 +1355,7 @@ impl CCslipsApp {
                             }
                             if let Some(tps) = u.eval_tokens_per_sec() {
                                 ui.label(
-                                    egui::RichText::new(format!("({:.1} tok/s)", tps))
+                                    egui::RichText::new(format!("({:.1} token/s)", tps))
                                         .monospace()
                                         .color(palette.succ),
                                 );
