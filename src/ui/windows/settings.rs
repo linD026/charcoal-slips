@@ -848,7 +848,7 @@ fn render_ai_system_prompts(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w
         ),
         (
             "settings_ai_prompt_compiled_plan",
-            "Compiled Plan Prompt Preview (messages[0] + Main tools)",
+            "Full Initial System Prompt Preview (Plan + Main tools)",
             "Exact initial system prompt assembled when a file is open.",
             &full_plan_preview,
         ),
