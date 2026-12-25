@@ -5,8 +5,8 @@
 //! `grammar`). On the final turn (`max_turns - 1`), tools are disabled so the model must
 //! emit its final answer.
 
-use crate::ai::endpoints::ollama::{OllamaClient, OllamaError, OllamaMessage, OllamaResponse};
-use crate::ai::endpoints::openai::OpenAiClient;
+use crate::ai::endpoints::ollama::OllamaMessage;
+use crate::ai::endpoints::{ActiveClient, RetryPolicy};
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
 use crate::ai::tools::grep_para::{
@@ -37,35 +37,6 @@ pub struct AgentRequest {
     pub egui_ctx: egui::Context,
 }
 
-pub(crate) enum ActiveClient {
-    Ollama(OllamaClient),
-    OpenAi(OpenAiClient),
-}
-
-impl ActiveClient {
-    pub(crate) fn from_config(config: &AiConfig) -> Result<Self, OllamaError> {
-        match config.api_format {
-            AiApiFormat::Ollama => OllamaClient::from_config(config).map(Self::Ollama),
-            AiApiFormat::OpenAi => OpenAiClient::from_config(config).map(Self::OpenAi),
-        }
-    }
-
-    pub(crate) fn chat_stream<F>(
-        &self,
-        messages: &[OllamaMessage],
-        tools: Option<&[serde_json::Value]>,
-        on_delta: F,
-    ) -> Result<OllamaResponse, OllamaError>
-    where
-        F: FnMut(&str, &str),
-    {
-        match self {
-            Self::Ollama(c) => c.chat_stream(messages, tools, on_delta),
-            Self::OpenAi(c) => c.chat_stream(messages, tools, on_delta),
-        }
-    }
-}
-
 /// Executes a bounded multi-turn streaming agent request on the current thread.
 pub fn run_agent_request(req: AgentRequest) {
     let AgentRequest {
@@ -84,6 +55,7 @@ pub fn run_agent_request(req: AgentRequest) {
     } else {
         1
     };
+    let retry_policy = RetryPolicy::from_config(&config);
     let mut usage = TokenUsage::from_config(&config);
 
     let emit_step = |step: AgentStep, usage_snap: &TokenUsage| {
@@ -150,7 +122,13 @@ pub fn run_agent_request(req: AgentRequest) {
         let turn_start = Instant::now();
         let tx_delta = tx.clone();
         let ctx_delta = egui_ctx.clone();
-        let resp = match client.chat_stream(
+        let tx_retry = tx.clone();
+        let ctx_retry = egui_ctx.clone();
+        // NOTE (future multi-agent workflow): Retry waits are currently scoped per reasoning
+        // step inside `chat_stream_with_retry`. When concurrent agents share an endpoint,
+        // coordinate this backoff through a shared cooldown state so all agents wait together.
+        let resp = match client.chat_stream_with_retry(
+            &retry_policy,
             &agent_ctx.messages,
             tools,
             |thinking_delta, content_delta| {
@@ -161,6 +139,33 @@ pub fn run_agent_request(req: AgentRequest) {
                     content_delta: content_delta.to_string(),
                 });
                 ctx_delta.request_repaint();
+            },
+            |attempt, max_attempts, wait, server_indicated, err| {
+                let _ = tx_retry.send(AiEvent::ResetTurn {
+                    job_id,
+                    turn: turn_num,
+                });
+                let source = if server_indicated {
+                    "server-indicated wait"
+                } else {
+                    "default retry wait"
+                };
+                let wait_label = crate::ui::theme::format_duration_ms(wait.as_millis() as u64);
+                let detail = format!(
+                    "Attempt {}/{} failed: {}\nWaiting {} ({}) before retrying.",
+                    attempt, max_attempts, err, wait_label, source
+                );
+                let _ = tx_retry.send(AiEvent::Step {
+                    job_id,
+                    step: AgentStep::new(
+                        turn_num,
+                        AgentStepKind::Error,
+                        format!("Turn {} retry {}/{}", turn_num, attempt, max_attempts),
+                        detail,
+                    ),
+                    usage: usage.clone(),
+                });
+                ctx_retry.request_repaint();
             },
         ) {
             Ok(r) => r,

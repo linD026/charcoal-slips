@@ -9,8 +9,8 @@ use super::ollama::{
     OllamaError, OllamaMessage, OllamaResponse, OllamaToolCall, OllamaToolCallFunction, ThinkMode,
 };
 use super::{
-    apply_auth, build_http_client, classify_http_error, ensure_success, get_text_checked,
-    map_send_error, origin_from_endpoint, preview_snippet, resolve_api_key,
+    AttemptError, apply_auth, build_http_client, ensure_success, get_text_checked, map_send_error,
+    origin_from_endpoint, parse_retry_after_header, preview_snippet, resolve_api_key,
 };
 use crate::config::AiConfig;
 use reqwest::StatusCode;
@@ -728,23 +728,24 @@ impl OpenAiClient {
         parse_models_list(&body)
     }
 
-    /// Sends one chat turn to `self.endpoint` with `stream: true`.
+    /// Sends one chat attempt to `self.endpoint` with `stream: true`.
     ///
     /// Automatically reads SSE `data:` streams with live `on_delta(thinking, content)` callbacks,
     /// falls back to plain JSON decoding if the server answers with a non-streaming JSON body,
-    /// and retries once without `temperature` (mutating the request in place, zero clones) if a
-    /// reasoning model rejects the field.
-    pub fn chat_stream<F>(
+    /// and preserves HTTP `Retry-After` metadata for [`super::retry_with_policy`]. Immediate
+    /// `400`/`422` parameter-stripping retries (`temperature`, `stream_options`) run inside this
+    /// attempt without sleeping or consuming transient retry budget.
+    pub(crate) fn chat_stream_attempt<F>(
         &self,
         messages: &[OllamaMessage],
         tools: Option<&[Value]>,
         mut on_delta: F,
-    ) -> Result<OllamaResponse, OllamaError>
+    ) -> Result<OllamaResponse, AttemptError>
     where
         F: FnMut(&str, &str),
     {
         let mut req = self.build_chat_body(messages, tools, true);
-        // At most one retry per optional parameter (`temperature`, `stream_options`).
+        // At most one immediate retry per optional parameter (`temperature`, `stream_options`).
         for _ in 0..3 {
             let res = apply_auth(
                 self.client.post(&self.endpoint).json(&req),
@@ -757,6 +758,7 @@ impl OpenAiClient {
                 return self.read_chat_response(res, &mut on_delta);
             }
             let status = res.status();
+            let retry_after = parse_retry_after_header(res.headers());
             let error_text = res.text().unwrap_or_default();
             if req.temperature.is_some() && rejects_temperature_parameter(status, &error_text) {
                 self.temperature_unsupported.store(true, Ordering::Relaxed);
@@ -770,18 +772,19 @@ impl OpenAiClient {
                 req.stream_options = None;
                 continue;
             }
-            return Err(classify_http_error(status, error_text));
+            return Err(AttemptError::from_http(status, retry_after, error_text));
         }
         Err(OllamaError::BadRequest(
             "Request failed after stripping unsupported optional parameters".to_string(),
-        ))
+        )
+        .into())
     }
 
     fn read_chat_response<F>(
         &self,
         res: reqwest::blocking::Response,
         on_delta: &mut F,
-    ) -> Result<OllamaResponse, OllamaError>
+    ) -> Result<OllamaResponse, AttemptError>
     where
         F: FnMut(&str, &str),
     {
@@ -795,7 +798,7 @@ impl OpenAiClient {
 
         let mut reader = BufReader::new(res);
         if is_sse {
-            return consume_sse_reader(&mut reader, None, on_delta);
+            return Ok(consume_sse_reader(&mut reader, None, on_delta)?);
         }
 
         // Peek the first non-empty line without buffering the full stream so gateways that emit
@@ -809,7 +812,8 @@ impl OpenAiClient {
             if n == 0 {
                 return Err(OllamaError::Decode(
                     "OpenAI endpoint returned an empty response body".to_string(),
-                ));
+                )
+                .into());
             }
             if !first_line.trim().is_empty() {
                 break;
@@ -817,7 +821,11 @@ impl OpenAiClient {
         }
         let first_trimmed = first_line.trim_start();
         if first_trimmed.starts_with("data:") || first_trimmed.starts_with(':') {
-            return consume_sse_reader(&mut reader, Some(&first_line), on_delta);
+            return Ok(consume_sse_reader(
+                &mut reader,
+                Some(&first_line),
+                on_delta,
+            )?);
         }
 
         let mut body = first_line;

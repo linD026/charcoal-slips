@@ -261,6 +261,11 @@ pub enum AiEvent {
         thinking_delta: String,
         content_delta: String,
     },
+    /// Clears buffered streaming text for `turn` before a retried attempt starts.
+    ResetTurn {
+        job_id: u64,
+        turn: usize,
+    },
     Step {
         job_id: u64,
         step: AgentStep,

@@ -1,16 +1,325 @@
-//! LLM endpoint clients and shared HTTP/auth/error helpers.
+//! LLM endpoint clients and shared HTTP/auth/error/retry helpers.
 //!
 //! Both [`ollama::OllamaClient`] and [`openai::OpenAiClient`] share the same blocking
-//! `reqwest` plumbing, Bearer token resolution, HTTP status classification, and error
-//! snippet formatting here so neither module duplicates transport boilerplate.
+//! `reqwest` plumbing, Bearer token resolution, HTTP status classification, standardized
+//! retry policy, and error snippet formatting here so neither module duplicates transport
+//! boilerplate.
 
 pub mod ollama;
 pub mod openai;
 
-use ollama::OllamaError;
+use crate::config::{AiApiFormat, AiConfig};
+use ollama::{OllamaClient, OllamaError, OllamaMessage, OllamaResponse};
+use openai::OpenAiClient;
+use regex::Regex;
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder, Response};
+use reqwest::header::HeaderMap;
+use serde_json::Value;
+use std::sync::OnceLock;
+use std::thread;
 use std::time::Duration;
+
+/// Hard upper bound applied when parsing server-indicated retry delays so malformed
+/// headers or bodies cannot sleep indefinitely or panic `Duration::from_secs_f64`.
+const MAX_SERVER_RETRY_WAIT_SECS: f64 = 86_400.0;
+
+/// Configured retry policy for transient LLM endpoint failures.
+///
+/// NOTE (future multi-agent workflow): Today each reasoning step runs retries independently
+/// on its own worker thread. When multiple agents run concurrently against the same endpoint
+/// or model, the wait window / cooldown should be shared across agents (e.g., via a shared
+/// per-endpoint/per-model `Mutex<Option<Instant>>` gate) so one agent's `429` / `Retry-After`
+/// or JSON `null` rate-limit pauses all sibling agents instead of letting them pile on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Total attempts allowed per reasoning step (always `>= 1`).
+    pub max_attempts: usize,
+    /// Fallback wait duration used when the server response does not indicate a delay.
+    pub default_wait: Duration,
+}
+
+impl RetryPolicy {
+    /// Builds a retry policy from [`AiConfig`], clamping `max_attempts` to at least `1`.
+    pub fn from_config(config: &AiConfig) -> Self {
+        Self {
+            max_attempts: config.retry_max_attempts.max(1),
+            default_wait: Duration::from_secs(config.retry_wait_secs),
+        }
+    }
+}
+
+/// Error returned by a single HTTP/stream attempt, preserving any server-indicated
+/// retry delay without altering [`OllamaError`]'s variants.
+#[derive(Debug)]
+pub struct AttemptError {
+    pub error: OllamaError,
+    pub retry_after: Option<Duration>,
+}
+
+impl AttemptError {
+    pub fn from_http(status: StatusCode, retry_after: Option<Duration>, body: String) -> Self {
+        let body_wait = retry_after.or_else(|| parse_retry_after_body(&body));
+        Self {
+            error: classify_http_error(status, body),
+            retry_after: body_wait,
+        }
+    }
+}
+
+impl From<OllamaError> for AttemptError {
+    fn from(error: OllamaError) -> Self {
+        let retry_after = error.body_text().and_then(parse_retry_after_body);
+        Self { error, retry_after }
+    }
+}
+
+/// Resolves the sleep duration for a retryable attempt failure.
+///
+/// Returns `(wait_duration, is_server_indicated)`.
+pub fn resolve_retry_wait(err: &AttemptError, policy: &RetryPolicy) -> (Duration, bool) {
+    if let Some(wait) = err.retry_after {
+        (wait, true)
+    } else {
+        (policy.default_wait, false)
+    }
+}
+
+/// Standardized retry wrapper for endpoint operations using [`std::thread::sleep`].
+///
+/// Retries only transient failures (`OllamaError::is_retryable`) up to `policy.max_attempts`.
+/// When the failed response specifies a wait time (via `Retry-After` headers or body hints),
+/// that delay is honored; otherwise `policy.default_wait` (default 60s) is used.
+pub fn retry_with_policy<T, F, R>(
+    policy: &RetryPolicy,
+    op: F,
+    on_retry: R,
+) -> Result<T, OllamaError>
+where
+    F: FnMut() -> Result<T, AttemptError>,
+    R: FnMut(usize, usize, Duration, bool, &OllamaError),
+{
+    retry_with_sleep(
+        policy,
+        op,
+        // NOTE (future multi-agent workflow): Replace or wrap this per-thread sleep with a
+        // shared cooldown/backoff gate keyed by endpoint (and optionally model) so concurrent
+        // agents coordinate on the same indicated wait time instead of sleeping independently.
+        thread::sleep,
+        on_retry,
+    )
+}
+
+/// Testable core of [`retry_with_policy`] with an injectable sleep function.
+pub(crate) fn retry_with_sleep<T, F, S, R>(
+    policy: &RetryPolicy,
+    mut op: F,
+    mut sleep_fn: S,
+    mut on_retry: R,
+) -> Result<T, OllamaError>
+where
+    F: FnMut() -> Result<T, AttemptError>,
+    S: FnMut(Duration),
+    R: FnMut(usize, usize, Duration, bool, &OllamaError),
+{
+    let max_attempts = policy.max_attempts.max(1);
+    for attempt in 1..=max_attempts {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(attempt_err) => {
+                let can_retry = attempt < max_attempts && attempt_err.error.is_retryable();
+                if !can_retry {
+                    return Err(attempt_err.error);
+                }
+                let (wait, server_indicated) = resolve_retry_wait(&attempt_err, policy);
+                on_retry(
+                    attempt,
+                    max_attempts,
+                    wait,
+                    server_indicated,
+                    &attempt_err.error,
+                );
+                // NOTE (future multi-agent workflow): Before/during this sleep, check and update
+                // a shared wait deadline so sibling agents honor the same rate-limit backoff.
+                if !wait.is_zero() {
+                    sleep_fn(wait);
+                }
+            }
+        }
+    }
+    unreachable!("max_attempts is clamped to >= 1")
+}
+
+/// Extracts a server-indicated retry delay from HTTP headers (`Retry-After-Ms`, `Retry-After`).
+///
+/// Supports millisecond headers, delta-seconds (integer or decimal), and RFC 2822 HTTP-dates.
+pub(crate) fn parse_retry_after_header(headers: &HeaderMap) -> Option<Duration> {
+    if let Some(ms_val) = headers.get("retry-after-ms").and_then(|v| v.to_str().ok())
+        && let Ok(ms) = ms_val.trim().parse::<f64>()
+        && ms.is_finite()
+        && ms >= 0.0
+    {
+        return Some(Duration::from_secs_f64(
+            (ms / 1000.0).min(MAX_SERVER_RETRY_WAIT_SECS),
+        ));
+    }
+
+    let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let trimmed = raw.trim();
+    if let Ok(secs) = trimmed.parse::<f64>()
+        && secs.is_finite()
+        && secs >= 0.0
+    {
+        return Some(Duration::from_secs_f64(
+            secs.min(MAX_SERVER_RETRY_WAIT_SECS),
+        ));
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(trimmed) {
+        let now = chrono::Utc::now();
+        let delta = dt.signed_duration_since(now);
+        return Some(delta.to_std().unwrap_or(Duration::ZERO));
+    }
+    None
+}
+
+/// Extracts a retry wait hint from a JSON or plain-text error body when no header is present.
+pub(crate) fn parse_retry_after_body(body: &str) -> Option<Duration> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        for obj in [Some(&val), val.get("error")] {
+            let Some(obj) = obj else { continue };
+            for key in ["retry_after", "retry_after_secs", "retry_after_seconds"] {
+                if let Some(secs) = obj.get(key).and_then(Value::as_f64)
+                    && secs.is_finite()
+                    && secs >= 0.0
+                {
+                    return Some(Duration::from_secs_f64(
+                        secs.min(MAX_SERVER_RETRY_WAIT_SECS),
+                    ));
+                }
+            }
+            if let Some(delay) = obj.get("retryDelay").and_then(Value::as_str)
+                && let Some(dur) = parse_duration_hint(delay)
+            {
+                return Some(dur);
+            }
+        }
+    }
+    parse_duration_hint(trimmed)
+}
+
+fn parse_duration_hint(text: &str) -> Option<Duration> {
+    static RETRY_TEXT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = RETRY_TEXT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:retry\s+after|try\s+again\s+in|wait(?:\s+for)?)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?)\b",
+        )
+        .expect("valid retry delay regex")
+    });
+    if let Some(caps) = re.captures(text) {
+        let num = caps.get(1)?.as_str().parse::<f64>().ok()?;
+        let unit = caps.get(2)?.as_str().to_ascii_lowercase();
+        let secs = match unit.as_str() {
+            "ms" | "millisecond" | "milliseconds" => num / 1000.0,
+            "m" | "min" | "mins" | "minute" | "minutes" => num * 60.0,
+            _ => num,
+        };
+        if secs.is_finite() && secs >= 0.0 {
+            return Some(Duration::from_secs_f64(
+                secs.min(MAX_SERVER_RETRY_WAIT_SECS),
+            ));
+        }
+    }
+    // Handle compact duration strings such as Google/gRPC `"15s"` or `"1.5s"` in `retryDelay`.
+    let trimmed = text.trim();
+    if let Some(num_str) = trimmed.strip_suffix('s')
+        && let Ok(secs) = num_str.trim().parse::<f64>()
+        && secs.is_finite()
+        && secs >= 0.0
+    {
+        return Some(Duration::from_secs_f64(
+            secs.min(MAX_SERVER_RETRY_WAIT_SECS),
+        ));
+    }
+    None
+}
+
+/// Active endpoint client selected directly by [`AiApiFormat`].
+///
+/// Shared by `src/ai/agent.rs` (multi-turn streaming with standardized retries) and
+/// `src/ai/chat.rs` (model listing and compression).
+pub enum ActiveClient {
+    Ollama(OllamaClient),
+    OpenAi(OpenAiClient),
+}
+
+impl ActiveClient {
+    pub fn from_config(config: &AiConfig) -> Result<Self, OllamaError> {
+        match config.api_format {
+            AiApiFormat::Ollama => OllamaClient::from_config(config).map(Self::Ollama),
+            AiApiFormat::OpenAi => OpenAiClient::from_config(config).map(Self::OpenAi),
+        }
+    }
+
+    pub fn list_models(&self) -> Result<Vec<String>, OllamaError> {
+        match self {
+            Self::Ollama(c) => c.list_models(),
+            Self::OpenAi(c) => c.list_models(),
+        }
+    }
+
+    /// Executes a single streaming chat attempt without retrying transient failures.
+    pub fn chat_stream<F>(
+        &self,
+        messages: &[OllamaMessage],
+        tools: Option<&[Value]>,
+        on_delta: F,
+    ) -> Result<OllamaResponse, OllamaError>
+    where
+        F: FnMut(&str, &str),
+    {
+        self.chat_stream_attempt(messages, tools, on_delta)
+            .map_err(|e| e.error)
+    }
+
+    pub(crate) fn chat_stream_attempt<F>(
+        &self,
+        messages: &[OllamaMessage],
+        tools: Option<&[Value]>,
+        on_delta: F,
+    ) -> Result<OllamaResponse, AttemptError>
+    where
+        F: FnMut(&str, &str),
+    {
+        match self {
+            Self::Ollama(c) => c.chat_stream_attempt(messages, tools, on_delta),
+            Self::OpenAi(c) => c.chat_stream_attempt(messages, tools, on_delta),
+        }
+    }
+
+    /// Executes a streaming chat turn wrapped in the standardized [`retry_with_policy`].
+    pub fn chat_stream_with_retry<F, R>(
+        &self,
+        policy: &RetryPolicy,
+        messages: &[OllamaMessage],
+        tools: Option<&[Value]>,
+        mut on_delta: F,
+        on_retry: R,
+    ) -> Result<OllamaResponse, OllamaError>
+    where
+        F: FnMut(&str, &str),
+        R: FnMut(usize, usize, Duration, bool, &OllamaError),
+    {
+        retry_with_policy(
+            policy,
+            || self.chat_stream_attempt(messages, tools, &mut on_delta),
+            on_retry,
+        )
+    }
+}
 
 /// Builds a blocking HTTP client with the configured per-request timeout.
 pub(crate) fn build_http_client(timeout_secs: u64) -> Result<Client, OllamaError> {
@@ -51,14 +360,16 @@ pub(crate) fn map_send_error(
     }
 }
 
-/// Returns `Ok(res)` for `2xx` responses, or classifies the HTTP error body.
-pub(crate) fn ensure_success(res: Response) -> Result<Response, OllamaError> {
+/// Returns `Ok(res)` for `2xx` responses, or classifies the HTTP error along with any
+/// `Retry-After` header or error-body wait hint.
+pub(crate) fn ensure_success(res: Response) -> Result<Response, AttemptError> {
     if res.status().is_success() {
         return Ok(res);
     }
     let status = res.status();
+    let retry_after = parse_retry_after_header(res.headers());
     let error_text = res.text().unwrap_or_default();
-    Err(classify_http_error(status, error_text))
+    Err(AttemptError::from_http(status, retry_after, error_text))
 }
 
 /// Sends a Bearer-authenticated `GET` request and returns its body text on `2xx`.
@@ -81,7 +392,8 @@ pub(crate) fn get_text_checked(
     )
     .send()
     .map_err(|e| map_send_error(e, endpoint, model, req_timeout_secs, connect_hint))?;
-    ensure_success(res)?
+    ensure_success(res)
+        .map_err(|e| e.error)?
         .text()
         .map_err(|e| OllamaError::Transport(format!("Failed to read {} body: {}", label, e)))
 }
@@ -137,6 +449,7 @@ pub(crate) fn resolve_api_key(config_key: Option<&str>, env_key: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::header::HeaderValue;
 
     #[test]
     fn origin_from_endpoint_extracts_scheme_host_port() {
@@ -170,5 +483,139 @@ mod tests {
         assert_eq!(preview_snippet("a\nb\rc", 10), "a b c");
         assert_eq!(preview_snippet("abcdef", 4), "abcd...");
         assert_eq!(preview_snippet("abcd", 4), "abcd");
+    }
+
+    #[test]
+    fn parse_retry_after_header_and_body_hints() {
+        let mut headers = HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, HeaderValue::from_static("12"));
+        assert_eq!(
+            parse_retry_after_header(&headers),
+            Some(Duration::from_secs(12))
+        );
+
+        headers.insert("retry-after-ms", HeaderValue::from_static("2500"));
+        assert_eq!(
+            parse_retry_after_header(&headers),
+            Some(Duration::from_millis(2500))
+        );
+
+        let future = (chrono::Utc::now() + chrono::Duration::seconds(30)).to_rfc2822();
+        let mut date_headers = HeaderMap::new();
+        date_headers.insert(
+            reqwest::header::RETRY_AFTER,
+            HeaderValue::from_str(&future).unwrap(),
+        );
+        let parsed = parse_retry_after_header(&date_headers).unwrap();
+        assert!(parsed.as_secs() >= 25 && parsed.as_secs() <= 35);
+
+        assert_eq!(
+            parse_retry_after_body(
+                r#"{"error":{"message":"Rate limit. Please try again in 15s."}}"#
+            ),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(
+            parse_retry_after_body(r#"{"retry_after": 22}"#),
+            Some(Duration::from_secs(22))
+        );
+        assert_eq!(
+            parse_retry_after_body(r#"{"error":{"retryDelay":"7.5s"}}"#),
+            Some(Duration::from_millis(7500))
+        );
+        assert_eq!(parse_retry_after_body("generic server failure"), None);
+    }
+
+    #[test]
+    fn retry_with_sleep_honors_indicated_wait_default_wait_and_attempt_cap() {
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            default_wait: Duration::from_secs(60),
+        };
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        let mut events = Vec::new();
+
+        let res = retry_with_sleep(
+            &policy,
+            || {
+                calls += 1;
+                match calls {
+                    1 => Err(AttemptError {
+                        error: OllamaError::RateLimitExceeded("slow down".into()),
+                        retry_after: Some(Duration::from_secs(15)),
+                    }),
+                    2 => Err(AttemptError {
+                        error: OllamaError::ServerError("transient 500".into()),
+                        retry_after: None,
+                    }),
+                    _ => Ok("ok"),
+                }
+            },
+            |d| sleeps.push(d),
+            |attempt, max, wait, indicated, _| events.push((attempt, max, wait, indicated)),
+        );
+
+        assert_eq!(res.unwrap(), "ok");
+        assert_eq!(calls, 3);
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_secs(15), Duration::from_secs(60)]
+        );
+        assert_eq!(
+            events,
+            vec![
+                (1, 3, Duration::from_secs(15), true),
+                (2, 3, Duration::from_secs(60), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn retry_with_sleep_stops_immediately_on_non_retryable_errors() {
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            default_wait: Duration::from_secs(60),
+        };
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+
+        let err = retry_with_sleep::<(), _, _, _>(
+            &policy,
+            || {
+                calls += 1;
+                Err(AttemptError::from(OllamaError::Authentication(
+                    "bad key".into(),
+                )))
+            },
+            |d| sleeps.push(d),
+            |_, _, _, _, _| {},
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, OllamaError::Authentication(_)));
+        assert_eq!(calls, 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn retry_with_sleep_clamps_zero_max_attempts_to_one() {
+        let policy = RetryPolicy {
+            max_attempts: 0,
+            default_wait: Duration::from_secs(60),
+        };
+        let mut calls = 0;
+        let err = retry_with_sleep::<(), _, _, _>(
+            &policy,
+            || {
+                calls += 1;
+                Err(AttemptError::from(OllamaError::ServerError("boom".into())))
+            },
+            |_| panic!("should not sleep when clamped to 1 attempt"),
+            |_, _, _, _, _| {},
+        )
+        .unwrap_err();
+        assert!(matches!(err, OllamaError::ServerError(_)));
+        assert_eq!(calls, 1);
     }
 }

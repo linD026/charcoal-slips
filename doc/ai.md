@@ -9,8 +9,8 @@ flowchart LR
     UI["Chat Composer / Toolbar / Ctrl+I\n(src/ui/panels/tabs/ai_chat/, toolbar.rs)"] --> Dispatch["send_chat_message / run_tool / rerun_entry\n(src/ai/chat.rs)"]
     Dispatch -->|"ChatState + PMM boundary"| Agent["run_agent_request\n(src/ai/agent.rs)"]
     Agent --> PMM["prompts.rs & context.rs\n(src/ai/pmm/)"]
-    Agent <-->|"NDJSON stream: true"| Ollama["OllamaClient::chat_stream\n(src/ai/endpoints/ollama.rs)"]
-    Agent <-->|"SSE / JSON"| OpenAi["OpenAiClient::chat_stream\n(src/ai/endpoints/openai.rs)"]
+    Agent <-->|"NDJSON stream: true"| Ollama["OllamaClient::chat_stream_attempt\n(src/ai/endpoints/ollama.rs)"]
+    Agent <-->|"SSE / JSON"| OpenAi["OpenAiClient::chat_stream_attempt\n(src/ai/endpoints/openai.rs)"]
     Agent <-->|"ToolSpec registry"| Tools["grep_para / grammar\n(src/ai/tools/)"]
     Agent -->|"AiEvent::Delta / Step / Finished\n+ request_repaint()"| App["CCslipsApp::update\n(src/main.rs)"]
     App --> ChatUI["RightTab::Chat + Windows\n(ai_chat/{mod,cards}.rs, windows/{context,tools}.rs)"]
@@ -21,11 +21,11 @@ flowchart LR
 
 | File | Responsibility |
 | --- | --- |
-| `src/ai/mod.rs` | Shared types: `AiStatus` (`Running`/`Done`/`Failed`), `AgentStep`, `AgentStepKind` (`Reasoning`, `Tool`, `Error` + hover `description()`), `TurnOutput`, `TokenUsage`, `SelectionContext`, and `AiEvent`. |
-| `src/ai/chat.rs` | `ChatEntry` (holding `turns: Vec<TurnOutput>`, `tool_name`, `in_memory`, `steps`, `usage`), `ChatState`, `handle_event()`, `rebuild_memory()`, `send_chat_message()`, `run_tool()`, `rerun_entry()` (in-place replace in Chat & PMM), `refresh_models()`, and `approx_bytes()`. |
-| `src/ai/agent.rs` | Shared streaming `run_agent_request()` loop with bounded `max_turns`, unified `ToolSpec` dispatch (skipping execution when `!has_executor`), single-turn duration/token reporting (no duplicate metrics across `Reasoning` and `Response`), and live `AiEvent` streaming. |
-| `src/ai/endpoints/mod.rs` | Shared blocking HTTP helpers reused by both endpoint clients: `build_http_client()`, `apply_auth()`, `map_send_error()`, `ensure_success()`, `get_text_checked()`, `origin_from_endpoint()`, `classify_http_error()`, single-pass `preview_snippet()`, and `resolve_api_key()`. |
-| `src/ai/endpoints/ollama.rs` | Direct blocking Ollama client. Adds `ThinkMode` (`Off`, `Auto`, `Low`, `Medium`, `High` serialized as `bool` or effort string), NDJSON `chat_stream()`, and `list_models()` (`GET {origin}/api/tags`). Reports JSON decode failures via `OllamaError::Decode` with a truncated line preview (not HTTP 500). Never rewrites `AiConfig::url`. |
+| `src/ai/mod.rs` | Shared types: `AiStatus` (`Running`/`Done`/`Failed`), `AgentStep`, `AgentStepKind` (`Reasoning`, `Tool`, `Error` + hover `description()`), `TurnOutput`, `TokenUsage`, `SelectionContext`, and `AiEvent` (including `ResetTurn` on retry). |
+| `src/ai/chat.rs` | `ChatEntry` (holding `turns: Vec<TurnOutput>`, `tool_name`, `in_memory`, `steps`, `usage`), `ChatState`, `handle_event()`, `rebuild_memory()`, `send_chat_message()`, `run_tool()`, `rerun_entry()` (in-place replace in Chat & PMM), `refresh_models()` (via shared `ActiveClient`), and `approx_bytes()`. |
+| `src/ai/agent.rs` | Shared streaming `run_agent_request()` loop with bounded `max_turns`, per-step retry via `ActiveClient::chat_stream_with_retry()`, unified `ToolSpec` dispatch (skipping execution when `!has_executor`), single-turn duration/token reporting (no duplicate metrics across `Reasoning` and `Response`), and live `AiEvent` streaming. |
+| `src/ai/endpoints/mod.rs` | Shared endpoint dispatch (`ActiveClient`), standardized transient-failure retry wrapper (`RetryPolicy`, `AttemptError`, `retry_with_policy()`, `parse_retry_after_header()`, `parse_retry_after_body()` — honors server-indicated delays or falls back to `retry_wait_secs`, default 60s), and blocking HTTP helpers (`build_http_client()`, `apply_auth()`, `map_send_error()`, `ensure_success()`, `get_text_checked()`, `origin_from_endpoint()`, `classify_http_error()`, single-pass `preview_snippet()`, `resolve_api_key()`). |
+| `src/ai/endpoints/ollama.rs` | Direct blocking Ollama client. Adds `ThinkMode` (`Off`, `Auto`, `Low`, `Medium`, `High` serialized as `bool` or effort string), NDJSON `chat_stream_attempt()`, `OllamaError::is_retryable()`, and `list_models()` (`GET {origin}/api/tags`). Reports JSON decode failures via `OllamaError::Decode` with a truncated line preview (not HTTP 500). Never rewrites `AiConfig::url`. |
 | `src/ai/endpoints/openai.rs` | Direct blocking OpenAI-compatible `/chat/completions` client. Streams SSE `data:` via a single `consume_sse_reader()` (including when `Content-Type` omits `text/event-stream`, peeking only the first non-empty line), falls back to plain JSON, detects JSON `null` rate limits, retries once without `temperature` in place (zero clones), and lists models via `GET {base}/models`. |
 | `src/ai/tools/mod.rs` | Unified `ToolSpec` registry combining executable context tools (`list_paras`, `grep_para`) and prompt-only skills (`grammar`). Provides `all_tools()`, `chip_tools()`, `find_tool()`, `tool_schemas_excluding()`, and `tool_guidelines_block()`. |
 | `src/ai/tools/list_paras.rs` | Executable global paragraph indexer (`LIST_PARAS_TOOL`). Scans the active snapshot top-to-bottom and returns `[P1] (Section, Lstart-Lend) [SELECTED|CURSOR]` lines plus 120-char UI hover previews. |
@@ -75,6 +75,8 @@ flowchart LR
 | `max_tokens` | `16384` | Passed to `options.num_predict`. |
 | `temperature` | `Some(0.2)` | Passed to `options.temperature`. |
 | `timeout_secs` | `300` | HTTP request timeout for `reqwest::blocking::Client`. |
+| `retry_max_attempts` | `3` | Maximum attempts per reasoning step on retryable failures (`429`, `5xx`, `408`/`529`, transport errors, JSON `null`). |
+| `retry_wait_secs` | `60` | Default retry wait time in seconds when the response does not specify `Retry-After` or a body delay hint. Note: future multi-agent workflows should share this cooldown per endpoint/model. |
 | `pmm_max_messages` | `24` | Maximum retained messages in session `ConversationMemory`. |
 | `pmm_max_chars` | `32768` | Maximum retained characters in session `ConversationMemory`. |
 

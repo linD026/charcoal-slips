@@ -574,6 +574,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
             "Think Mode:",
             "Token Limits:",
             "Agent Limits:",
+            "Retry Policy:",
             "Temperature:",
             "PMM Memory:",
         ],
@@ -713,6 +714,22 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
                         .speed(10.0),
                 )
                 .on_hover_text("HTTP timeout in seconds per request.");
+            });
+            ui.end_row();
+
+            ui.label("Retry Policy:");
+            ui.horizontal(|ui| {
+                ui.label("Attempts:");
+                ui.add(egui::DragValue::new(&mut draft.ai.retry_max_attempts).clamp_range(1..=10))
+                    .on_hover_text("Maximum attempts per reasoning step on transient failures (429, 5xx, timeout, JSON null).");
+                ui.add_space(8.0);
+                ui.label("Wait (s):");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.retry_wait_secs)
+                        .clamp_range(0..=600)
+                        .speed(5.0),
+                )
+                .on_hover_text("Fallback wait time in seconds when the response does not specify Retry-After.");
             });
             ui.end_row();
 

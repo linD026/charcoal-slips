@@ -5,7 +5,7 @@
 //! treated directly as the true endpoint (no legacy URL rewriting).
 
 use super::{
-    apply_auth, build_http_client, ensure_success, get_text_checked, map_send_error,
+    AttemptError, apply_auth, build_http_client, ensure_success, get_text_checked, map_send_error,
     origin_from_endpoint, preview_snippet, resolve_api_key,
 };
 use crate::config::AiConfig;
@@ -196,6 +196,36 @@ pub enum OllamaError {
     ApiError(StatusCode, String),
 }
 
+impl OllamaError {
+    /// Returns `true` for transient failures eligible for standardized retry/backoff.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::RateLimitExceeded(_)
+            | Self::ServerError(_)
+            | Self::BadGateway(_)
+            | Self::Transport(_) => true,
+            Self::ApiError(code, _) => matches!(code.as_u16(), 408 | 503 | 504 | 529),
+            Self::BadRequest(_) | Self::Authentication(_) | Self::NotFound(_) | Self::Decode(_) => {
+                false
+            }
+        }
+    }
+
+    /// Returns the raw error body text for retry-delay hint inspection.
+    pub(crate) fn body_text(&self) -> Option<&str> {
+        match self {
+            Self::RateLimitExceeded(s)
+            | Self::ServerError(s)
+            | Self::BadGateway(s)
+            | Self::Transport(s)
+            | Self::ApiError(_, s) => Some(s.as_str()),
+            Self::BadRequest(_) | Self::Authentication(_) | Self::NotFound(_) | Self::Decode(_) => {
+                None
+            }
+        }
+    }
+}
+
 impl fmt::Display for OllamaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -322,16 +352,17 @@ impl OllamaClient {
         Ok(parsed.models.into_iter().map(|m| m.name).collect())
     }
 
-    /// Sends one streaming NDJSON chat turn directly to `self.endpoint`.
+    /// Single NDJSON streaming attempt directly against `self.endpoint`.
     ///
     /// Calls `on_delta(thinking_delta, content_delta)` as each chunk arrives and returns the
-    /// assembled [`OllamaResponse`] containing full content, thinking, tool calls, and metrics.
-    pub fn chat_stream<F>(
+    /// assembled [`OllamaResponse`] containing full content, thinking, tool calls, and metrics,
+    /// preserving HTTP `Retry-After` metadata for [`super::retry_with_policy`].
+    pub(crate) fn chat_stream_attempt<F>(
         &self,
         messages: &[OllamaMessage],
         tools: Option<&[Value]>,
         mut on_delta: F,
-    ) -> Result<OllamaResponse, OllamaError>
+    ) -> Result<OllamaResponse, AttemptError>
     where
         F: FnMut(&str, &str),
     {

@@ -1,9 +1,9 @@
 //! Chat session state, prompt routing, PMM boundary enforcement, in-place rerun,
 //! and Ollama model discovery.
 
-use crate::ai::agent::{ActiveClient, AgentRequest, run_agent_request};
-use crate::ai::endpoints::ollama::{OllamaClient, OllamaMessage};
-use crate::ai::endpoints::openai::OpenAiClient;
+use crate::ai::agent::{AgentRequest, run_agent_request};
+use crate::ai::endpoints::ActiveClient;
+use crate::ai::endpoints::ollama::OllamaMessage;
 use crate::ai::pmm::compress::build_filtered_context;
 use crate::ai::pmm::memory::{ContextUsageBreakdown, ConversationMemory, estimate_tokens};
 use crate::ai::pmm::prompts::{
@@ -256,6 +256,15 @@ impl ChatState {
                     if !content_delta.is_empty() {
                         slot.content.push_str(&content_delta);
                     }
+                }
+                None
+            }
+            AiEvent::ResetTurn { job_id, turn } => {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id)
+                    && let Some(slot) = entry.turns.iter_mut().rev().find(|t| t.turn == turn)
+                {
+                    slot.thinking.clear();
+                    slot.content.clear();
                 }
                 None
             }
@@ -817,15 +826,9 @@ pub fn refresh_models(
     chat.models_loading = true;
     chat.models_error = None;
     thread::spawn(move || {
-        let result = match config.api_format {
-            crate::config::AiApiFormat::Ollama => {
-                OllamaClient::from_config(&config).and_then(|client| client.list_models())
-            }
-            crate::config::AiApiFormat::OpenAi => {
-                OpenAiClient::from_config(&config).and_then(|client| client.list_models())
-            }
-        }
-        .map_err(|e| e.to_string());
+        let result = ActiveClient::from_config(&config)
+            .and_then(|client| client.list_models())
+            .map_err(|e| e.to_string());
         let _ = tx.send(AiEvent::ModelsLoaded { models: result });
         egui_ctx.request_repaint();
     });

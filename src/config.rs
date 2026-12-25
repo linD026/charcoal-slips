@@ -108,6 +108,14 @@ fn default_ai_timeout_secs() -> u64 {
     300
 }
 
+fn default_ai_retry_max_attempts() -> usize {
+    3
+}
+
+fn default_ai_retry_wait_secs() -> u64 {
+    60
+}
+
 fn default_ai_think_effort() -> String {
     "off".to_string()
 }
@@ -198,6 +206,16 @@ pub struct AiConfig {
     /// HTTP request timeout in seconds.
     #[serde(default = "default_ai_timeout_secs")]
     pub timeout_secs: u64,
+    /// Maximum attempts per reasoning step on retryable failures (initial try + retries).
+    #[serde(default = "default_ai_retry_max_attempts")]
+    pub retry_max_attempts: usize,
+    /// Default wait time in seconds before retrying when the server response does not
+    /// indicate a retry delay (e.g., via `Retry-After`).
+    ///
+    /// Note: In a future multi-agent workflow, this wait time should likely be coordinated
+    /// through a shared per-endpoint/per-model cooldown so concurrent agents back off together.
+    #[serde(default = "default_ai_retry_wait_secs")]
+    pub retry_wait_secs: u64,
     /// Maximum number of messages retained in session PMM conversation memory.
     #[serde(default = "default_pmm_max_messages")]
     pub pmm_max_messages: usize,
@@ -654,6 +672,8 @@ impl Default for CCslipsConfig {
                 max_tokens: default_ai_max_tokens(),
                 temperature: default_ai_temperature(),
                 timeout_secs: default_ai_timeout_secs(),
+                retry_max_attempts: default_ai_retry_max_attempts(),
+                retry_wait_secs: default_ai_retry_wait_secs(),
                 pmm_max_messages: default_pmm_max_messages(),
                 pmm_max_chars: default_pmm_max_chars(),
             },
