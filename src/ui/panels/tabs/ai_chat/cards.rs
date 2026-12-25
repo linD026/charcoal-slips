@@ -514,7 +514,8 @@ impl CCslipsApp {
             .rounding(6.0)
             .inner_margin(egui::Margin::symmetric(8.0, 6.0))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                let card_w = ui.available_width();
+                ui.set_width(card_w);
                 egui::Grid::new(("ai_run_meta_grid", entry.job_id))
                     .num_columns(2)
                     .spacing([10.0, 4.0])
@@ -523,10 +524,12 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new(label).strong().color(palette.muted));
                         };
 
-                        // Endpoint + format badge.
+                        // Endpoint + format badge kept on a single truncated line so long URLs
+                        // never bloat the card or widen the panel; hover to view, click to copy.
                         key(ui, "Endpoint");
-                        ui.horizontal_wrapped(|ui| {
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.set_max_width((card_w - 72.0).max(90.0));
                             pill_badge_tip(
                                 ui,
                                 u.api_format.label(),
@@ -538,19 +541,24 @@ impl CCslipsApp {
                                 false,
                                 crate::config::AiApiFormat::COMPARISON_TOOLTIP,
                             );
-                            let endpoint_text = if u.endpoint.is_empty() {
-                                "—"
+                            if u.endpoint.is_empty() {
+                                ui.label(egui::RichText::new("—").monospace().color(palette.muted));
                             } else {
-                                u.endpoint.as_str()
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(endpoint_text)
-                                        .monospace()
-                                        .color(palette.body),
-                                )
-                                .wrap(true),
-                            );
+                                let url_resp = ui
+                                    .add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&u.endpoint)
+                                                .monospace()
+                                                .color(palette.body),
+                                        )
+                                        .truncate(true)
+                                        .sense(egui::Sense::click()),
+                                    )
+                                    .on_hover_text(format!("{}\n(Click to copy URL)", u.endpoint));
+                                if url_resp.clicked() {
+                                    ui.ctx().copy_text(u.endpoint.clone());
+                                }
+                            }
                         });
                         ui.end_row();
 
