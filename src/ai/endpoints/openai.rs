@@ -19,6 +19,7 @@ use reqwest::blocking::Client;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,21 +32,6 @@ where
 {
     let value = Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or(None))
-}
-
-#[derive(Debug, Serialize, Clone)]
-pub struct OpenAiRequest {
-    pub model: String,
-    pub messages: Vec<OpenAiMessage>,
-    pub stream: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tools: Option<Vec<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -175,26 +161,70 @@ pub fn models_url_from_endpoint(endpoint: &str) -> Option<String> {
     }
 }
 
-/// Converts shared internal messages into OpenAI-compatible wire messages.
-fn to_openai_messages(messages: Vec<OllamaMessage>) -> Vec<OpenAiMessage> {
+/// Borrowed wire payload for zero-clone serialization inside `OpenAiClient::chat_stream`.
+#[derive(Serialize)]
+struct OpenAiChatBody<'a> {
+    model: &'a str,
+    messages: Vec<OpenAiMessageRef<'a>>,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<&'a [Value]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
+    max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct OpenAiMessageRef<'a> {
+    role: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<OpenAiToolCallRef<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct OpenAiToolCallRef<'a> {
+    id: Cow<'a, str>,
+    #[serde(rename = "type")]
+    tool_type: &'static str,
+    function: OpenAiToolCallFnRef<'a>,
+}
+
+#[derive(Serialize)]
+struct OpenAiToolCallFnRef<'a> {
+    name: &'a str,
+    arguments: Cow<'a, str>,
+}
+
+/// Converts shared internal messages into borrowed OpenAI-compatible wire messages.
+fn to_openai_messages_ref(messages: &[OllamaMessage]) -> Vec<OpenAiMessageRef<'_>> {
     messages
-        .into_iter()
+        .iter()
         .map(|msg| {
-            let tool_calls = msg.tool_calls.map(|calls| {
+            let tool_calls = msg.tool_calls.as_deref().map(|calls| {
                 calls
-                    .into_iter()
+                    .iter()
                     .enumerate()
                     .map(|(i, tc)| {
-                        let args = match tc.function.arguments {
-                            Value::String(s) => s,
-                            other => other.to_string(),
+                        let arguments = match &tc.function.arguments {
+                            Value::String(s) => Cow::Borrowed(s.as_str()),
+                            other => Cow::Owned(other.to_string()),
                         };
-                        OpenAiToolCall {
-                            id: tc.id.unwrap_or_else(|| format!("call_{}", i)),
-                            tool_type: "function".to_string(),
-                            function: OpenAiToolCallFunction {
-                                name: tc.function.name,
-                                arguments: args,
+                        let id = match tc.id.as_deref() {
+                            Some(id) => Cow::Borrowed(id),
+                            None => Cow::Owned(format!("call_{}", i)),
+                        };
+                        OpenAiToolCallRef {
+                            id,
+                            tool_type: "function",
+                            function: OpenAiToolCallFnRef {
+                                name: &tc.function.name,
+                                arguments,
                             },
                         }
                     })
@@ -205,23 +235,21 @@ fn to_openai_messages(messages: Vec<OllamaMessage>) -> Vec<OpenAiMessage> {
                 && tool_calls.as_ref().is_some_and(|c| !c.is_empty())
                 && msg.content.is_none()
             {
-                Some(String::new())
+                Some("")
             } else {
-                msg.content
+                msg.content.as_deref()
             };
-            OpenAiMessage {
-                role: msg.role,
+            OpenAiMessageRef {
+                role: &msg.role,
                 content,
                 tool_calls,
-                tool_call_id: msg.tool_call_id,
-                reasoning_content: None,
-                reasoning: None,
+                tool_call_id: msg.tool_call_id.as_deref(),
             }
         })
         .collect()
 }
 
-/// Converts an OpenAI response object into the shared `OllamaResponse` shape.
+/// Converts shared internal messages into borrowed OpenAI-compatible wire messages.
 fn to_ollama_response(resp: OpenAiResponse) -> Result<OllamaResponse, OllamaError> {
     let choice = resp.choices.into_iter().next().ok_or_else(|| {
         OllamaError::Decode("OpenAI response contained no choices".to_string())
@@ -589,16 +617,16 @@ impl OpenAiClient {
         })
     }
 
-    fn build_request(
-        &self,
-        messages: Vec<OllamaMessage>,
-        tools: Option<Vec<Value>>,
+    fn build_chat_body<'a>(
+        &'a self,
+        messages: &'a [OllamaMessage],
+        tools: Option<&'a [Value]>,
         stream: bool,
-    ) -> OpenAiRequest {
+    ) -> OpenAiChatBody<'a> {
         let reasoning_effort = match self.think_mode {
-            ThinkMode::Low => Some("low".to_string()),
-            ThinkMode::Medium => Some("medium".to_string()),
-            ThinkMode::High => Some("high".to_string()),
+            ThinkMode::Low => Some("low"),
+            ThinkMode::Medium => Some("medium"),
+            ThinkMode::High => Some("high"),
             ThinkMode::Off | ThinkMode::Auto => None,
         };
         let temperature = if !self.temperature_unsupported.load(Ordering::Relaxed) {
@@ -606,13 +634,13 @@ impl OpenAiClient {
         } else {
             None
         };
-        OpenAiRequest {
-            model: self.model.clone(),
-            messages: to_openai_messages(messages),
+        OpenAiChatBody {
+            model: &self.model,
+            messages: to_openai_messages_ref(messages),
             stream,
             tools,
             temperature,
-            max_tokens: Some(self.max_tokens),
+            max_tokens: self.max_tokens,
             reasoning_effort,
         }
     }
@@ -643,14 +671,14 @@ impl OpenAiClient {
     /// reasoning model rejects the field.
     pub fn chat_stream<F>(
         &self,
-        messages: Vec<OllamaMessage>,
-        tools: Option<Vec<Value>>,
+        messages: &[OllamaMessage],
+        tools: Option<&[Value]>,
         mut on_delta: F,
     ) -> Result<OllamaResponse, OllamaError>
     where
         F: FnMut(&str, &str),
     {
-        let mut req = self.build_request(messages, tools, true);
+        let mut req = self.build_chat_body(messages, tools, true);
         let res = apply_auth(
             self.client.post(&self.endpoint).json(&req),
             self.api_key.as_deref(),
@@ -824,14 +852,14 @@ mod tests {
             },
             OllamaMessage::tool_result("call_abc", "para text"),
         ];
-        let req = OpenAiRequest {
-            model: "test-model".into(),
-            messages: to_openai_messages(msgs),
+        let req = OpenAiChatBody {
+            model: "test-model",
+            messages: to_openai_messages_ref(&msgs),
             stream: true,
             tools: None,
             temperature: Some(0.2),
-            max_tokens: Some(1024),
-            reasoning_effort: Some("medium".into()),
+            max_tokens: 1024,
+            reasoning_effort: Some("medium"),
         };
         let val = serde_json::to_value(&req).unwrap();
         assert!(val.get("options").is_none());

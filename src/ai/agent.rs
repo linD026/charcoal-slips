@@ -52,8 +52,8 @@ impl ActiveClient {
 
     fn chat_stream<F>(
         &self,
-        messages: Vec<OllamaMessage>,
-        tools: Option<Vec<serde_json::Value>>,
+        messages: &[OllamaMessage],
+        tools: Option<&[serde_json::Value]>,
         on_delta: F,
     ) -> Result<OllamaResponse, OllamaError>
     where
@@ -144,14 +144,14 @@ pub fn run_agent_request(req: AgentRequest) {
             }
             None
         } else {
-            tool_list.clone()
+            tool_list.as_deref()
         };
 
         let turn_start = Instant::now();
         let tx_delta = tx.clone();
         let ctx_delta = egui_ctx.clone();
         let resp = match client.chat_stream(
-            agent_ctx.messages.clone(),
+            &agent_ctx.messages,
             tools,
             |thinking_delta, content_delta| {
                 let _ = tx_delta.send(AiEvent::Delta {

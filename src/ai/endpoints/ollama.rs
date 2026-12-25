@@ -77,20 +77,16 @@ impl ThinkMode {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct OllamaRequest {
-    pub model: String,
-    pub messages: Vec<OllamaMessage>,
-    #[serde(default)]
-    pub stream: bool,
+/// Borrowed wire payload for zero-clone serialization inside `OllamaClient::chat_stream`.
+#[derive(Serialize)]
+struct OllamaChatBody<'a> {
+    model: &'a str,
+    messages: &'a [OllamaMessage],
+    stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub format: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tools: Option<Vec<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub options: Option<OllamaOptions>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub think: Option<Value>,
+    tools: Option<&'a [Value]>,
+    options: OllamaOptions,
+    think: Value,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -285,24 +281,23 @@ impl OllamaClient {
         })
     }
 
-    fn build_request(
-        &self,
-        messages: Vec<OllamaMessage>,
-        tools: Option<Vec<Value>>,
+    fn build_chat_body<'a>(
+        &'a self,
+        messages: &'a [OllamaMessage],
+        tools: Option<&'a [Value]>,
         stream: bool,
-    ) -> OllamaRequest {
-        OllamaRequest {
-            model: self.model.clone(),
+    ) -> OllamaChatBody<'a> {
+        OllamaChatBody {
+            model: &self.model,
             messages,
             stream,
-            format: None,
             tools,
-            options: Some(OllamaOptions {
+            options: OllamaOptions {
                 temperature: self.temperature,
                 num_ctx: Some(self.num_ctx),
                 num_predict: Some(self.max_tokens as i32),
-            }),
-            think: Some(self.think_mode.to_json_value()),
+            },
+            think: self.think_mode.to_json_value(),
         }
     }
 
@@ -333,14 +328,14 @@ impl OllamaClient {
     /// assembled [`OllamaResponse`] containing full content, thinking, tool calls, and metrics.
     pub fn chat_stream<F>(
         &self,
-        messages: Vec<OllamaMessage>,
-        tools: Option<Vec<Value>>,
+        messages: &[OllamaMessage],
+        tools: Option<&[Value]>,
         mut on_delta: F,
     ) -> Result<OllamaResponse, OllamaError>
     where
         F: FnMut(&str, &str),
     {
-        let req = self.build_request(messages, tools, true);
+        let req = self.build_chat_body(messages, tools, true);
         let res = apply_auth(
             self.client.post(&self.endpoint).json(&req),
             self.api_key.as_deref(),
@@ -441,18 +436,18 @@ mod tests {
 
     #[test]
     fn ollama_request_serializes_tools_and_options_cleanly() {
-        let req = OllamaRequest {
-            model: "gemma4:e2b".into(),
-            messages: vec![OllamaMessage::with_role_and_content("user", "hello")],
+        let msgs = vec![OllamaMessage::with_role_and_content("user", "hello")];
+        let req = OllamaChatBody {
+            model: "gemma4:e2b",
+            messages: &msgs,
             stream: false,
-            format: None,
             tools: None,
-            options: Some(OllamaOptions {
+            options: OllamaOptions {
                 temperature: Some(0.2),
                 num_ctx: Some(16_384),
                 num_predict: Some(2048),
-            }),
-            think: Some(ThinkMode::Low.to_json_value()),
+            },
+            think: ThinkMode::Low.to_json_value(),
         };
         let val = serde_json::to_value(&req).unwrap();
         assert_eq!(val["model"], "gemma4:e2b");

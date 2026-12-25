@@ -73,12 +73,10 @@ impl ChatEntry {
         }
     }
 
-    /// Returns turns that produced non-empty user-facing output in chronological order.
-    pub fn visible_turns(&self) -> Vec<&TurnOutput> {
-        self.turns
-            .iter()
-            .filter(|t| !t.content.trim().is_empty())
-            .collect()
+    /// Yields turns that produced non-empty user-facing output in chronological order
+    /// without allocating a temporary `Vec` on every UI frame.
+    pub fn visible_turns(&self) -> impl Iterator<Item = &TurnOutput> {
+        self.turns.iter().filter(|t| !t.content.trim().is_empty())
     }
 
     /// Returns the active turn's live thinking text only if that turn has not yet

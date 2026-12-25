@@ -154,8 +154,8 @@ impl CCslipsApp {
         msg_font_size: f32,
         actions: &mut CardActions,
     ) {
-        let visible_turns = entry.visible_turns();
-        let multi = visible_turns.len() > 1;
+        let visible_count = entry.visible_turns().count();
+        let multi = visible_count > 1;
         let live_thinking = (entry.status == AiStatus::Running)
             .then(|| entry.active_turn_thinking())
             .flatten();
@@ -204,7 +204,7 @@ impl CCslipsApp {
                 // 3. Grouped per-turn step outputs inside one Assistant card.
                 let mut copy_text: Option<String> = None;
                 let mut copy_is_improved = false;
-                if visible_turns.is_empty() {
+                if visible_count == 0 {
                     if entry.status == AiStatus::Running && live_thinking.is_none() {
                         ui.label(
                             egui::RichText::new("Generating response...")
@@ -214,7 +214,7 @@ impl CCslipsApp {
                         );
                     }
                 } else {
-                    for (idx, turn_out) in visible_turns.iter().enumerate() {
+                    for (idx, turn_out) in entry.visible_turns().enumerate() {
                         if idx > 0 {
                             ui.add_space(6.0);
                             ui.separator();
@@ -237,7 +237,7 @@ impl CCslipsApp {
                             palette,
                             msg_font_size,
                         );
-                        if idx + 1 == visible_turns.len() {
+                        if idx + 1 == visible_count {
                             copy_is_improved = entry.action_label.is_some()
                                 && step_copy.as_deref() != Some(turn_out.content.as_str());
                             copy_text = step_copy;
