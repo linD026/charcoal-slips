@@ -8,7 +8,6 @@
 use crate::CCslipsApp;
 use crate::config::parse_hex;
 use crate::editor::vertical::{apply_alt_drag_update_for, handle_vertical_edit_input_for};
-use crate::fileops::workspace::{collect_workspace_files, sort_paths_by_workspace_priority};
 use crate::ui::panels::document_pane::{
     DeletedNoticeAction, DocumentPane, TabChipAction, apply_sync_env_edits_for,
     format_workspace_rel_label, render_bracket_matches_for, render_conflict_bottom_bar,
@@ -130,6 +129,100 @@ fn is_text_editable_file(path: &Path) -> bool {
             | "so" | "dylib" | "dll" | "exe" | "o" | "a" | "synctex" | "dvi" | "aux" | "fls"
             | "fdb_latexmk"
     )
+}
+
+fn is_markdown_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+/// Filtered hierarchical directory node used inside the General Panel's `[+]` file picker.
+struct PickerDir {
+    name: String,
+    path: PathBuf,
+    dirs: Vec<PickerDir>,
+    files: Vec<PathBuf>,
+}
+
+/// Builds a pruned directory tree containing only files accepted by `allow_file`
+/// and subdirectories that hold at least one matching descendant.
+fn build_picker_dir(dir: &Path, allow_file: &dyn Fn(&Path) -> bool) -> Option<PickerDir> {
+    let (sub_dirs, raw_files) = crate::fileops::list_sorted_dir_entries(dir, None, false);
+    let dirs: Vec<PickerDir> = sub_dirs
+        .iter()
+        .filter_map(|d| build_picker_dir(d, allow_file))
+        .collect();
+    let files: Vec<PathBuf> = raw_files.into_iter().filter(|f| allow_file(f)).collect();
+    if dirs.is_empty() && files.is_empty() {
+        return None;
+    }
+    let name = dir
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    Some(PickerDir {
+        name,
+        path: dir.to_path_buf(),
+        dirs,
+        files,
+    })
+}
+
+/// Renders one filtered directory tree node using collapsible headers matching the Workspace tree.
+fn render_picker_dir(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    node: &PickerDir,
+    file_icon: &str,
+) -> Option<PathBuf> {
+    let mut picked = None;
+    for d in &node.dirs {
+        egui::CollapsingHeader::new(format!("📁 {}", d.name))
+            .id_source(("general_picker_dir", id_salt, &d.path))
+            .default_open(false)
+            .show(ui, |ui| {
+                if let Some(p) = render_picker_dir(ui, id_salt, d, file_icon) {
+                    picked = Some(p);
+                }
+            });
+    }
+    for f in &node.files {
+        let name = f
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if ui.button(format!("{} {}", file_icon, name)).clicked() {
+            picked = Some(f.clone());
+        }
+    }
+    picked
+}
+
+/// Renders a scrollable hierarchical file picker submenu inside the General Panel `[+]` menu.
+fn render_file_picker_menu(
+    ui: &mut egui::Ui,
+    root: &Path,
+    id_salt: &str,
+    allow_file: &dyn Fn(&Path) -> bool,
+    file_icon: &str,
+    empty_label: &str,
+) -> Option<PathBuf> {
+    let Some(tree) = build_picker_dir(root, allow_file) else {
+        ui.label(egui::RichText::new(empty_label).weak());
+        return None;
+    };
+    let mut picked = None;
+    egui::ScrollArea::vertical()
+        .id_source(("general_picker_scroll", id_salt))
+        .max_height(320.0)
+        .show(ui, |ui| {
+            ui.set_min_width(180.0);
+            picked = render_picker_dir(ui, id_salt, &tree, file_icon);
+        });
+    picked
 }
 
 fn pdf_tab_display_name(pdf_path_cfg: Option<&str>) -> String {
@@ -510,52 +603,33 @@ impl CCslipsApp {
                                 }
                             }
 
-                            // `[+]` dropdown to add Markdown or Editor tabs from the workspace.
+                            // `[+]` dropdown to add Markdown or Editor tabs from the workspace hierarchy.
                             ui.menu_button("+", |ui| {
                                 ui.set_min_width(180.0);
                                 ui.menu_button("📝 Markdown", |ui| {
-                                    let mut md_files =
-                                        collect_workspace_files(wd, Some(&["md"]), &[]);
-                                    sort_paths_by_workspace_priority(wd, &mut md_files);
-                                    if md_files.is_empty() {
-                                        ui.label(
-                                            egui::RichText::new("No .md files in workspace")
-                                                .weak(),
-                                        );
-                                    } else {
-                                        egui::ScrollArea::vertical()
-                                            .max_height(300.0)
-                                            .show(ui, |ui| {
-                                                for p in md_files {
-                                                    let label = format_workspace_rel_label(wd, &p);
-                                                    if ui.button(label).clicked() {
-                                                        open_md_req = Some(p);
-                                                        ui.close_menu();
-                                                    }
-                                                }
-                                            });
+                                    if let Some(p) = render_file_picker_menu(
+                                        ui,
+                                        wd,
+                                        "markdown",
+                                        &is_markdown_file,
+                                        "📝",
+                                        "No .md files in workspace",
+                                    ) {
+                                        open_md_req = Some(p);
+                                        ui.close_menu();
                                     }
                                 });
                                 ui.menu_button("📄 Editor", |ui| {
-                                    let mut files = collect_workspace_files(wd, None, &[]);
-                                    files.retain(|p| is_text_editable_file(p));
-                                    sort_paths_by_workspace_priority(wd, &mut files);
-                                    if files.is_empty() {
-                                        ui.label(
-                                            egui::RichText::new("No files in workspace").weak(),
-                                        );
-                                    } else {
-                                        egui::ScrollArea::vertical()
-                                            .max_height(300.0)
-                                            .show(ui, |ui| {
-                                                for p in files {
-                                                    let label = format_workspace_rel_label(wd, &p);
-                                                    if ui.button(label).clicked() {
-                                                        open_ed_req = Some(p);
-                                                        ui.close_menu();
-                                                    }
-                                                }
-                                            });
+                                    if let Some(p) = render_file_picker_menu(
+                                        ui,
+                                        wd,
+                                        "editor",
+                                        &is_text_editable_file,
+                                        "📄",
+                                        "No files in workspace",
+                                    ) {
+                                        open_ed_req = Some(p);
+                                        ui.close_menu();
                                     }
                                 });
                             })
@@ -845,5 +919,23 @@ mod tests {
             crate::ui::panels::cycle_match_index(0, total_slots, false),
             3
         );
+    }
+
+    #[test]
+    fn build_picker_dir_prunes_empty_dirs_and_filters_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("docs/sub")).unwrap();
+        fs::create_dir_all(root.join("empty/nested")).unwrap();
+        fs::write(root.join("README.md"), "# hi").unwrap();
+        fs::write(root.join("docs/sub/guide.md"), "# guide").unwrap();
+        fs::write(root.join("empty/nested/main.tex"), "\\doc").unwrap();
+
+        let md_tree = build_picker_dir(root, &is_markdown_file).unwrap();
+        assert_eq!(md_tree.dirs.len(), 1);
+        assert_eq!(md_tree.dirs[0].name, "docs");
+        assert_eq!(md_tree.dirs[0].dirs[0].name, "sub");
+        assert_eq!(md_tree.files.len(), 1);
+        assert!(md_tree.files[0].ends_with("README.md"));
     }
 }
