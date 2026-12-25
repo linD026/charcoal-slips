@@ -68,7 +68,9 @@ impl IndexedParagraph {
             format!("L{}-L{}", self.start_line, self.end_line)
         };
         match self.focus {
-            ParaFocus::Selected => format!("[{}] ({}, {}) [SELECTED]", self.id, self.section, range),
+            ParaFocus::Selected => {
+                format!("[{}] ({}, {}) [SELECTED]", self.id, self.section, range)
+            }
             ParaFocus::Cursor => format!("[{}] ({}, {}) [CURSOR]", self.id, self.section, range),
             ParaFocus::None => format!("[{}] ({}, {})", self.id, self.section, range),
         }

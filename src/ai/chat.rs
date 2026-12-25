@@ -2,10 +2,10 @@
 //! and Ollama model discovery.
 
 use crate::ai::agent::{AgentRequest, run_agent_request};
-use crate::ai::pmm::memory::ConversationMemory;
-use crate::ai::pmm::prompts::build_user_prompt;
 use crate::ai::endpoints::ollama::{OllamaClient, OllamaMessage};
 use crate::ai::endpoints::openai::OpenAiClient;
+use crate::ai::pmm::memory::ConversationMemory;
+use crate::ai::pmm::prompts::build_user_prompt;
 use crate::ai::tools::ToolSpec;
 use crate::ai::{AgentStep, AiEvent, AiStatus, SelectionContext, TokenUsage, TurnOutput};
 use crate::config::AiConfig;
@@ -161,17 +161,17 @@ impl ChatState {
                 content_delta,
             } => {
                 if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
-                    let slot =
-                        if let Some(existing) = entry.turns.iter_mut().rev().find(|t| t.turn == turn)
-                        {
-                            existing
-                        } else {
-                            entry.turns.push(TurnOutput {
-                                turn,
-                                ..TurnOutput::default()
-                            });
-                            entry.turns.last_mut().unwrap()
-                        };
+                    let slot = if let Some(existing) =
+                        entry.turns.iter_mut().rev().find(|t| t.turn == turn)
+                    {
+                        existing
+                    } else {
+                        entry.turns.push(TurnOutput {
+                            turn,
+                            ..TurnOutput::default()
+                        });
+                        entry.turns.last_mut().unwrap()
+                    };
                     if !thinking_delta.is_empty() {
                         slot.thinking.push_str(&thinking_delta);
                     }

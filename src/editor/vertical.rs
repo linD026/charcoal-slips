@@ -298,19 +298,43 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 editor.sync_style(14.0, ctx.pixels_per_point(), 600.0, 18.0, true, &theme, &[]);
                 editor.ensure_offsets();
-                let x_col6 = editor.rect_for_char(ui, origin, editor.row_height, 6).left();
+                let x_col6 = editor
+                    .rect_for_char(ui, origin, editor.row_height, 6)
+                    .left();
                 let y_line1 = origin.y + editor.line_y_offsets[1] + 2.0;
                 let y_line2 = origin.y + editor.line_y_offsets[2] + 2.0;
                 let y_line3 = origin.y + editor.line_y_offsets[3] + 2.0;
-                let x_col1 = editor.rect_for_char(ui, origin, editor.row_height, 1).left();
+                let x_col1 = editor
+                    .rect_for_char(ui, origin, editor.row_height, 1)
+                    .left();
 
                 // Over blank line and shorter line past EOL: keep fallback_col = 6.
-                results.push(editor.line_col_for_alt_drag(ui, origin, egui::pos2(x_col6, y_line1), 6));
-                results.push(editor.line_col_for_alt_drag(ui, origin, egui::pos2(x_col6, y_line2), 6));
+                results.push(editor.line_col_for_alt_drag(
+                    ui,
+                    origin,
+                    egui::pos2(x_col6, y_line1),
+                    6,
+                ));
+                results.push(editor.line_col_for_alt_drag(
+                    ui,
+                    origin,
+                    egui::pos2(x_col6, y_line2),
+                    6,
+                ));
                 // Over long line: resolves to the hit column (6).
-                results.push(editor.line_col_for_alt_drag(ui, origin, egui::pos2(x_col6, y_line3), 6));
+                results.push(editor.line_col_for_alt_drag(
+                    ui,
+                    origin,
+                    egui::pos2(x_col6, y_line3),
+                    6,
+                ));
                 // Over shorter line *inside* its text: tracks the pointer horizontally (col 1).
-                results.push(editor.line_col_for_alt_drag(ui, origin, egui::pos2(x_col1, y_line2), 6));
+                results.push(editor.line_col_for_alt_drag(
+                    ui,
+                    origin,
+                    egui::pos2(x_col1, y_line2),
+                    6,
+                ));
             });
         });
 
@@ -372,20 +396,20 @@ mod tests {
                     y1 = text_origin.y + editor.line_y_offsets[0] + 4.0;
                     y2 = text_origin.y + editor.line_y_offsets[2] + 4.0;
                     x1 = text_origin.x + 12.0;
-                    apply_alt_drag_update_for(
-                        ctx,
-                        editor_id,
-                        out.alt_drag,
-                        editor,
-                        vc,
-                        last_time,
-                    );
+                    apply_alt_drag_update_for(ctx, editor_id, out.alt_drag, editor, vc, last_time);
                 });
             });
             (egui::pos2(x1, y1), egui::pos2(x1, y2))
         };
 
-        let (p_start, p_end) = step(&ctx, egui::RawInput::default(), &mut editor, &mut vc, &mut scroll_to_vc, &mut last_time);
+        let (p_start, p_end) = step(
+            &ctx,
+            egui::RawInput::default(),
+            &mut editor,
+            &mut vc,
+            &mut scroll_to_vc,
+            &mut last_time,
+        );
 
         let alt_mod = egui::Modifiers {
             alt: true,

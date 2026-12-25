@@ -290,8 +290,7 @@ fn contains_ci_ascii(haystack: &str, needle_lower: &str) -> bool {
     if nb.len() > hb.len() {
         return false;
     }
-    hb.windows(nb.len())
-        .any(|w| w.eq_ignore_ascii_case(nb))
+    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
 }
 
 pub fn get_file_suggestions(workspace: &Path, prefix: &str) -> Vec<String> {

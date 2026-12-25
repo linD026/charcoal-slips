@@ -83,7 +83,9 @@ fn parse_inline_spans(input: &str) -> Vec<InlineSpan<'_>> {
         // Inline math: $...$ (avoid matching currency like "$5 and $10", `$$`, or `\$`).
         if bytes[i] == b'$'
             && (i == 0 || bytes[i - 1] != b'\\')
-            && bytes.get(i + 1).is_some_and(|&b| b != b'$' && !b.is_ascii_whitespace())
+            && bytes
+                .get(i + 1)
+                .is_some_and(|&b| b != b'$' && !b.is_ascii_whitespace())
             && let Some(close_idx) = find_inline_math_end(input, i + 1)
         {
             flush_plain(&mut spans, input, plain_start, i);
@@ -174,12 +176,7 @@ fn find_inline_math_end(input: &str, start: usize) -> Option<usize> {
 /// to `horizontal_wrapped` with real 2D `MathBox` widgets when `$...$` appears so
 /// subscripts (e.g., `$X_{a/b}$`), superscripts, fractions, and radicals align
 /// vertically in `egui 0.27`.
-fn render_inline_markdown(
-    ui: &mut egui::Ui,
-    text: &str,
-    style: &MarkdownStyle,
-    size: f32,
-) {
+fn render_inline_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, size: f32) {
     let spans = parse_inline_spans(text);
     // Fast-path: skip recursive `spans_contain_math` scan on lines without `$`.
     if !text.contains('$') || !spans_contain_math(&spans) {
@@ -250,7 +247,11 @@ fn append_inline_spans_to_job(
     for span in spans {
         match span {
             InlineSpan::Plain(s) => {
-                job.append(s, 0.0, build_inline_text_format(&prop, style, bold, italic, strike));
+                job.append(
+                    s,
+                    0.0,
+                    build_inline_text_format(&prop, style, bold, italic, strike),
+                );
             }
             InlineSpan::Bold(s) => {
                 append_inline_spans_to_job(
@@ -294,7 +295,9 @@ fn append_inline_spans_to_job(
                 job.append(s, 0.0, fmt);
             }
             // Invariant: callers check `!spans_contain_math(&spans)` before taking this fast path.
-            InlineSpan::Math(_) => unreachable!("math spans route through render_inline_spans_flow"),
+            InlineSpan::Math(_) => {
+                unreachable!("math spans route through render_inline_spans_flow")
+            }
         }
     }
 }
@@ -535,14 +538,10 @@ fn paint_list_bullet(ui: &mut egui::Ui, level: usize, font_size: f32, color: egu
 }
 
 /// Paints a compact task-list checkbox (`[ ]` / `[x]`).
-fn paint_task_checkbox(
-    ui: &mut egui::Ui,
-    checked: bool,
-    font_size: f32,
-    style: &MarkdownStyle,
-) {
+fn paint_task_checkbox(ui: &mut egui::Ui, checked: bool, font_size: f32, style: &MarkdownStyle) {
     let box_sz = (font_size * 0.85).clamp(11.0, 15.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(box_sz + 2.0, font_size), egui::Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(box_sz + 2.0, font_size), egui::Sense::hover());
     let box_rect = egui::Rect::from_center_size(
         egui::pos2(rect.center().x, rect.top() + font_size * 0.52),
         egui::vec2(box_sz, box_sz),
@@ -742,7 +741,10 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                     }
                     Some(top) if item.indent_spaces == top => indent_stack.len() - 1,
                     Some(_) => {
-                        while indent_stack.last().is_some_and(|&ind| ind > item.indent_spaces) {
+                        while indent_stack
+                            .last()
+                            .is_some_and(|&ind| ind > item.indent_spaces)
+                        {
                             indent_stack.pop();
                         }
                         if indent_stack.last().copied() != Some(item.indent_spaces) {
@@ -824,7 +826,10 @@ mod tests {
             parse_ordered_item("12. Item text"),
             Some(("12.", "Item text"))
         );
-        assert_eq!(parse_ordered_item("2) Paren item"), Some(("2)", "Paren item")));
+        assert_eq!(
+            parse_ordered_item("2) Paren item"),
+            Some(("2)", "Paren item"))
+        );
         assert_eq!(parse_ordered_item("12.NoSpace"), None);
         assert!(is_hr("---"));
         assert!(is_hr("***"));

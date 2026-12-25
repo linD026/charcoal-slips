@@ -203,7 +203,13 @@ pub fn list_sorted_dir_entries(
             }
             let is_dir = entry
                 .file_type()
-                .map(|ft| if ft.is_symlink() { p.is_dir() } else { ft.is_dir() })
+                .map(|ft| {
+                    if ft.is_symlink() {
+                        p.is_dir()
+                    } else {
+                        ft.is_dir()
+                    }
+                })
                 .unwrap_or_else(|_| p.is_dir());
             if is_dir {
                 dirs.push(p);

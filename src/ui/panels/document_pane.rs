@@ -235,11 +235,9 @@ pub fn render_deleted_file_notice_bar(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(
-                        "⚠ Active file was deleted externally (auto-save paused).",
-                    )
-                    .strong()
-                    .color(c_err),
+                    egui::RichText::new("⚠ Active file was deleted externally (auto-save paused).")
+                        .strong()
+                        .color(c_err),
                 );
                 if ui.button("Save to Recreate").clicked() {
                     action = DeletedNoticeAction::Recreate;
@@ -417,9 +415,7 @@ pub fn render_editor_with_conflicts(
                                         block.end_line.max(block.start_line + 1)
                                     )
                                 };
-                                ui.label(
-                                    egui::RichText::new(header_label).strong().color(c_info),
-                                );
+                                ui.label(egui::RichText::new(header_label).strong().color(c_info));
                                 ui.add_space(3.0);
 
                                 let diff_parts = crate::text_diff::compute_word_diff(
@@ -449,9 +445,8 @@ pub fn render_editor_with_conflicts(
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         let mut job = egui::text::LayoutJob::default();
-                                        let font = egui::FontId::monospace(
-                                            (font_size - 0.5).max(10.0),
-                                        );
+                                        let font =
+                                            egui::FontId::monospace((font_size - 0.5).max(10.0));
                                         if diff_parts.is_empty() {
                                             job.append(
                                                 "(delete block)",
@@ -513,9 +508,7 @@ pub fn render_editor_with_conflicts(
                                     egui::TextEdit::multiline(&mut block.edited_text)
                                         .desired_rows(rows)
                                         .desired_width(f32::INFINITY)
-                                        .font(egui::FontId::monospace(
-                                            (font_size - 0.5).max(10.0),
-                                        )),
+                                        .font(egui::FontId::monospace((font_size - 0.5).max(10.0))),
                                 );
 
                                 ui.add_space(3.0);
@@ -576,8 +569,7 @@ pub fn render_vertical_cursors_for(
         let mut segments = Vec::new();
         for line_idx in vis_s..=vis_e {
             let abs_index = editor.line_col_to_char(line_idx, vc.col);
-            let rect =
-                editor.rect_for_char(ui, output.text_origin, output.line_height, abs_index);
+            let rect = editor.rect_for_char(ui, output.text_origin, output.line_height, abs_index);
             segments.push([rect.left_top(), rect.left_bottom()]);
         }
         let painter = ui.painter();
@@ -656,19 +648,18 @@ pub fn render_search_matches_for(
             } else {
                 c_match
             };
-            let start_rect = editor.rect_for_char(
-                ui,
-                output.text_origin,
-                output.line_height,
-                match_item.start,
-            );
+            let start_rect =
+                editor.rect_for_char(ui, output.text_origin, output.line_height, match_item.start);
             let end_rect = editor.rect_for_char(
                 ui,
                 output.text_origin,
                 output.line_height,
                 match_item.end.saturating_sub(1).max(match_item.start),
             );
-            rects.push((egui::Rect::from_min_max(start_rect.min, end_rect.max), color));
+            rects.push((
+                egui::Rect::from_min_max(start_rect.min, end_rect.max),
+                color,
+            ));
         }
     }
 

@@ -27,10 +27,7 @@ impl CCslipsApp {
     /// (the active General Editor tab when focused, otherwise Central).
     pub(crate) fn focused_editor_refs(
         &self,
-    ) -> (
-        Option<&std::path::Path>,
-        &crate::editor::VirtualCodeEditor,
-    ) {
+    ) -> (Option<&std::path::Path>, &crate::editor::VirtualCodeEditor) {
         if self.general_panel.focused_editor == crate::ui::panels::general::FocusedEditor::General
             && let Some(idx) = self.general_panel.active_editor_tab_idx()
             && let Some(crate::ui::panels::general::GeneralTabItem::Editor(pane)) =

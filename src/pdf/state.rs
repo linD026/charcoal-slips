@@ -884,8 +884,14 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("show_right_panel");
-        val["ui"].as_object_mut().unwrap().remove("show_general_panel");
-        val["ui"].as_object_mut().unwrap().remove("general_panel_width");
+        val["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("show_general_panel");
+        val["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("general_panel_width");
 
         let parsed: crate::config::CCslipsConfig = serde_json::from_value(val).unwrap();
         assert_eq!(parsed.build.pdf_path.as_deref(), Some("main.pdf"));

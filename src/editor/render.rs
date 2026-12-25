@@ -159,13 +159,12 @@ impl VirtualCodeEditor {
 
             if let Some(pointer_pos) = response.interact_pointer_pos() {
                 if self.is_alt_dragging && response.dragged() {
-                    let (anchor_line, _, fallback_col) =
-                        self.alt_drag_state.unwrap_or_else(|| {
-                            let hit = self.char_at_pos(ui, text_origin, row_height, pointer_pos);
-                            let line = self.char_to_line(hit);
-                            let col = hit.saturating_sub(self.line_to_char(line));
-                            (line, line, col)
-                        });
+                    let (anchor_line, _, fallback_col) = self.alt_drag_state.unwrap_or_else(|| {
+                        let hit = self.char_at_pos(ui, text_origin, row_height, pointer_pos);
+                        let line = self.char_to_line(hit);
+                        let col = hit.saturating_sub(self.line_to_char(line));
+                        (line, line, col)
+                    });
                     let (active_line, col) =
                         self.line_col_for_alt_drag(ui, text_origin, pointer_pos, fallback_col);
                     self.alt_drag_state = Some((anchor_line, active_line, col));

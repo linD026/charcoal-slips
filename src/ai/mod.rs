@@ -10,8 +10,8 @@
 
 pub mod agent;
 pub mod chat;
-pub mod pmm;
 pub mod endpoints;
+pub mod pmm;
 pub mod response;
 pub mod tools;
 

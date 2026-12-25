@@ -258,9 +258,10 @@ fn to_openai_messages_ref(messages: &[OllamaMessage]) -> Vec<OpenAiMessageRef<'_
 
 /// Converts shared internal messages into borrowed OpenAI-compatible wire messages.
 fn to_ollama_response(resp: OpenAiResponse) -> Result<OllamaResponse, OllamaError> {
-    let choice = resp.choices.into_iter().next().ok_or_else(|| {
-        OllamaError::Decode("OpenAI response contained no choices".to_string())
-    })?;
+    let choice =
+        resp.choices.into_iter().next().ok_or_else(|| {
+            OllamaError::Decode("OpenAI response contained no choices".to_string())
+        })?;
     let thinking = choice
         .message
         .reasoning_content
@@ -764,8 +765,7 @@ impl OpenAiClient {
                 req.temperature = None;
                 continue;
             }
-            if req.stream_options.is_some()
-                && rejects_stream_options_parameter(status, &error_text)
+            if req.stream_options.is_some() && rejects_stream_options_parameter(status, &error_text)
             {
                 self.stream_options_unsupported
                     .store(true, Ordering::Relaxed);
@@ -879,9 +879,21 @@ fn consume_sse_reader<R: BufRead, F: FnMut(&str, &str)>(
     }
     let unknown_keys = assembler.unknown_delta_keys.clone();
     let mut resp = to_ollama_response(assembler.into_response())?;
-    let empty_content = resp.message.content.as_deref().is_none_or(|c| c.trim().is_empty());
-    let empty_thinking = resp.message.thinking.as_deref().is_none_or(|t| t.trim().is_empty());
-    if empty_content && empty_thinking && resp.message.tool_calls.is_none() && !unknown_keys.is_empty() {
+    let empty_content = resp
+        .message
+        .content
+        .as_deref()
+        .is_none_or(|c| c.trim().is_empty());
+    let empty_thinking = resp
+        .message
+        .thinking
+        .as_deref()
+        .is_none_or(|t| t.trim().is_empty());
+    if empty_content
+        && empty_thinking
+        && resp.message.tool_calls.is_none()
+        && !unknown_keys.is_empty()
+    {
         resp.message.thinking = Some(format!(
             "[diagnostic] Empty content/thinking; unrecognized delta keys seen: {}",
             unknown_keys.join(", ")
@@ -1044,7 +1056,10 @@ mod tests {
     #[test]
     fn parses_openai_and_models_array_envelopes() {
         let openai = r#"{"data":[{"id":"model-a"},{"id":"model-b"}]}"#;
-        assert_eq!(parse_models_list(openai).unwrap(), vec!["model-a", "model-b"]);
+        assert_eq!(
+            parse_models_list(openai).unwrap(),
+            vec!["model-a", "model-b"]
+        );
         let alt = r#"{"models":[{"id":"m1"},{"name":"m2"}]}"#;
         assert_eq!(parse_models_list(alt).unwrap(), vec!["m1", "m2"]);
         assert!(matches!(

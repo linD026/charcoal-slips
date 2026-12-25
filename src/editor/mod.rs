@@ -278,7 +278,8 @@ impl VirtualCodeEditor {
                 let mut earliest = usize::MAX;
                 let rh = self.row_height;
                 for span in spans {
-                    let splice_end = (span.start_line + 1 + span.removed_lines).min(self.lines.len());
+                    let splice_end =
+                        (span.start_line + 1 + span.removed_lines).min(self.lines.len());
                     let carry = self
                         .lines
                         .get(span.start_line)
@@ -676,7 +677,13 @@ impl VirtualCodeEditor {
                 removed_lines,
                 full_resync: false,
             });
-            (start_line, removed_lines, added_lines, new_total_lines, buf_gen)
+            (
+                start_line,
+                removed_lines,
+                added_lines,
+                new_total_lines,
+                buf_gen,
+            )
         };
         self.seen_generation = buf_gen;
         self.local_flat_cache = None;

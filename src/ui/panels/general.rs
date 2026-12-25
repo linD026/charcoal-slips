@@ -535,9 +535,21 @@ impl CCslipsApp {
             .skip(1)
             .filter_map(|(idx, item)| match item {
                 GeneralTabItem::Pdf => None,
-                GeneralTabItem::Markdown(md) => Some((idx, true, md.path.clone(), false, crate::fileops::ExternalFileState::Clean)),
+                GeneralTabItem::Markdown(md) => Some((
+                    idx,
+                    true,
+                    md.path.clone(),
+                    false,
+                    crate::fileops::ExternalFileState::Clean,
+                )),
                 GeneralTabItem::Editor(pane) => pane.file.as_ref().map(|p| {
-                    (idx, false, p.clone(), pane.is_dirty(), pane.file_sync.external_state)
+                    (
+                        idx,
+                        false,
+                        p.clone(),
+                        pane.is_dirty(),
+                        pane.file_sync.external_state,
+                    )
                 }),
             })
             .collect();
@@ -565,28 +577,35 @@ impl CCslipsApp {
 
                             // Pinned PDF tab: `[main.pdf 🔄]`
                             let is_pdf_sel = active_tab_snapshot == 0;
-                            render_tab_chip_frame(ui, &palette, is_pdf_sel, None, None, |ui, fg| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(format!("📄 {}", pdf_name))
-                                                .color(fg),
+                            render_tab_chip_frame(
+                                ui,
+                                &palette,
+                                is_pdf_sel,
+                                None,
+                                None,
+                                |ui, fg| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(format!("📄 {}", pdf_name))
+                                                    .color(fg),
+                                            )
+                                            .frame(false),
                                         )
-                                        .frame(false),
-                                    )
-                                    .on_hover_text("PDF Preview")
-                                    .clicked()
-                                {
-                                    select_tab = Some(0);
-                                }
-                                if ui
-                                    .small_button("🔄")
-                                    .on_hover_text("Reload Built PDF (Ctrl+R)")
-                                    .clicked()
-                                {
-                                    reload_pdf = true;
-                                }
-                            });
+                                        .on_hover_text("PDF Preview")
+                                        .clicked()
+                                    {
+                                        select_tab = Some(0);
+                                    }
+                                    if ui
+                                        .small_button("🔄")
+                                        .on_hover_text("Reload Built PDF (Ctrl+R)")
+                                        .clicked()
+                                    {
+                                        reload_pdf = true;
+                                    }
+                                },
+                            );
 
                             // Dynamic tabs (`Markdown` and `Editor`).
                             for (idx, is_md, path, is_dirty, ext_state) in &tab_headers {
@@ -696,8 +715,7 @@ impl CCslipsApp {
                                 GeneralTabItem::Markdown(md) => {
                                     let p = md.path.clone();
                                     let live_gen = self.live_buffer_generation_for_path(&p);
-                                    let needs = live_gen
-                                        .is_some_and(|g| md.needs_live_refresh(g));
+                                    let needs = live_gen.is_some_and(|g| md.needs_live_refresh(g));
                                     (p, needs, live_gen.is_some())
                                 }
                                 _ => return,
@@ -958,12 +976,7 @@ impl CCslipsApp {
             &active_theme.search.current_match_bg,
             &frame_res.output,
         );
-        render_bracket_matches_for(
-            ui,
-            &mut pane.editor,
-            bracket_color,
-            &frame_res.output,
-        );
+        render_bracket_matches_for(ui, &mut pane.editor, bracket_color, &frame_res.output);
 
         if let Some(msg) = vc_log.or(alt_log) {
             self.append_log(msg);
@@ -983,20 +996,31 @@ mod tests {
         let mut gp = GeneralPanelState::new();
         let md_id = gp.alloc_id();
         let ed_id = gp.alloc_id();
-        gp.tabs
-            .push(GeneralTabItem::Markdown(MarkdownTabState::new(
-                md_id,
-                PathBuf::from("notes.md"),
-            )));
+        gp.tabs.push(GeneralTabItem::Markdown(MarkdownTabState::new(
+            md_id,
+            PathBuf::from("notes.md"),
+        )));
         gp.tabs
             .push(GeneralTabItem::Editor(DocumentPane::new(ed_id)));
         let total_slots = 1 + gp.tabs.len();
 
         // Central(0) -> PDF(1) -> Markdown(2) -> Editor(3) -> Central(0)
-        assert_eq!(crate::ui::panels::cycle_match_index(0, total_slots, true), 1);
-        assert_eq!(crate::ui::panels::cycle_match_index(1, total_slots, true), 2);
-        assert_eq!(crate::ui::panels::cycle_match_index(2, total_slots, true), 3);
-        assert_eq!(crate::ui::panels::cycle_match_index(3, total_slots, true), 0);
+        assert_eq!(
+            crate::ui::panels::cycle_match_index(0, total_slots, true),
+            1
+        );
+        assert_eq!(
+            crate::ui::panels::cycle_match_index(1, total_slots, true),
+            2
+        );
+        assert_eq!(
+            crate::ui::panels::cycle_match_index(2, total_slots, true),
+            3
+        );
+        assert_eq!(
+            crate::ui::panels::cycle_match_index(3, total_slots, true),
+            0
+        );
         // Central(0) backward -> Editor(3)
         assert_eq!(
             crate::ui::panels::cycle_match_index(0, total_slots, false),

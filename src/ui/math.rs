@@ -602,7 +602,13 @@ fn apply_text_style(nodes: &mut [MathNode], target: MathTextStyle) {
 
 /// Returns `true` when `node` is a big operator that stacks limits above/below in display mode.
 fn node_is_big_op(node: &MathNode) -> bool {
-    matches!(node, MathNode::Symbol { is_big_op: true, .. })
+    matches!(
+        node,
+        MathNode::Symbol {
+            is_big_op: true,
+            ..
+        }
+    )
 }
 
 /// Parses a LaTeX math expression into a simplified AST.
@@ -938,7 +944,12 @@ fn layout_node(ui: &egui::Ui, node: &MathNode, size: f32, color: egui::Color32) 
                 }
 
                 MathBox {
-                    width: bb.width + if max_script_w > 0.0 { max_script_w + 1.0 } else { 0.0 },
+                    width: bb.width
+                        + if max_script_w > 0.0 {
+                            max_script_w + 1.0
+                        } else {
+                            0.0
+                        },
                     ascent,
                     descent,
                     ops,
@@ -954,16 +965,19 @@ fn layout_node(ui: &egui::Ui, node: &MathNode, size: f32, color: egui::Color32) 
             let mut descent = bb.descent;
 
             if !left.is_empty() {
-                let left_text = resolve_glyph(
-                    ui,
-                    &egui::FontId::proportional(delim_size),
-                    left,
-                    "||",
-                );
-                let left_drawn = if left == "‖" { left_text } else { left.as_str() };
+                let left_text =
+                    resolve_glyph(ui, &egui::FontId::proportional(delim_size), left, "||");
+                let left_drawn = if left == "‖" {
+                    left_text
+                } else {
+                    left.as_str()
+                };
                 let mut lb =
                     layout_text_box(ui, left_drawn, delim_size, MathTextStyle::Upright, color);
-                lb.shift(0.0, (bb.descent - bb.ascent) * 0.5 - (lb.descent - lb.ascent) * 0.5);
+                lb.shift(
+                    0.0,
+                    (bb.descent - bb.ascent) * 0.5 - (lb.descent - lb.ascent) * 0.5,
+                );
                 x += lb.width + 1.0;
                 ascent = ascent.max(lb.ascent);
                 descent = descent.max(lb.descent);
@@ -973,12 +987,8 @@ fn layout_node(ui: &egui::Ui, node: &MathNode, size: f32, color: egui::Color32) 
             x += bb.width;
             ops.extend(bb.ops);
             if !right.is_empty() {
-                let right_text = resolve_glyph(
-                    ui,
-                    &egui::FontId::proportional(delim_size),
-                    right,
-                    "||",
-                );
+                let right_text =
+                    resolve_glyph(ui, &egui::FontId::proportional(delim_size), right, "||");
                 let right_drawn = if right == "‖" {
                     right_text
                 } else {
@@ -1049,12 +1059,7 @@ fn paint_math_box(
 /// Renders an inline LaTeX math expression (`$...$`) using the same 2D box layout
 /// as display math so subscripts (`X_{a/b}`), superscripts (`x^2`), fractions,
 /// and square roots render with accurate vertical offsets in `egui 0.27`.
-pub fn render_inline_math(
-    ui: &mut egui::Ui,
-    tex: &str,
-    font_size: f32,
-    color: egui::Color32,
-) {
+pub fn render_inline_math(ui: &mut egui::Ui, tex: &str, font_size: f32, color: egui::Color32) {
     let nodes = parse_math(tex.trim());
     let math_box = layout_seq(ui, &nodes, font_size, color);
     let pad_x = 1.0;

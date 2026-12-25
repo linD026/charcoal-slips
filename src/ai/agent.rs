@@ -5,10 +5,10 @@
 //! `grammar`). On the final turn (`max_turns - 1`), tools are disabled so the model must
 //! emit its final answer.
 
-use crate::ai::pmm::context::AgentContext;
-use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
 use crate::ai::endpoints::ollama::{OllamaClient, OllamaError, OllamaMessage, OllamaResponse};
 use crate::ai::endpoints::openai::OpenAiClient;
+use crate::ai::pmm::context::AgentContext;
+use crate::ai::pmm::prompts::{build_chat_system_prompt, final_turn_nudge};
 use crate::ai::tools::grep_para::{
     IndexedParagraph, PREVIEW_MAX_CHARS, index_paragraphs, parse_para_ids_arg,
 };
@@ -225,7 +225,11 @@ pub fn run_agent_request(req: AgentRequest) {
                     status = AiStatus::Failed;
                 }
             } else if content.trim().is_empty()
-                && resp.message.thinking.as_deref().is_none_or(|t| t.trim().is_empty())
+                && resp
+                    .message
+                    .thinking
+                    .as_deref()
+                    .is_none_or(|t| t.trim().is_empty())
             {
                 let stop = resp.done_reason.as_deref().unwrap_or("none");
                 let note = format!(

@@ -73,7 +73,9 @@ pub(crate) fn get_text_checked(
     label: &str,
 ) -> Result<String, OllamaError> {
     let res = apply_auth(
-        client.get(url).timeout(Duration::from_secs(req_timeout_secs)),
+        client
+            .get(url)
+            .timeout(Duration::from_secs(req_timeout_secs)),
         api_key,
     )
     .send()

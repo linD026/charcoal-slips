@@ -163,8 +163,7 @@ impl AiApiFormat {
     }
 
     /// Brief hover explanation contrasting the two supported wire formats.
-    pub const COMPARISON_TOOLTIP: &'static str =
-        "Ollama: native /api/chat (NDJSON stream), lists models via GET {origin}/api/tags, sends options/think fields, reads OLLAMA_API_KEY env fallback.\n\n\
+    pub const COMPARISON_TOOLTIP: &'static str = "Ollama: native /api/chat (NDJSON stream), lists models via GET {origin}/api/tags, sends options/think fields, reads OLLAMA_API_KEY env fallback.\n\n\
          OpenAI: standard /chat/completions (SSE data: stream or JSON), lists models via GET {base}/models, sends top-level temperature/max_tokens/reasoning_effort and tool_call_id, reads OPENAI_API_KEY or LLM_API_KEY env fallback.";
 }
 

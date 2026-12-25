@@ -528,15 +528,15 @@ fn render_editor_tab(
                 .on_hover_text("Base editor monospace font size in points.");
             ui.end_row();
 
-            ui.label("BibTeX Directory:")
-                .on_hover_text("Directory containing .bib files indexed for \\cite autocomplete and hover cards.");
-            ui.add(
-                egui::TextEdit::singleline(&mut draft.editor.bib_dir).desired_width(field_w),
+            ui.label("BibTeX Directory:").on_hover_text(
+                "Directory containing .bib files indexed for \\cite autocomplete and hover cards.",
             );
+            ui.add(egui::TextEdit::singleline(&mut draft.editor.bib_dir).desired_width(field_w));
             ui.end_row();
 
-            ui.label("Label Commands:")
-                .on_hover_text("Comma-separated LaTeX commands highlighted and indexed as references/labels.");
+            ui.label("Label Commands:").on_hover_text(
+                "Comma-separated LaTeX commands highlighted and indexed as references/labels.",
+            );
             if ui
                 .add(egui::TextEdit::singleline(labels_csv).desired_width(field_w))
                 .changed()
@@ -561,12 +561,7 @@ fn render_editor_tab(
         });
 }
 
-fn render_ai_tab(
-    ui: &mut egui::Ui,
-    draft: &mut CCslipsConfig,
-    key_buf: &mut String,
-    body_w: f32,
-) {
+fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut String, body_w: f32) {
     let col_spacing = 12.0;
     let field_w = grid_field_width(
         ui,
@@ -767,9 +762,11 @@ fn render_ai_tab(
 fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
     ui.add(
         egui::Label::new(
-            egui::RichText::new("Panel layout and visual theme settings. Toggle panels anytime from their headers.")
-                .weak()
-                .small(),
+            egui::RichText::new(
+                "Panel layout and visual theme settings. Toggle panels anytime from their headers.",
+            )
+            .weak()
+            .small(),
         )
         .wrap(true),
     );
