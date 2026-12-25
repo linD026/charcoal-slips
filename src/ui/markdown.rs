@@ -1,10 +1,11 @@
 //! Lightweight, theme-aware Markdown renderer built on `egui::text::LayoutJob`.
 //!
-//! Supports headings (`#`–`######`), fenced code blocks, recursive/nested
-//! blockquotes (`>`, `>>`), nested unordered (`-`, `*`, `+`) and ordered
-//! (`1.`, `1)`) lists with painted vector bullets, task checkboxes (`[ ]`/`[x]`),
-//! horizontal rules, and inline `**bold**`, `*italic*`, `` `code` ``, and
-//! `~~strikethrough~~` spans without external dependencies.
+//! Supports headings (`#`–`######`), fenced code blocks, display math (`$$...$$`,
+//! `\[...\]`) and inline math (`$...$`), recursive/nested blockquotes (`>`, `>>`),
+//! nested unordered (`-`, `*`, `+`) and ordered (`1.`, `1)`) lists with painted
+//! vector bullets, task checkboxes (`[ ]`/`[x]`), horizontal rules, and inline
+//! `**bold**`, `*italic*`, `` `code` ``, and `~~strikethrough~~` spans without
+//! external dependencies.
 
 use eframe::egui;
 use eframe::egui::text::LayoutJob;
@@ -34,6 +35,7 @@ enum InlineSpan<'a> {
     Italic(&'a str),
     Code(&'a str),
     Strike(&'a str),
+    Math(&'a str),
 }
 
 /// Parsed list marker kind for an unordered, ordered, or task list item.
@@ -74,6 +76,19 @@ fn parse_inline_spans(input: &str) -> Vec<InlineSpan<'_>> {
             let inner_end = i + 1 + rel_end;
             spans.push(InlineSpan::Code(&input[i + 1..inner_end]));
             i = inner_end + 1;
+            plain_start = i;
+            continue;
+        }
+
+        // Inline math: $...$ (avoid matching currency like "$5 and $10", `$$`, or `\$`).
+        if bytes[i] == b'$'
+            && (i == 0 || bytes[i - 1] != b'\\')
+            && bytes.get(i + 1).is_some_and(|&b| b != b'$' && !b.is_ascii_whitespace())
+            && let Some(close_idx) = find_inline_math_end(input, i + 1)
+        {
+            flush_plain(&mut spans, input, plain_start, i);
+            spans.push(InlineSpan::Math(&input[i + 1..close_idx]));
+            i = close_idx + 1;
             plain_start = i;
             continue;
         }
@@ -135,40 +150,269 @@ fn parse_inline_spans(input: &str) -> Vec<InlineSpan<'_>> {
     spans
 }
 
-/// Builds a wrapped [`LayoutJob`] for one line of inline Markdown.
-pub fn inline_markdown_job(text: &str, style: &MarkdownStyle, size: f32) -> LayoutJob {
-    let mut job = LayoutJob::default();
+/// Finds the closing `$` for an inline math span starting at `start` (just after opening `$`).
+fn find_inline_math_end(input: &str, start: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut j = start;
+    while j < bytes.len() {
+        if bytes[j] == b'$'
+            && bytes[j - 1] != b'\\'
+            && !bytes[j - 1].is_ascii_whitespace()
+            && !bytes.get(j + 1).is_some_and(|b| b.is_ascii_digit())
+        {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Renders a line of inline Markdown (recursing into `**bold**`, `*italic*`, and
+/// `~~strike~~` so nested `$...$` math and `` `code` `` render properly).
+///
+/// Uses the fast single `Label` path when no inline math is present, and switches
+/// to `horizontal_wrapped` with real 2D `MathBox` widgets when `$...$` appears so
+/// subscripts (e.g., `$X_{a/b}$`), superscripts, fractions, and radicals align
+/// vertically in `egui 0.27`.
+fn render_inline_markdown(
+    ui: &mut egui::Ui,
+    text: &str,
+    style: &MarkdownStyle,
+    size: f32,
+) {
+    let spans = parse_inline_spans(text);
+    if !spans_contain_math(&spans) {
+        let mut job = LayoutJob::default();
+        append_inline_spans_to_job(&mut job, ui, &spans, style, size, false, false, false);
+        ui.add(egui::Label::new(job).wrap(true));
+        return;
+    }
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        render_inline_spans_flow(ui, &spans, style, size, false, false, false);
+    });
+}
+
+fn spans_contain_math(spans: &[InlineSpan<'_>]) -> bool {
+    spans.iter().any(|span| match span {
+        InlineSpan::Math(_) => true,
+        InlineSpan::Bold(s) | InlineSpan::Italic(s) | InlineSpan::Strike(s) => {
+            spans_contain_math(&parse_inline_spans(s))
+        }
+        InlineSpan::Plain(_) | InlineSpan::Code(_) => false,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_inline_spans_to_job(
+    job: &mut LayoutJob,
+    ui: &egui::Ui,
+    spans: &[InlineSpan<'_>],
+    style: &MarkdownStyle,
+    size: f32,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+) {
     let prop = egui::FontId::proportional(size);
     let mono = egui::FontId::monospace((size - 0.5).max(11.0));
+    let color = if strike {
+        style.muted
+    } else if bold {
+        style.heading
+    } else {
+        style.body
+    };
 
-    for span in parse_inline_spans(text) {
+    for span in spans {
         match span {
             InlineSpan::Plain(s) => {
-                job.append(s, 0.0, egui::TextFormat::simple(prop.clone(), style.body));
+                let mut fmt = egui::TextFormat::simple(prop.clone(), color);
+                if bold {
+                    fmt.extra_letter_spacing = 0.15;
+                }
+                if italic {
+                    fmt.italics = true;
+                }
+                if strike {
+                    fmt.strikethrough = egui::Stroke::new(1.0, style.muted);
+                }
+                job.append(s, 0.0, fmt);
             }
             InlineSpan::Bold(s) => {
-                let mut fmt = egui::TextFormat::simple(prop.clone(), style.heading);
-                fmt.extra_letter_spacing = 0.15;
-                job.append(s, 0.0, fmt);
+                append_inline_spans_to_job(
+                    job,
+                    ui,
+                    &parse_inline_spans(s),
+                    style,
+                    size,
+                    true,
+                    italic,
+                    strike,
+                );
             }
             InlineSpan::Italic(s) => {
-                let mut fmt = egui::TextFormat::simple(prop.clone(), style.body);
-                fmt.italics = true;
-                job.append(s, 0.0, fmt);
+                append_inline_spans_to_job(
+                    job,
+                    ui,
+                    &parse_inline_spans(s),
+                    style,
+                    size,
+                    bold,
+                    true,
+                    strike,
+                );
+            }
+            InlineSpan::Strike(s) => {
+                append_inline_spans_to_job(
+                    job,
+                    ui,
+                    &parse_inline_spans(s),
+                    style,
+                    size,
+                    bold,
+                    italic,
+                    true,
+                );
             }
             InlineSpan::Code(s) => {
                 let mut fmt = egui::TextFormat::simple(mono.clone(), style.code_fg);
                 fmt.background = style.code_bg;
                 job.append(s, 0.0, fmt);
             }
-            InlineSpan::Strike(s) => {
-                let mut fmt = egui::TextFormat::simple(prop.clone(), style.muted);
-                fmt.strikethrough = egui::Stroke::new(1.0, style.muted);
-                job.append(s, 0.0, fmt);
+            InlineSpan::Math(tex) => {
+                crate::ui::math::append_inline_math(job, Some(ui), tex, size, style.heading);
             }
         }
     }
-    job
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_inline_spans_flow(
+    ui: &mut egui::Ui,
+    spans: &[InlineSpan<'_>],
+    style: &MarkdownStyle,
+    size: f32,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+) {
+    let prop = egui::FontId::proportional(size);
+    let mono = egui::FontId::monospace((size - 0.5).max(11.0));
+    let color = if strike {
+        style.muted
+    } else if bold {
+        style.heading
+    } else {
+        style.body
+    };
+
+    for span in spans {
+        match span {
+            InlineSpan::Plain(s) => {
+                // Split on whitespace runs so `horizontal_wrapped` wraps cleanly around math boxes.
+                let mut idx = 0;
+                while idx < s.len() {
+                    let is_ws = s[idx..].chars().next().is_some_and(char::is_whitespace);
+                    let next = s[idx..]
+                        .char_indices()
+                        .find(|(_, c)| c.is_whitespace() != is_ws)
+                        .map(|(off, _)| idx + off)
+                        .unwrap_or(s.len());
+                    let chunk = &s[idx..next];
+                    let mut fmt = egui::TextFormat::simple(prop.clone(), color);
+                    if bold {
+                        fmt.extra_letter_spacing = 0.15;
+                    }
+                    if italic {
+                        fmt.italics = true;
+                    }
+                    if strike {
+                        fmt.strikethrough = egui::Stroke::new(1.0, style.muted);
+                    }
+                    let mut job = LayoutJob::default();
+                    job.append(chunk, 0.0, fmt);
+                    ui.label(job);
+                    idx = next;
+                }
+            }
+            InlineSpan::Bold(s) => {
+                render_inline_spans_flow(
+                    ui,
+                    &parse_inline_spans(s),
+                    style,
+                    size,
+                    true,
+                    italic,
+                    strike,
+                );
+            }
+            InlineSpan::Italic(s) => {
+                render_inline_spans_flow(
+                    ui,
+                    &parse_inline_spans(s),
+                    style,
+                    size,
+                    bold,
+                    true,
+                    strike,
+                );
+            }
+            InlineSpan::Strike(s) => {
+                render_inline_spans_flow(
+                    ui,
+                    &parse_inline_spans(s),
+                    style,
+                    size,
+                    bold,
+                    italic,
+                    true,
+                );
+            }
+            InlineSpan::Code(s) => {
+                let mut fmt = egui::TextFormat::simple(mono.clone(), style.code_fg);
+                fmt.background = style.code_bg;
+                let mut job = LayoutJob::default();
+                job.append(s, 0.0, fmt);
+                ui.label(job);
+            }
+            InlineSpan::Math(tex) => {
+                crate::ui::math::render_inline_math(ui, tex, size, style.heading);
+            }
+        }
+    }
+}
+
+/// Consumes a single- or multi-line display math block (`$$...$$` or `\[...\]`).
+fn consume_display_math_block(lines: &[&str], idx: &mut usize, close_delim: &str) -> String {
+    let trimmed = lines[*idx].trim();
+    let open_delim = if close_delim == "$$" { "$$" } else { "\\[" };
+    let after_open = trimmed.strip_prefix(open_delim).unwrap_or(trimmed);
+    if let Some(inner) = after_open.strip_suffix(close_delim)
+        && (close_delim != "$$" || !after_open.trim().is_empty())
+    {
+        *idx += 1;
+        return inner.trim().to_string();
+    }
+    let mut math_lines = Vec::new();
+    if !after_open.trim().is_empty() {
+        math_lines.push(after_open);
+    }
+    *idx += 1;
+    while *idx < lines.len() {
+        let line = lines[*idx].trim();
+        if let Some(before) = line.strip_suffix(close_delim) {
+            if !before.trim().is_empty() {
+                math_lines.push(before.trim());
+            }
+            *idx += 1;
+            break;
+        }
+        math_lines.push(lines[*idx]);
+        *idx += 1;
+    }
+    math_lines.join(" ")
 }
 
 /// Checks if a trimmed line is a horizontal rule (`---`, `***`, `___`).
@@ -386,6 +630,28 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
             continue;
         }
 
+        // Display math block: $$ ... $$ or \[ ... \] (single- or multi-line).
+        let math_close = if trimmed.starts_with("$$") {
+            Some("$$")
+        } else if trimmed.starts_with("\\[") {
+            Some("\\]")
+        } else {
+            None
+        };
+        if let Some(close_delim) = math_close {
+            let tex = consume_display_math_block(&lines, &mut i, close_delim);
+            crate::ui::math::render_display_math(
+                ui,
+                &tex,
+                style.font_size,
+                style.heading,
+                style.block_bg,
+                style.border,
+            );
+            ui.add_space(4.0);
+            continue;
+        }
+
         // Horizontal rule.
         if is_hr(trimmed) {
             ui.separator();
@@ -403,8 +669,7 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                 _ => 0.0,
             };
             ui.add_space(if level <= 2 { 5.0 } else { 3.0 });
-            let job = inline_markdown_job(rest, style, style.font_size + bump);
-            ui.add(egui::Label::new(job).wrap(true));
+            render_inline_markdown(ui, rest, style, style.font_size + bump);
             ui.add_space(2.0);
             i += 1;
             continue;
@@ -448,8 +713,7 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                         };
                         render_markdown_inner(ui, &joined, &inner_style, quote_depth + 1);
                     } else {
-                        let job = inline_markdown_job(&joined, style, style.font_size);
-                        ui.add(egui::Label::new(job).wrap(true));
+                        render_inline_markdown(ui, &joined, style, style.font_size);
                     }
                 });
             // Draw the left accent bar *after* layout so height always matches wrapped content.
@@ -514,8 +778,7 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                     // Wrap continuation lines cleanly at the text column rather than under the marker.
                     ui.vertical(|ui| {
                         ui.set_width(ui.available_width());
-                        let job = inline_markdown_job(item.text, style, style.font_size);
-                        ui.add(egui::Label::new(job).wrap(true));
+                        render_inline_markdown(ui, item.text, style, style.font_size);
                     });
                 });
                 ui.add_space(1.5);
@@ -526,8 +789,7 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
         }
 
         // Regular paragraph line.
-        let job = inline_markdown_job(trimmed, style, style.font_size);
-        ui.add(egui::Label::new(job).wrap(true));
+        render_inline_markdown(ui, trimmed, style, style.font_size);
         i += 1;
     }
 }
@@ -650,11 +912,34 @@ mod tests {
   1. Ordered child
   - [x] Checked
   - [ ] Unchecked
+
+Inline math $E = mc^2$ and currency $5 and $10.
+
+$$
+\\frac{1}{n} \\sum_{i=1}^{n} x_i
+$$
 ";
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 render_markdown(ui, md, &style);
             });
         });
+    }
+
+    #[test]
+    fn parses_inline_math_without_matching_currency() {
+        assert_eq!(
+            parse_inline_spans("Energy is $E = mc^2$ today."),
+            vec![
+                InlineSpan::Plain("Energy is "),
+                InlineSpan::Math("E = mc^2"),
+                InlineSpan::Plain(" today."),
+            ]
+        );
+        assert_eq!(
+            parse_inline_spans("Costs $5 and $10."),
+            vec![InlineSpan::Plain("Costs $5 and $10.")]
+        );
+        assert!(spans_contain_math(&parse_inline_spans("**$FOO_{a/b}$**")));
     }
 }
