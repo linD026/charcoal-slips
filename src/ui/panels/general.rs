@@ -50,6 +50,11 @@ pub struct GeneralPanelState {
     /// `true` when focus/selection is inside the General Panel (including PDF/Markdown tabs),
     /// so `Ctrl+PageUp` / `Ctrl+PageDown` cycles cleanly through every slot.
     pub focus_on_general_panel: bool,
+    /// Ephemeral cached `[+]` directory trees; populated while a submenu is open
+    /// and cleared immediately when closed so zero filesystem scans run per frame
+    /// and zero memory is retained when idle.
+    picker_md_cache: Option<PickerDir>,
+    picker_ed_cache: Option<PickerDir>,
 }
 
 impl Default for GeneralPanelState {
@@ -69,6 +74,8 @@ impl GeneralPanelState {
             pdf_search_has_focus: false,
             focused_editor: FocusedEditor::Central,
             focus_on_general_panel: false,
+            picker_md_cache: None,
+            picker_ed_cache: None,
         }
     }
 
@@ -131,7 +138,7 @@ fn is_text_editable_file(path: &Path) -> bool {
     )
 }
 
-fn is_markdown_file(path: &Path) -> bool {
+pub(crate) fn is_markdown_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("md"))
@@ -201,26 +208,36 @@ fn render_picker_dir(
     picked
 }
 
-/// Renders a scrollable hierarchical file picker submenu inside the General Panel `[+]` menu.
+/// Renders a scrollable hierarchical file picker submenu using `cache` so the
+/// filesystem is walked once per menu open instead of every frame.
 fn render_file_picker_menu(
     ui: &mut egui::Ui,
     root: &Path,
     id_salt: &str,
+    cache: &mut Option<PickerDir>,
     allow_file: &dyn Fn(&Path) -> bool,
     file_icon: &str,
     empty_label: &str,
 ) -> Option<PathBuf> {
-    let Some(tree) = build_picker_dir(root, allow_file) else {
+    let tree = cache.get_or_insert_with(|| {
+        build_picker_dir(root, allow_file).unwrap_or_else(|| PickerDir {
+            name: String::new(),
+            path: root.to_path_buf(),
+            dirs: Vec::new(),
+            files: Vec::new(),
+        })
+    });
+    if tree.dirs.is_empty() && tree.files.is_empty() {
         ui.label(egui::RichText::new(empty_label).weak());
         return None;
-    };
+    }
     let mut picked = None;
     egui::ScrollArea::vertical()
         .id_source(("general_picker_scroll", id_salt))
         .max_height(320.0)
         .show(ui, |ui| {
             ui.set_min_width(180.0);
-            picked = render_picker_dir(ui, id_salt, &tree, file_icon);
+            picked = render_picker_dir(ui, id_salt, tree, file_icon);
         });
     picked
 }
@@ -487,6 +504,10 @@ impl CCslipsApp {
         let wd_buf = PathBuf::from(&self.config.build.working_directory);
         let pdf_name = pdf_tab_display_name(self.config.build.pdf_path.as_deref());
         let active_tab_snapshot = self.general_panel.active_idx;
+        let mut picker_md_cache = self.general_panel.picker_md_cache.take();
+        let mut picker_ed_cache = self.general_panel.picker_ed_cache.take();
+        let mut md_menu_open = false;
+        let mut ed_menu_open = false;
         let tab_headers: Vec<_> = self
             .general_panel
             .tabs
@@ -607,10 +628,12 @@ impl CCslipsApp {
                             ui.menu_button("+", |ui| {
                                 ui.set_min_width(180.0);
                                 ui.menu_button("📝 Markdown", |ui| {
+                                    md_menu_open = true;
                                     if let Some(p) = render_file_picker_menu(
                                         ui,
                                         wd,
                                         "markdown",
+                                        &mut picker_md_cache,
                                         &is_markdown_file,
                                         "📝",
                                         "No .md files in workspace",
@@ -620,10 +643,12 @@ impl CCslipsApp {
                                     }
                                 });
                                 ui.menu_button("📄 Editor", |ui| {
+                                    ed_menu_open = true;
                                     if let Some(p) = render_file_picker_menu(
                                         ui,
                                         wd,
                                         "editor",
+                                        &mut picker_ed_cache,
                                         &is_text_editable_file,
                                         "📄",
                                         "No files in workspace",
@@ -647,18 +672,32 @@ impl CCslipsApp {
                     Some(GeneralTabItem::Markdown(_)) => {
                         let palette = UiPalette::from_app(self);
                         let font_size = self.config.editor.font_size;
-                        let target_path = match &self.general_panel.tabs[active_idx] {
-                            GeneralTabItem::Markdown(md) => md.path.clone(),
-                            _ => return,
+                        let (target_path, needs_live_copy, is_live) =
+                            match &self.general_panel.tabs[active_idx] {
+                                GeneralTabItem::Markdown(md) => {
+                                    let p = md.path.clone();
+                                    let live_gen = self.live_buffer_generation_for_path(&p);
+                                    let needs = live_gen
+                                        .is_some_and(|g| md.needs_live_refresh(g));
+                                    (p, needs, live_gen.is_some())
+                                }
+                                _ => return,
+                            };
+                        // Copy the live buffer only when `text_generation` advances (O(1) on idle frames).
+                        let live_snapshot = if needs_live_copy {
+                            self.read_live_buffer_for_path(&target_path)
+                        } else {
+                            None
                         };
-                        let live_snapshot = self.read_live_buffer_for_path(&target_path);
-                        let is_live = live_snapshot.is_some();
                         let md_action = match &mut self.general_panel.tabs[active_idx] {
                             GeneralTabItem::Markdown(md) => {
-                                let live_ref = live_snapshot
-                                    .as_ref()
-                                    .map(|(g, s)| (*g, s.as_str()));
-                                md.refresh(live_ref);
+                                if is_live {
+                                    if let Some((g, ref s)) = live_snapshot {
+                                        md.refresh(Some((g, s.as_str())));
+                                    }
+                                } else {
+                                    md.refresh(None);
+                                }
                                 render_markdown_tab(ui, md, &palette, font_size, is_live)
                             }
                             _ => MarkdownTabAction::None,
@@ -684,6 +723,10 @@ impl CCslipsApp {
                 }
             },
         );
+
+        // Retain picker tree caches only while their submenu stays open (0 bytes when idle).
+        self.general_panel.picker_md_cache = md_menu_open.then_some(picker_md_cache).flatten();
+        self.general_panel.picker_ed_cache = ed_menu_open.then_some(picker_ed_cache).flatten();
 
         if res.toggled {
             toggled_open = true;
@@ -730,6 +773,21 @@ impl CCslipsApp {
         }
     }
 
+    /// Returns the live `text_generation` for `path` in O(1) without copying the buffer.
+    fn live_buffer_generation_for_path(&self, path: &Path) -> Option<u64> {
+        if self.current_file.as_deref() == Some(path) {
+            return Some(self.editor.text_generation());
+        }
+        for tab in &self.general_panel.tabs {
+            if let GeneralTabItem::Editor(pane) = tab
+                && pane.file.as_deref() == Some(path)
+            {
+                return Some(pane.editor.text_generation());
+            }
+        }
+        None
+    }
+
     fn read_live_buffer_for_path(&mut self, path: &Path) -> Option<(u64, String)> {
         if self.current_file.as_deref() == Some(path) {
             let text_gen = self.editor.text_generation();
@@ -752,16 +810,16 @@ impl CCslipsApp {
         ctx: &egui::Context,
         tab_idx: usize,
     ) {
-        let active_theme = self.config.ui.active_theme().clone();
+        let active_theme = self.config.ui.active_theme();
         let gutter_color = parse_hex(&active_theme.ui.gutter_text);
         let editor_selection_bg = parse_hex(&active_theme.ui.editor_selection_bg);
         let cursor_color = parse_hex(&active_theme.ui.cursor);
         let c_err = parse_hex(&active_theme.terminal.error);
         let c_succ = parse_hex(&active_theme.terminal.success);
         let c_info = parse_hex(&active_theme.terminal.info);
+        let bracket_color = parse_hex(&active_theme.syntax.bracket);
         let font_size = self.config.editor.font_size;
         let dark_mode = self.config.ui.dark_mode;
-        let label_cmds = self.config.editor.label_cmds.clone();
 
         let toggle_vc = if self.general_panel.focused_editor == FocusedEditor::General {
             self.shortcuts
@@ -773,22 +831,28 @@ impl CCslipsApp {
         let mut vc_log: Option<&'static str> = None;
         let mut changed_for_search = false;
 
-        if let Some(GeneralTabItem::Editor(pane)) = self.general_panel.tabs.get_mut(tab_idx) {
-            match render_deleted_file_notice_bar(ui, &pane.file_sync, c_err) {
-                DeletedNoticeAction::Recreate => {
-                    self.save_general_editor_at(tab_idx);
-                }
-                DeletedNoticeAction::Dismiss => {
-                    if let Some(GeneralTabItem::Editor(p)) =
-                        self.general_panel.tabs.get_mut(tab_idx)
-                    {
-                        p.file_sync.clear_conflicts();
-                    }
-                }
-                DeletedNoticeAction::None => {}
+        let deleted_action = match self.general_panel.tabs.get(tab_idx) {
+            Some(GeneralTabItem::Editor(pane)) => {
+                render_deleted_file_notice_bar(ui, &pane.file_sync, c_err)
             }
+            _ => DeletedNoticeAction::None,
+        };
+        match deleted_action {
+            DeletedNoticeAction::Recreate => {
+                self.save_general_editor_at(tab_idx);
+            }
+            DeletedNoticeAction::Dismiss => {
+                if let Some(GeneralTabItem::Editor(p)) = self.general_panel.tabs.get_mut(tab_idx) {
+                    p.file_sync.clear_conflicts();
+                }
+            }
+            DeletedNoticeAction::None => {}
         }
 
+        // Split-borrow `self.config` immutably and `self.general_panel` mutably so we never
+        // clone `ThemeConfig` or `label_cmds` per frame.
+        let active_theme = self.config.ui.active_theme();
+        let label_cmds = self.config.editor.label_cmds.as_slice();
         let Some(GeneralTabItem::Editor(pane)) = self.general_panel.tabs.get_mut(tab_idx) else {
             return;
         };
@@ -822,7 +886,7 @@ impl CCslipsApp {
             font_size,
             dark_mode,
             &active_theme.syntax,
-            &label_cmds,
+            label_cmds,
             gutter_color,
             editor_selection_bg,
             cursor_color,
@@ -878,7 +942,7 @@ impl CCslipsApp {
         render_bracket_matches_for(
             ui,
             &mut pane.editor,
-            parse_hex(&active_theme.syntax.bracket),
+            bracket_color,
             &frame_res.output,
         );
 

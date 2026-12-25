@@ -181,7 +181,8 @@ fn render_inline_markdown(
     size: f32,
 ) {
     let spans = parse_inline_spans(text);
-    if !spans_contain_math(&spans) {
+    // Fast-path: skip recursive `spans_contain_math` scan on lines without `$`.
+    if !text.contains('$') || !spans_contain_math(&spans) {
         let mut job = LayoutJob::default();
         append_inline_spans_to_job(&mut job, ui, &spans, style, size, false, false, false);
         ui.add(egui::Label::new(job).wrap(true));

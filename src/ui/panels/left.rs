@@ -130,11 +130,7 @@ impl CCslipsApp {
                     ) {
                         match action {
                             TreeAction::OpenFile(path) => {
-                                let is_md = path
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .is_some_and(|e| e.eq_ignore_ascii_case("md"));
-                                if is_md {
+                                if crate::ui::panels::general::is_markdown_file(&path) {
                                     self.open_markdown_in_general(path);
                                 } else {
                                     self.open_file(path, false);

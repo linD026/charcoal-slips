@@ -41,6 +41,12 @@ impl MarkdownTabState {
         self.needs_reload = true;
     }
 
+    /// Returns `true` when the cached snapshot lags behind `live_gen` (avoids cloning
+    /// the entire editor buffer on frames where `text_generation` is unchanged).
+    pub fn needs_live_refresh(&self, live_gen: u64) -> bool {
+        self.needs_reload || self.cached_generation != Some(live_gen)
+    }
+
     /// Syncs cached Markdown text from `live_buffer` (`(text_generation, text)`) when
     /// the file is open in an editor pane, or from disk when mtime changes.
     pub fn refresh(&mut self, live_buffer: Option<(u64, &str)>) {
