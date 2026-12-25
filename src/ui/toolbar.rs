@@ -149,12 +149,13 @@ impl CCslipsApp {
     }
 
     fn render_toolbar_ai_action(&mut self, ui: &mut egui::Ui, _editor_id: egui::Id) {
-        let (sel_start, sel_end) = self.editor.selection_bounds();
+        let (focused_path, focused_editor) = self.focused_editor_refs();
+        let (sel_start, sel_end) = focused_editor.selection_bounds();
         let current_selection = (sel_start < sel_end).then_some((sel_start, sel_end));
+        let path_owned = focused_path.map(std::path::Path::to_path_buf);
         let ai_triggered = self.shortcuts.check_action(ui.ctx(), AppAction::SendToAi);
 
-        let (Some((start, end)), Some(path)) = (current_selection, self.current_file.as_ref())
-        else {
+        let (Some((start, end)), Some(path)) = (current_selection, path_owned.as_deref()) else {
             let hint = if current_selection.is_some() {
                 "Save file first to use AI"
             } else {

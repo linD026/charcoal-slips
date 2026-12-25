@@ -23,22 +23,58 @@ pub(super) struct CardActions {
 }
 
 impl CCslipsApp {
-    /// Builds a [`SelectionContext`] for the given char range using existing editor helpers.
+    /// Returns `(file_path, editor)` for the currently focused editor pane
+    /// (the active General Editor tab when focused, otherwise Central).
+    pub(crate) fn focused_editor_refs(
+        &self,
+    ) -> (
+        Option<&std::path::Path>,
+        &crate::editor::VirtualCodeEditor,
+    ) {
+        if self.general_panel.focused_editor == crate::ui::panels::general::FocusedEditor::General
+            && let Some(idx) = self.general_panel.active_editor_tab_idx()
+            && let Some(crate::ui::panels::general::GeneralTabItem::Editor(pane)) =
+                self.general_panel.tabs.get(idx)
+        {
+            return (pane.file.as_deref(), &pane.editor);
+        }
+        (self.current_file.as_deref(), &self.editor)
+    }
+
+    /// Mutable counterpart to [`Self::focused_editor_refs`].
+    fn focused_editor_mut(
+        &mut self,
+    ) -> (
+        Option<std::path::PathBuf>,
+        &mut crate::editor::VirtualCodeEditor,
+    ) {
+        if self.general_panel.focused_editor == crate::ui::panels::general::FocusedEditor::General
+            && let Some(idx) = self.general_panel.active_editor_tab_idx()
+            && let Some(crate::ui::panels::general::GeneralTabItem::Editor(pane)) =
+                self.general_panel.tabs.get_mut(idx)
+        {
+            return (pane.file.clone(), &mut pane.editor);
+        }
+        (self.current_file.clone(), &mut self.editor)
+    }
+
+    /// Builds a [`SelectionContext`] for the given char range using the focused editor pane.
     pub(crate) fn selection_context_for_span(
         &self,
         path: &std::path::Path,
         start: usize,
         end: usize,
     ) -> Option<SelectionContext> {
+        let (_, editor) = self.focused_editor_refs();
         if start >= end {
             return None;
         }
-        let text = self.editor.slice_chars_string(start, end);
+        let text = editor.slice_chars_string(start, end);
         if text.trim().is_empty() {
             return None;
         }
-        let start_line = self.editor.char_to_line(start);
-        let end_line = self.editor.char_to_line(end.saturating_sub(1).max(start));
+        let start_line = editor.char_to_line(start);
+        let end_line = editor.char_to_line(end.saturating_sub(1).max(start));
         Some(SelectionContext {
             file_path: path.to_path_buf(),
             start_idx: start,
@@ -49,14 +85,15 @@ impl CCslipsApp {
         })
     }
 
-    /// Captures the active editor selection as a [`SelectionContext`] when non-empty.
+    /// Captures the active selection from the focused editor pane (Central or General Editor).
     fn current_editor_selection_context(&self) -> Option<SelectionContext> {
-        let path = self.current_file.as_ref()?;
-        let (start, end) = self.editor.selection_bounds();
+        let (path, editor) = self.focused_editor_refs();
+        let path = path?;
+        let (start, end) = editor.selection_bounds();
         self.selection_context_for_span(path, start, end)
     }
 
-    /// Captures the active document snapshot + focus span for AI tools whenever a file is open.
+    /// Captures the focused document snapshot + focus span for AI tools whenever a file is open.
     ///
     /// When `attached_sel` is `Some`, marks `[SELECTED]`; otherwise uses the caret's char index
     /// so `list_paras` marks the current paragraph `[CURSOR]`.
@@ -64,34 +101,36 @@ impl CCslipsApp {
         &mut self,
         attached_sel: Option<&SelectionContext>,
     ) -> Option<(String, usize, usize, bool)> {
-        if self.current_file.is_none() {
+        let (path, editor) = self.focused_editor_mut();
+        if path.is_none() {
             return None;
         }
-        let snapshot = self.editor.flat_text().to_string();
+        let snapshot = editor.flat_text().to_string();
         if let Some(sel) = attached_sel {
             Some((snapshot, sel.start_idx, sel.end_idx, true))
         } else {
-            let (_anchor, head) = self.editor.cursor_range();
+            let (_anchor, head) = editor.cursor_range();
             Some((snapshot, head, head, false))
         }
     }
 
-    /// Resolves the paragraph containing the editor cursor as a [`SelectionContext`],
+    /// Resolves the paragraph containing the focused editor's cursor as a [`SelectionContext`],
     /// used when running `Grammar` without an explicit highlight.
     fn cursor_paragraph_context(&mut self) -> Option<SelectionContext> {
-        let path = self.current_file.clone()?;
-        let (_anchor, head) = self.editor.cursor_range();
+        let (path, editor) = self.focused_editor_mut();
+        let path = path?;
+        let (_anchor, head) = editor.cursor_range();
         let paras = {
-            let snapshot = self.editor.flat_text();
+            let snapshot = editor.flat_text();
             crate::ai::tools::grep_para::index_paragraphs(snapshot, head, head, false)
         };
         let para = paras
             .into_iter()
             .find(|p| p.focus == crate::ai::tools::grep_para::ParaFocus::Cursor)?;
-        let start_idx = self.editor.line_col_to_char(para.start_line - 1, 0);
+        let start_idx = editor.line_col_to_char(para.start_line - 1, 0);
         let end_line_idx = para.end_line - 1;
-        let end_idx = self.editor.line_to_char(end_line_idx)
-            + self.editor.line_len_chars_trimmed(end_line_idx);
+        let end_idx =
+            editor.line_to_char(end_line_idx) + editor.line_len_chars_trimmed(end_line_idx);
         Some(SelectionContext {
             file_path: path,
             start_idx,
@@ -194,8 +233,27 @@ impl CCslipsApp {
             self.append_log("[AI] 🧠 Added entry context to PMM memory");
         }
         if let Some((path, start, end)) = actions.trigger_jump {
-            self.open_file(path, true);
-            self.jump_request = Some((start, end));
+            let in_central = self.current_file.as_deref() == Some(path.as_path());
+            let general_idx = self.general_panel.find_editor_tab(&path);
+            let prefer_general = self.general_panel.focused_editor
+                == crate::ui::panels::general::FocusedEditor::General
+                && general_idx.is_some();
+
+            if prefer_general || (!in_central && general_idx.is_some()) {
+                let idx = general_idx.unwrap();
+                self.config.ui.show_general_panel = true;
+                self.general_panel.active_idx = idx;
+                self.general_panel.focused_editor =
+                    crate::ui::panels::general::FocusedEditor::General;
+                if let Some(crate::ui::panels::general::GeneralTabItem::Editor(pane)) =
+                    self.general_panel.tabs.get_mut(idx)
+                {
+                    pane.pending_jump = Some((start, end));
+                }
+            } else {
+                self.open_file(path, true);
+                self.jump_request = Some((start, end));
+            }
         }
     }
 
@@ -444,9 +502,9 @@ impl CCslipsApp {
             }
 
             for tool in chip_tools() {
-                let can_run = !tool.requires_selection
-                    || attached_sel.is_some()
-                    || self.current_file.is_some();
+                let has_focused_file = self.focused_editor_refs().0.is_some();
+                let can_run =
+                    !tool.requires_selection || attached_sel.is_some() || has_focused_file;
                 let resp = ui
                     .add_enabled(can_run, egui::Button::new(tool.label))
                     .on_hover_text(tool.tooltip);
