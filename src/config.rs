@@ -190,10 +190,10 @@ pub struct AiConfig {
     /// Ollama `options.num_ctx` context window size.
     #[serde(default = "default_ai_num_ctx")]
     pub num_ctx: usize,
-    /// Ollama `options.num_predict` maximum generated tokens per turn.
+    /// Maximum generated tokens per turn (`options.num_predict` for Ollama, `max_tokens` for OpenAI).
     #[serde(default = "default_ai_max_tokens")]
     pub max_tokens: u32,
-    /// Ollama `options.temperature` sampling temperature.
+    /// Sampling temperature (`options.temperature` for Ollama, top-level `temperature` for OpenAI).
     #[serde(default = "default_ai_temperature")]
     pub temperature: Option<f32>,
     /// HTTP request timeout in seconds.

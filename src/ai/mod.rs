@@ -15,8 +15,8 @@ pub mod endpoints;
 pub mod response;
 pub mod tools;
 
-use crate::ai::endpoints::ollama::OllamaResponse;
-use crate::config::AiConfig;
+use crate::ai::endpoints::ollama::{OllamaResponse, ThinkMode};
+use crate::config::{AiApiFormat, AiConfig};
 use std::mem::size_of;
 use std::path::PathBuf;
 
@@ -143,7 +143,7 @@ impl AgentStep {
     }
 }
 
-/// Cumulative token, timing, and endpoint metadata for an AI run.
+/// Cumulative token, timing, config snapshot, and endpoint metadata for an AI run.
 #[derive(Clone, Debug, Default)]
 pub struct TokenUsage {
     pub prompt_tokens: u32,
@@ -152,25 +152,46 @@ pub struct TokenUsage {
     pub load_duration_ms: u64,
     pub eval_duration_ms: u64,
     pub turns_used: usize,
+    pub max_turns: usize,
+    pub api_format: AiApiFormat,
+    pub think_mode: ThinkMode,
+    pub temperature: Option<f32>,
+    pub max_tokens: u32,
+    pub num_ctx: usize,
+    pub stop_reason: Option<String>,
     pub model: String,
     pub endpoint: String,
 }
 
 impl TokenUsage {
-    /// Initializes run telemetry from the active [`AiConfig`].
+    /// Initializes run telemetry and config snapshot from the active [`AiConfig`].
     pub fn from_config(config: &AiConfig) -> Self {
         Self {
+            api_format: config.api_format,
+            think_mode: ThinkMode::from_config(config.think, &config.think_effort),
+            temperature: config.temperature,
+            max_tokens: config.max_tokens,
+            num_ctx: config.num_ctx,
+            max_turns: config.max_turns,
             model: config.model.clone(),
             endpoint: config.url.trim().to_string(),
             ..Self::default()
         }
     }
 
-    /// Accumulates Ollama token and timing metrics from one completed turn.
+    /// Accumulates token, stop-reason, and timing metrics from one completed turn.
     pub fn record_turn(&mut self, turn_num: usize, resp: &OllamaResponse, elapsed_ms: u64) {
         self.turns_used = turn_num;
         self.prompt_tokens = self.prompt_tokens.saturating_add(resp.prompt_eval_count);
         self.completion_tokens = self.completion_tokens.saturating_add(resp.eval_count);
+        if let Some(reason) = resp
+            .done_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.stop_reason = Some(reason.to_string());
+        }
         // Ollama reports durations in nanoseconds; fall back to wall-clock ms if omitted.
         let turn_ms = if resp.total_duration > 0 {
             resp.total_duration / 1_000_000
@@ -186,9 +207,19 @@ impl TokenUsage {
             .saturating_add(resp.eval_duration / 1_000_000);
     }
 
+    /// Output throughput in tokens/sec when eval timing and completion tokens are both available.
+    pub fn eval_tokens_per_sec(&self) -> Option<f64> {
+        if self.completion_tokens == 0 || self.eval_duration_ms == 0 {
+            return None;
+        }
+        Some(self.completion_tokens as f64 / (self.eval_duration_ms as f64 / 1000.0))
+    }
+
     /// Approximate heap bytes owned by metadata strings.
     pub fn approx_bytes(&self) -> usize {
-        self.model.capacity() + self.endpoint.capacity()
+        self.model.capacity()
+            + self.endpoint.capacity()
+            + self.stop_reason.as_ref().map_or(0, String::capacity)
     }
 }
 

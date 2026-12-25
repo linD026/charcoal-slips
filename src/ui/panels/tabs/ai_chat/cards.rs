@@ -277,7 +277,7 @@ impl CCslipsApp {
                         "Streaming...",
                         palette.info,
                         false,
-                        "Receiving live tokens from Ollama.",
+                        "Receiving live tokens from endpoint.",
                     );
                 }
                 AiStatus::Done => {
@@ -365,10 +365,12 @@ impl CCslipsApp {
             });
     }
 
-    /// Renders collapsible `Steps & Debug Details` with per-turn `T<n> Step <k>` numbering
-    /// and per-step context folded by default.
+    /// Renders collapsible `Steps & Debug Details` with structured run metadata (endpoint,
+    /// format, think mode, sampling limits, timings, tokens, stop reason) followed by per-turn
+    /// `T<n> Step <k>` trace cards with context folded by default.
     fn render_debug_details(&self, ui: &mut egui::Ui, entry: &ChatEntry, palette: &UiPalette) {
-        if entry.steps.is_empty() {
+        let has_metadata = !entry.usage.endpoint.is_empty() || entry.usage.turns_used > 0;
+        if entry.steps.is_empty() && !has_metadata {
             return;
         }
 
@@ -379,16 +381,17 @@ impl CCslipsApp {
         .id_source(("ai_chat_steps", entry.job_id))
         .default_open(entry.status == AiStatus::Failed)
         .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(format!(
-                    "endpoint: {} · load {} · eval {}",
-                    entry.usage.endpoint,
-                    format_duration_ms(entry.usage.load_duration_ms),
-                    format_duration_ms(entry.usage.eval_duration_ms),
-                ))
-                .monospace()
-                .color(palette.muted),
-            );
+            self.render_run_metadata_card(ui, entry, palette);
+
+            if entry.steps.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("No reasoning or tool steps recorded for this run.")
+                        .italics()
+                        .color(palette.muted),
+                );
+                return;
+            }
 
             // Track 1-indexed step number within each turn (`T1 Step 1`, `T1 Step 2`, `T2 Step 1`).
             let mut last_turn = 0usize;
@@ -498,6 +501,223 @@ impl CCslipsApp {
                 });
             }
         });
+    }
+
+    /// Renders a structured two-column metadata card inside `Steps & Debug Details`.
+    fn render_run_metadata_card(&self, ui: &mut egui::Ui, entry: &ChatEntry, palette: &UiPalette) {
+        let u = &entry.usage;
+        let is_ollama = u.api_format == crate::config::AiApiFormat::Ollama;
+
+        egui::Frame::none()
+            .fill(palette.subtle_bg)
+            .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+            .rounding(6.0)
+            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::Grid::new(("ai_run_meta_grid", entry.job_id))
+                    .num_columns(2)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        let key = |ui: &mut egui::Ui, label: &str| {
+                            ui.label(egui::RichText::new(label).strong().color(palette.muted));
+                        };
+
+                        // Endpoint + format badge.
+                        key(ui, "Endpoint");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            pill_badge_tip(
+                                ui,
+                                u.api_format.label(),
+                                if is_ollama {
+                                    palette.info
+                                } else {
+                                    palette.succ
+                                },
+                                false,
+                                crate::config::AiApiFormat::COMPARISON_TOOLTIP,
+                            );
+                            let endpoint_text = if u.endpoint.is_empty() {
+                                "—"
+                            } else {
+                                u.endpoint.as_str()
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(endpoint_text)
+                                        .monospace()
+                                        .color(palette.body),
+                                )
+                                .wrap(true),
+                            );
+                        });
+                        ui.end_row();
+
+                        // Think mode + stop reason + memory mode.
+                        key(ui, "Mode");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let think_color = if u.think_mode.is_enabled() {
+                                palette.info
+                            } else {
+                                palette.muted
+                            };
+                            pill_badge_tip(
+                                ui,
+                                &format!("Think: {}", u.think_mode.label()),
+                                think_color,
+                                true,
+                                "Reasoning mode sent for this run (Ollama `think` or OpenAI `reasoning_effort`).",
+                            );
+                            pill_badge_tip(
+                                ui,
+                                if entry.in_memory { "PMM" } else { "Stateless" },
+                                if entry.in_memory {
+                                    palette.info
+                                } else {
+                                    palette.muted
+                                },
+                                true,
+                                if entry.in_memory {
+                                    "Included session conversation memory (PMM)."
+                                } else {
+                                    "Ran without session PMM chat history."
+                                },
+                            );
+                            if let Some(ref reason) = u.stop_reason {
+                                let stop_color = if reason == "length" {
+                                    palette.warn
+                                } else if reason == "error" {
+                                    palette.err
+                                } else {
+                                    palette.succ
+                                };
+                                pill_badge_tip(
+                                    ui,
+                                    &format!("Stop: {}", reason),
+                                    stop_color,
+                                    true,
+                                    "Termination reason reported by the endpoint (e.g. stop, length, tool_calls).",
+                                );
+                            }
+                        });
+                        ui.end_row();
+
+                        // Sampling & limits.
+                        key(ui, "Config");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let temp_text = match u.temperature {
+                                Some(t) => format!("temp {:.2}", t),
+                                None => "temp default".to_string(),
+                            };
+                            ui.label(
+                                egui::RichText::new(temp_text)
+                                    .monospace()
+                                    .color(palette.body),
+                            );
+                            if u.max_tokens > 0 {
+                                ui.label(
+                                    egui::RichText::new(format!("· max_out {}", u.max_tokens))
+                                        .monospace()
+                                        .color(palette.body),
+                                );
+                            }
+                            if is_ollama && u.num_ctx > 0 {
+                                ui.label(
+                                    egui::RichText::new(format!("· ctx {}", u.num_ctx))
+                                        .monospace()
+                                        .color(palette.body),
+                                );
+                            }
+                            if u.max_turns > 0 {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "· turns {}/{}",
+                                        u.turns_used, u.max_turns
+                                    ))
+                                    .monospace()
+                                    .color(palette.muted),
+                                );
+                            }
+                        });
+                        ui.end_row();
+
+                        // Timings (with tok/s throughput when eval timing is reported).
+                        key(ui, "Timing");
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "total {}",
+                                    format_duration_ms(u.total_duration_ms)
+                                ))
+                                .monospace()
+                                .color(palette.body),
+                            );
+                            let load_text = if u.load_duration_ms > 0 {
+                                format!("· load {}", format_duration_ms(u.load_duration_ms))
+                            } else {
+                                "· load —".to_string()
+                            };
+                            let load_resp = ui.label(
+                                egui::RichText::new(load_text)
+                                    .monospace()
+                                    .color(if u.load_duration_ms > 0 {
+                                        palette.body
+                                    } else {
+                                        palette.muted
+                                    }),
+                            );
+                            if u.load_duration_ms == 0 {
+                                load_resp.on_hover_text(
+                                    "Model load time is reported by Ollama /api/chat and omitted by most OpenAI-compatible endpoints.",
+                                );
+                            }
+                            let eval_text = if u.eval_duration_ms > 0 {
+                                format!("· eval {}", format_duration_ms(u.eval_duration_ms))
+                            } else {
+                                "· eval —".to_string()
+                            };
+                            let eval_resp = ui.label(
+                                egui::RichText::new(eval_text)
+                                    .monospace()
+                                    .color(if u.eval_duration_ms > 0 {
+                                        palette.body
+                                    } else {
+                                        palette.muted
+                                    }),
+                            );
+                            if u.eval_duration_ms == 0 {
+                                eval_resp.on_hover_text(
+                                    "Token eval time is reported by Ollama /api/chat; total time reflects wall-clock duration.",
+                                );
+                            }
+                            if let Some(tps) = u.eval_tokens_per_sec() {
+                                ui.label(
+                                    egui::RichText::new(format!("({:.1} tok/s)", tps))
+                                        .monospace()
+                                        .color(palette.succ),
+                                );
+                            }
+                        });
+                        ui.end_row();
+
+                        // Token accounting.
+                        key(ui, "Tokens");
+                        let total_tok = u.prompt_tokens.saturating_add(u.completion_tokens);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "in {}  ·  out {}  ·  total {}",
+                                u.prompt_tokens, u.completion_tokens, total_tok
+                            ))
+                            .monospace()
+                            .color(palette.body),
+                        );
+                        ui.end_row();
+                    });
+            });
     }
 
     fn render_card_footer(

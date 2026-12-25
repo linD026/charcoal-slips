@@ -6,9 +6,12 @@
 //! and converts responses directly into the shared `OllamaMessage` / `OllamaResponse` types
 //! used by `src/ai/agent.rs` and `src/ai/pmm/` so no extra provider trait layer is needed.
 
-use crate::ai::endpoints::ollama::{
+use super::ollama::{
     OllamaError, OllamaMessage, OllamaResponse, OllamaToolCall, OllamaToolCallFunction, ThinkMode,
-    classify_http_error, origin_from_endpoint, preview_snippet, resolve_api_key,
+};
+use super::{
+    apply_auth, build_http_client, classify_http_error, ensure_success, get_text_checked,
+    map_send_error, origin_from_endpoint, preview_snippet, resolve_api_key,
 };
 use crate::config::AiConfig;
 use reqwest::StatusCode;
@@ -17,9 +20,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 /// Deserializes an optional usage sub-object, dropping it if an endpoint sends an unexpected shape.
 fn lenient_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -424,7 +426,7 @@ impl SseStreamAssembler {
             return Err(OllamaError::ApiError(StatusCode::OK, error.to_string()));
         }
         if let Some(usage_val) = chunk.get("usage").filter(|u| !u.is_null())
-            && let Ok(parsed) = serde_json::from_value::<OpenAiUsage>(usage_val.clone())
+            && let Ok(parsed) = OpenAiUsage::deserialize(usage_val)
         {
             self.usage = Some(parsed);
         }
@@ -537,7 +539,7 @@ fn parse_models_list(body: &str) -> Result<Vec<String>, OllamaError> {
             preview_snippet(trimmed, 120)
         ))
     })?;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(parsed.data.len() + parsed.models.len());
     for item in parsed.data.into_iter().chain(parsed.models) {
         if let Some(id) = item
             .id
@@ -568,10 +570,7 @@ pub struct OpenAiClient {
 impl OpenAiClient {
     pub fn from_config(config: &AiConfig) -> Result<Self, OllamaError> {
         let timeout_secs = config.timeout_secs.max(1);
-        let client = Client::builder()
-            .timeout(Duration::from_secs(timeout_secs))
-            .build()
-            .map_err(|e| OllamaError::Transport(format!("Failed to build HTTP client: {}", e)))?;
+        let client = build_http_client(timeout_secs)?;
         let env_key = std::env::var("OPENAI_API_KEY")
             .or_else(|_| std::env::var("LLM_API_KEY"))
             .ok();
@@ -590,22 +589,11 @@ impl OpenAiClient {
         })
     }
 
-    fn apply_auth(
-        &self,
-        req: reqwest::blocking::RequestBuilder,
-    ) -> reqwest::blocking::RequestBuilder {
-        match self.api_key.as_deref() {
-            Some(key) if !key.is_empty() => req.bearer_auth(key),
-            _ => req,
-        }
-    }
-
     fn build_request(
         &self,
         messages: Vec<OllamaMessage>,
         tools: Option<Vec<Value>>,
         stream: bool,
-        include_temperature: bool,
     ) -> OpenAiRequest {
         let reasoning_effort = match self.think_mode {
             ThinkMode::Low => Some("low".to_string()),
@@ -613,8 +601,7 @@ impl OpenAiClient {
             ThinkMode::High => Some("high".to_string()),
             ThinkMode::Off | ThinkMode::Auto => None,
         };
-        let temperature = if include_temperature && !self.temperature_unsupported.load(Ordering::Relaxed)
-        {
+        let temperature = if !self.temperature_unsupported.load(Ordering::Relaxed) {
             self.temperature
         } else {
             None
@@ -630,41 +617,21 @@ impl OpenAiClient {
         }
     }
 
-    fn map_send_error(&self, err: reqwest::Error) -> OllamaError {
-        if err.is_timeout() {
-            OllamaError::Transport(format!(
-                "Timeout after {}s waiting for model '{}': {}",
-                self.timeout_secs, self.model, err
-            ))
-        } else if err.is_connect() {
-            OllamaError::Transport(format!(
-                "Connection failed at {}: {}",
-                self.endpoint, err
-            ))
-        } else {
-            OllamaError::Transport(err.to_string())
-        }
-    }
-
     /// Queries the sibling `GET /models` endpoint derived from `self.endpoint`.
     pub fn list_models(&self) -> Result<Vec<String>, OllamaError> {
         let models_url = models_url_from_endpoint(&self.endpoint).ok_or_else(|| {
             OllamaError::BadRequest(format!("Invalid endpoint URL: '{}'", self.endpoint))
         })?;
-        let res = self
-            .apply_auth(self.client.get(&models_url).timeout(Duration::from_secs(10)))
-            .send()
-            .map_err(|e| self.map_send_error(e))?;
-
-        if !res.status().is_success() {
-            let status = res.status();
-            let body = res.text().unwrap_or_default();
-            return Err(classify_http_error(status, body));
-        }
-
-        let body = res
-            .text()
-            .map_err(|e| OllamaError::Transport(format!("Failed to read /models body: {}", e)))?;
+        let body = get_text_checked(
+            &self.client,
+            &models_url,
+            self.api_key.as_deref(),
+            10,
+            &self.endpoint,
+            &self.model,
+            "",
+            "/models",
+        )?;
         parse_models_list(&body)
     }
 
@@ -672,7 +639,8 @@ impl OpenAiClient {
     ///
     /// Automatically reads SSE `data:` streams with live `on_delta(thinking, content)` callbacks,
     /// falls back to plain JSON decoding if the server answers with a non-streaming JSON body,
-    /// and retries once without `temperature` if a reasoning model rejects the field.
+    /// and retries once without `temperature` (mutating the request in place, zero clones) if a
+    /// reasoning model rejects the field.
     pub fn chat_stream<F>(
         &self,
         messages: Vec<OllamaMessage>,
@@ -682,22 +650,28 @@ impl OpenAiClient {
     where
         F: FnMut(&str, &str),
     {
-        let req = self.build_request(messages.clone(), tools.clone(), true, true);
-        let res = self
-            .apply_auth(self.client.post(&self.endpoint).json(&req))
-            .send()
-            .map_err(|e| self.map_send_error(e))?;
+        let mut req = self.build_request(messages, tools, true);
+        let res = apply_auth(
+            self.client.post(&self.endpoint).json(&req),
+            self.api_key.as_deref(),
+        )
+        .send()
+        .map_err(|e| map_send_error(e, &self.endpoint, &self.model, self.timeout_secs, ""))?;
 
         if !res.status().is_success() {
             let status = res.status();
             let error_text = res.text().unwrap_or_default();
             if req.temperature.is_some() && rejects_temperature_parameter(status, &error_text) {
                 self.temperature_unsupported.store(true, Ordering::Relaxed);
-                let retry_req = self.build_request(messages, tools, true, false);
-                let retry_res = self
-                    .apply_auth(self.client.post(&self.endpoint).json(&retry_req))
-                    .send()
-                    .map_err(|e| self.map_send_error(e))?;
+                req.temperature = None;
+                let retry_res = apply_auth(
+                    self.client.post(&self.endpoint).json(&req),
+                    self.api_key.as_deref(),
+                )
+                .send()
+                .map_err(|e| {
+                    map_send_error(e, &self.endpoint, &self.model, self.timeout_secs, "")
+                })?;
                 return self.read_chat_response(retry_res, &mut on_delta);
             }
             return Err(classify_http_error(status, error_text));
@@ -714,80 +688,97 @@ impl OpenAiClient {
     where
         F: FnMut(&str, &str),
     {
-        if !res.status().is_success() {
-            let status = res.status();
-            let error_text = res.text().unwrap_or_default();
-            return Err(classify_http_error(status, error_text));
-        }
-
+        let res = ensure_success(res)?;
         let is_sse = res
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-
-        if !is_sse {
-            let body = res
-                .text()
-                .map_err(|e| OllamaError::Transport(format!("Response read error: {}", e)))?;
-            let trimmed = body.trim_start();
-            // Some gateways stream SSE lines without setting Content-Type: text/event-stream.
-            if trimmed.starts_with("data:") || trimmed.starts_with(':') {
-                let mut assembler = SseStreamAssembler::default();
-                for line in body.lines() {
-                    let t = line.trim();
-                    if t.is_empty() || t.starts_with(':') {
-                        continue;
-                    }
-                    if let Some(data) = t.strip_prefix("data:")
-                        && assembler.on_data(data.trim(), on_delta)?
-                    {
-                        break;
-                    }
-                }
-                return to_ollama_response(assembler.into_response());
-            }
-            let parsed = decode_plain_json_response(&body)?;
-            let ollama_resp = to_ollama_response(parsed)?;
-            let think = ollama_resp.message.thinking.as_deref().unwrap_or("");
-            let content = ollama_resp.message.content.as_deref().unwrap_or("");
-            if !think.is_empty() || !content.is_empty() {
-                on_delta(think, content);
-            }
-            return Ok(ollama_resp);
-        }
+            .and_then(|ct| ct.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
 
         let mut reader = BufReader::new(res);
-        let mut line = String::new();
-        let mut assembler = SseStreamAssembler::default();
+        if is_sse {
+            return consume_sse_reader(&mut reader, None, on_delta);
+        }
 
+        // Peek the first non-empty line without buffering the full stream so gateways that emit
+        // SSE without `Content-Type: text/event-stream` still deliver live deltas.
+        let mut first_line = String::new();
         loop {
-            line.clear();
-            let bytes_read = reader
-                .read_line(&mut line)
-                .map_err(|e| OllamaError::Transport(format!("Stream read error: {}", e)))?;
-            if bytes_read == 0 {
+            first_line.clear();
+            let n = reader
+                .read_line(&mut first_line)
+                .map_err(|e| OllamaError::Transport(format!("Response read error: {}", e)))?;
+            if n == 0 {
+                return Err(OllamaError::Decode(
+                    "OpenAI endpoint returned an empty response body".to_string(),
+                ));
+            }
+            if !first_line.trim().is_empty() {
                 break;
             }
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with(':') {
-                continue;
-            }
-            if let Some(data) = trimmed.strip_prefix("data:") {
-                if assembler.on_data(data.trim(), on_delta)? {
-                    break;
-                }
-            }
+        }
+        let first_trimmed = first_line.trim_start();
+        if first_trimmed.starts_with("data:") || first_trimmed.starts_with(':') {
+            return consume_sse_reader(&mut reader, Some(&first_line), on_delta);
         }
 
-        if !assembler.complete_at_eof() {
-            return Err(OllamaError::Transport(
-                "SSE stream ended before [DONE] or finish_reason".to_string(),
-            ));
+        let mut body = first_line;
+        reader
+            .read_to_string(&mut body)
+            .map_err(|e| OllamaError::Transport(format!("Response read error: {}", e)))?;
+        let parsed = decode_plain_json_response(&body)?;
+        let ollama_resp = to_ollama_response(parsed)?;
+        let think = ollama_resp.message.thinking.as_deref().unwrap_or("");
+        let content = ollama_resp.message.content.as_deref().unwrap_or("");
+        if !think.is_empty() || !content.is_empty() {
+            on_delta(think, content);
         }
-
-        to_ollama_response(assembler.into_response())
+        Ok(ollama_resp)
     }
+}
+
+/// Consumes an SSE `data:` stream from `reader` (optionally processing an already-peeked first
+/// line) and assembles the resulting [`OllamaResponse`].
+fn consume_sse_reader<R: BufRead, F: FnMut(&str, &str)>(
+    reader: &mut R,
+    first_line: Option<&str>,
+    on_delta: &mut F,
+) -> Result<OllamaResponse, OllamaError> {
+    let mut assembler = SseStreamAssembler::default();
+    let mut process = |raw: &str| -> Result<bool, OllamaError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with(':') {
+            return Ok(false);
+        }
+        if let Some(data) = trimmed.strip_prefix("data:") {
+            return assembler.on_data(data.trim(), on_delta);
+        }
+        Ok(false)
+    };
+
+    let mut done = false;
+    if let Some(line) = first_line {
+        done = process(line)?;
+    }
+    let mut line = String::new();
+    while !done {
+        line.clear();
+        let bytes_read = reader
+            .read_line(&mut line)
+            .map_err(|e| OllamaError::Transport(format!("Stream read error: {}", e)))?;
+        if bytes_read == 0 {
+            break;
+        }
+        done = process(&line)?;
+    }
+
+    if !assembler.complete_at_eof() {
+        return Err(OllamaError::Transport(
+            "SSE stream ended before [DONE] or finish_reason".to_string(),
+        ));
+    }
+    to_ollama_response(assembler.into_response())
 }
 
 #[cfg(test)]
@@ -947,6 +938,19 @@ mod tests {
             parse_models_list("null").unwrap_err(),
             OllamaError::RateLimitExceeded(_)
         ));
+    }
+
+    #[test]
+    fn consumes_sse_reader_with_peeked_first_line() {
+        let rest = "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"delta\":{\"content\":\"world\"}}]}\n\ndata: [DONE]\n";
+        let mut reader = BufReader::new(rest.as_bytes());
+        let first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello \"}}]}\n";
+        let mut seen = String::new();
+        let mut cb = |_t: &str, c: &str| seen.push_str(c);
+        let resp = consume_sse_reader(&mut reader, Some(first), &mut cb).unwrap();
+        assert_eq!(seen, "hello world");
+        assert_eq!(resp.message.content.as_deref(), Some("hello world"));
+        assert_eq!(resp.done_reason.as_deref(), Some("stop"));
     }
 
     #[test]

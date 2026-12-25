@@ -682,7 +682,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w: f32) {
             ui.horizontal(|ui| {
                 if ui
                     .checkbox(&mut use_temp, "Override")
-                    .on_hover_text("When unchecked, uses Ollama's model default temperature.")
+                    .on_hover_text("When unchecked, uses the model's default temperature.")
                     .changed()
                 {
                     draft.ai.temperature = use_temp.then_some(0.2);

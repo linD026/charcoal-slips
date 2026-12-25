@@ -4,6 +4,10 @@
 //! without introducing a normalized cross-provider trait layer. The configured `url` is
 //! treated directly as the true endpoint (no legacy URL rewriting).
 
+use super::{
+    apply_auth, build_http_client, ensure_success, get_text_checked, map_send_error,
+    origin_from_endpoint, preview_snippet, resolve_api_key,
+};
 use crate::config::AiConfig;
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
@@ -11,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 use std::io::{BufRead, BufReader};
-use std::time::Duration;
 
 /// Thinking/reasoning control serialized to Ollama's `think` field (`bool` or effort string).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -248,57 +251,6 @@ struct OllamaStreamChunk {
     done_reason: Option<String>,
 }
 
-/// Extracts `scheme://host[:port]` from an endpoint URL for sibling endpoints like `/api/tags`.
-pub fn origin_from_endpoint(endpoint: &str) -> Option<String> {
-    let trimmed = endpoint.trim();
-    let (scheme, rest) = trimmed.split_once("://")?;
-    if scheme.is_empty() || rest.is_empty() {
-        return None;
-    }
-    let authority = rest.split('/').next().unwrap_or(rest);
-    if authority.is_empty() {
-        return None;
-    }
-    Some(format!("{}://{}", scheme, authority))
-}
-
-pub(crate) fn classify_http_error(status: StatusCode, error_text: String) -> OllamaError {
-    match status.as_u16() {
-        400 => OllamaError::BadRequest(error_text),
-        401 | 403 => OllamaError::Authentication(error_text),
-        404 => OllamaError::NotFound(error_text),
-        429 => OllamaError::RateLimitExceeded(error_text),
-        500 => OllamaError::ServerError(error_text),
-        502 => OllamaError::BadGateway(error_text),
-        _ => OllamaError::ApiError(status, error_text),
-    }
-}
-
-/// Returns a short single-line preview of unexpected response payloads for diagnostics.
-pub(crate) fn preview_snippet(text: &str, max_chars: usize) -> String {
-    let mut out = String::new();
-    for ch in text.chars().take(max_chars) {
-        if ch == '\r' || ch == '\n' {
-            out.push(' ');
-        } else {
-            out.push(ch);
-        }
-    }
-    if text.chars().count() > max_chars {
-        out.push_str("...");
-    }
-    out
-}
-
-/// Resolves the active Bearer API key from config, falling back to `env_key` when unset or blank.
-pub(crate) fn resolve_api_key(config_key: Option<&str>, env_key: Option<&str>) -> Option<String> {
-    config_key
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| env_key.map(str::trim).filter(|s| !s.is_empty()))
-        .map(str::to_string)
-}
-
 /// Lightweight blocking client for the configured Ollama generative endpoint.
 pub struct OllamaClient {
     pub endpoint: String,
@@ -316,10 +268,7 @@ pub struct OllamaClient {
 impl OllamaClient {
     pub fn from_config(config: &AiConfig) -> Result<Self, OllamaError> {
         let timeout_secs = config.timeout_secs.max(1);
-        let client = Client::builder()
-            .timeout(Duration::from_secs(timeout_secs))
-            .build()
-            .map_err(|e| OllamaError::Transport(format!("Failed to build HTTP client: {}", e)))?;
+        let client = build_http_client(timeout_secs)?;
         let env_key = std::env::var("OLLAMA_API_KEY").ok();
         let api_key = resolve_api_key(config.api_key.as_deref(), env_key.as_deref());
 
@@ -334,17 +283,6 @@ impl OllamaClient {
             timeout_secs,
             client,
         })
-    }
-
-    /// Attaches `Authorization: Bearer <api_key>` when an API key is configured.
-    fn apply_auth(
-        &self,
-        req: reqwest::blocking::RequestBuilder,
-    ) -> reqwest::blocking::RequestBuilder {
-        match self.api_key.as_deref() {
-            Some(key) if !key.is_empty() => req.bearer_auth(key),
-            _ => req,
-        }
     }
 
     fn build_request(
@@ -368,42 +306,22 @@ impl OllamaClient {
         }
     }
 
-    fn map_send_error(&self, err: reqwest::Error) -> OllamaError {
-        if err.is_timeout() {
-            OllamaError::Transport(format!(
-                "Timeout after {}s waiting for model '{}': {}",
-                self.timeout_secs, self.model, err
-            ))
-        } else if err.is_connect() {
-            OllamaError::Transport(format!(
-                "Connection refused at {} (is Ollama running?): {}",
-                self.endpoint, err
-            ))
-        } else {
-            OllamaError::Transport(err.to_string())
-        }
-    }
-
     /// Queries `GET {origin}/api/tags` to list locally installed Ollama model names.
     pub fn list_models(&self) -> Result<Vec<String>, OllamaError> {
         let origin = origin_from_endpoint(&self.endpoint).ok_or_else(|| {
             OllamaError::BadRequest(format!("Invalid Ollama endpoint URL: '{}'", self.endpoint))
         })?;
         let tags_url = format!("{}/api/tags", origin);
-        let res = self
-            .apply_auth(self.client.get(&tags_url).timeout(Duration::from_secs(5)))
-            .send()
-            .map_err(|e| self.map_send_error(e))?;
-
-        if !res.status().is_success() {
-            let status = res.status();
-            let body = res.text().unwrap_or_default();
-            return Err(classify_http_error(status, body));
-        }
-
-        let body = res
-            .text()
-            .map_err(|e| OllamaError::Transport(format!("Failed to read /api/tags body: {}", e)))?;
+        let body = get_text_checked(
+            &self.client,
+            &tags_url,
+            self.api_key.as_deref(),
+            5,
+            &self.endpoint,
+            &self.model,
+            " (is Ollama running?)",
+            "/api/tags",
+        )?;
         let parsed: OllamaTagsResponse = serde_json::from_str(&body)
             .map_err(|e| OllamaError::Decode(format!("Decode /api/tags error: {}", e)))?;
         Ok(parsed.models.into_iter().map(|m| m.name).collect())
@@ -423,16 +341,21 @@ impl OllamaClient {
         F: FnMut(&str, &str),
     {
         let req = self.build_request(messages, tools, true);
-        let res = self
-            .apply_auth(self.client.post(&self.endpoint).json(&req))
-            .send()
-            .map_err(|e| self.map_send_error(e))?;
-
-        if !res.status().is_success() {
-            let status = res.status();
-            let error_text = res.text().unwrap_or_default();
-            return Err(classify_http_error(status, error_text));
-        }
+        let res = apply_auth(
+            self.client.post(&self.endpoint).json(&req),
+            self.api_key.as_deref(),
+        )
+        .send()
+        .map_err(|e| {
+            map_send_error(
+                e,
+                &self.endpoint,
+                &self.model,
+                self.timeout_secs,
+                " (is Ollama running?)",
+            )
+        })?;
+        let res = ensure_success(res)?;
 
         let mut reader = BufReader::new(res);
         let mut line = String::new();
@@ -537,33 +460,6 @@ mod tests {
         assert_eq!(val["think"], "low");
         assert!(val.get("tools").is_none());
         assert!(val.get("format").is_none());
-    }
-
-    #[test]
-    fn origin_from_endpoint_extracts_scheme_host_port() {
-        assert_eq!(
-            origin_from_endpoint("http://localhost:11434/api/chat"),
-            Some("http://localhost:11434".into())
-        );
-        assert_eq!(
-            origin_from_endpoint("https://ollama.example.com/api/chat/"),
-            Some("https://ollama.example.com".into())
-        );
-        assert_eq!(origin_from_endpoint("invalid-url"), None);
-    }
-
-    #[test]
-    fn resolve_api_key_prefers_config_and_falls_back_to_env() {
-        assert_eq!(
-            resolve_api_key(Some("  cfg-key  "), Some("env-key")),
-            Some("cfg-key".into())
-        );
-        assert_eq!(
-            resolve_api_key(Some("   "), Some(" env-key ")),
-            Some("env-key".into())
-        );
-        assert_eq!(resolve_api_key(None, Some("   ")), None);
-        assert_eq!(resolve_api_key(None, None), None);
     }
 
     #[test]
