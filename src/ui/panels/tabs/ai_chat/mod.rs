@@ -275,23 +275,22 @@ impl CCslipsApp {
             .rounding(8.0)
             .inner_margin(egui::Margin::symmetric(8.0, 6.0))
             .show(ui, |ui| {
-                // Clamp inner width strictly to the panel so long error text cannot widen
-                // or oscillate the bottom composer / selection bar against `ScrollArea`.
-                ui.set_max_width((panel_max_w - 16.0).max(100.0));
-                // Keep outer row strictly height-bounded (`horizontal` + explicit left width)
-                // so `TopBottomPanel::bottom` never expands or oscillates while typing or reloading.
+                // Fill the full panel width (minus frame padding) so widening the AI Chat panel
+                // expands the status bar and model selector while keeping `Send` right-aligned.
+                let inner_w = (panel_max_w - 16.0).max(100.0);
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
                 let send_w = 52.0;
-                let left_w = (ui.available_width() - send_w - ui.spacing().item_spacing.x)
-                    .max(120.0);
+                let left_w = (inner_w - send_w - ui.spacing().item_spacing.x).max(120.0);
 
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
                         egui::vec2(left_w, 0.0),
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
-                            // Row 1: Provider pill + Model dropdown + Refresh/Spinner + Think selector.
-                            // Use deterministic `horizontal` (no `horizontal_wrapped`) so controls
-                            // never flicker between 1 and 2 lines when typing triggers repaints.
+                            // Row 1: Endpoint format + expanding Model dropdown + Refresh + Think.
+                            // Place trailing controls right-to-left so the model selector fills
+                            // the exact remaining width as the panel is resized (no fixed cap).
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 let fmt_label = self.config.ai.api_format.label();
@@ -319,88 +318,106 @@ impl CCslipsApp {
                                     .response
                                     .on_hover_text(crate::config::AiApiFormat::COMPARISON_TOOLTIP);
 
-                                let model_w = (left_w - 192.0).clamp(60.0, 140.0);
-                                let current_model = self.config.ai.model.clone();
-                                egui::ComboBox::from_id_source("ai_chat_model_select")
-                                    .selected_text(if current_model.is_empty() {
-                                        "Model..."
-                                    } else {
-                                        &current_model
-                                    })
-                                    .width(model_w)
-                                    .show_ui(ui, |ui| {
-                                        if self.chat.available_models.is_empty() {
-                                            ui.label(
-                                                egui::RichText::new("Click Refresh to load models")
-                                                    .color(palette.muted),
-                                            );
-                                        } else {
-                                            for model in &self.chat.available_models {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut self.config.ai.model,
-                                                        model.clone(),
-                                                        model,
-                                                    )
-                                                    .changed()
-                                                {
-                                                    config_changed = true;
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        let mut mode = ThinkMode::from_config(
+                                            self.config.ai.think,
+                                            &self.config.ai.think_effort,
+                                        );
+                                        egui::ComboBox::from_id_source("ai_chat_think_mode")
+                                            .selected_text(mode.label())
+                                            .width(58.0)
+                                            .show_ui(ui, |ui| {
+                                                for opt in ThinkMode::ALL {
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut mode,
+                                                            opt,
+                                                            opt.label(),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        self.config.ai.think = opt.is_enabled();
+                                                        self.config.ai.think_effort =
+                                                            opt.as_config_str().to_string();
+                                                        config_changed = true;
+                                                    }
                                                 }
-                                            }
+                                            });
+                                        ui.label(
+                                            egui::RichText::new("Think:").color(palette.muted),
+                                        )
+                                        .on_hover_text(
+                                            "Enable reasoning/thinking mode and choose effort level (Ollama think / OpenAI reasoning_effort).",
+                                        );
+
+                                        let models_path =
+                                            self.config.ai.api_format.models_path_hint();
+                                        let fmt_label = self.config.ai.api_format.label();
+                                        if self.chat.models_loading {
+                                            ui.add_sized(
+                                                egui::vec2(24.0, 20.0),
+                                                egui::Spinner::new().size(15.0),
+                                            )
+                                            .on_hover_text(format!(
+                                                "Loading models from {} ({})...",
+                                                fmt_label, models_path
+                                            ));
+                                        } else if ui
+                                            .add_sized(
+                                                egui::vec2(24.0, 20.0),
+                                                egui::Button::new("🔄"),
+                                            )
+                                            .on_hover_text(format!(
+                                                "Refresh available models from {} ({})",
+                                                fmt_label, models_path
+                                            ))
+                                            .clicked()
+                                        {
+                                            refresh_models(
+                                                &mut self.chat,
+                                                self.config.ai.clone(),
+                                                self.tx_ai.clone(),
+                                                ui.ctx().clone(),
+                                            );
                                         }
-                                    });
 
-                                let models_path = self.config.ai.api_format.models_path_hint();
-                                let fmt_label = self.config.ai.api_format.label();
-                                if self.chat.models_loading {
-                                    ui.add_sized(
-                                        egui::vec2(24.0, 20.0),
-                                        egui::Spinner::new().size(15.0),
-                                    )
-                                    .on_hover_text(format!(
-                                        "Loading models from {} ({})...",
-                                        fmt_label, models_path
-                                    ));
-                                } else if ui
-                                    .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("🔄"))
-                                    .on_hover_text(format!(
-                                        "Refresh available models from {} ({})",
-                                        fmt_label, models_path
-                                    ))
-                                    .clicked()
-                                {
-                                    refresh_models(
-                                        &mut self.chat,
-                                        self.config.ai.clone(),
-                                        self.tx_ai.clone(),
-                                        ui.ctx().clone(),
-                                    );
-                                }
-
-                                let mut mode = ThinkMode::from_config(
-                                    self.config.ai.think,
-                                    &self.config.ai.think_effort,
+                                        let model_w = (ui.available_width() - 2.0).max(60.0);
+                                        let current_model = self.config.ai.model.clone();
+                                        egui::ComboBox::from_id_source("ai_chat_model_select")
+                                            .selected_text(if current_model.is_empty() {
+                                                "Model..."
+                                            } else {
+                                                &current_model
+                                            })
+                                            .width(model_w)
+                                            .show_ui(ui, |ui| {
+                                                if self.chat.available_models.is_empty() {
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Click Refresh to load models",
+                                                        )
+                                                        .color(palette.muted),
+                                                    );
+                                                } else {
+                                                    for model in &self.chat.available_models {
+                                                        if ui
+                                                            .selectable_value(
+                                                                &mut self.config.ai.model,
+                                                                model.clone(),
+                                                                model,
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            config_changed = true;
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                    },
                                 );
-                                ui.label(egui::RichText::new("Think:").color(palette.muted))
-                                    .on_hover_text(
-                                        "Enable reasoning/thinking mode and choose effort level (Ollama think / OpenAI reasoning_effort).",
-                                    );
-                                egui::ComboBox::from_id_source("ai_chat_think_mode")
-                                    .selected_text(mode.label())
-                                    .width(58.0)
-                                    .show_ui(ui, |ui| {
-                                        for opt in ThinkMode::ALL {
-                                            if ui
-                                                .selectable_value(&mut mode, opt, opt.label())
-                                                .changed()
-                                            {
-                                                self.config.ai.think = opt.is_enabled();
-                                                self.config.ai.think_effort =
-                                                    opt.as_config_str().to_string();
-                                                config_changed = true;
-                                            }
-                                        }
-                                    });
                             });
 
                             ui.add_space(4.0);
