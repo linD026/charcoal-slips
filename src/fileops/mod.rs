@@ -33,6 +33,15 @@ impl CCslipsApp {
             invalidate_dir_cache();
         }
         let working_dir = PathBuf::from(&self.config.build.working_directory);
+        if kind == FileEventKind::Saved
+            && let Some(saved_path) = path
+        {
+            self.workspace_intel.auto_scan.rescan_saved_file(
+                &working_dir,
+                &self.config.editor.autocomplete_scan_dirs,
+                saved_path,
+            );
+        }
         let event = FileEvent {
             kind,
             path,
@@ -132,6 +141,10 @@ impl CCslipsApp {
                         continue;
                     }
                     deleted_any = true;
+                    let wd = PathBuf::from(&self.config.build.working_directory);
+                    self.workspace_intel
+                        .auto_scan
+                        .remove_deleted_path(&wd, &path);
 
                     if let Some(current) = &self.current_file
                         && current.starts_with(&path)

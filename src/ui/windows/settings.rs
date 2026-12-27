@@ -36,6 +36,7 @@ pub struct SettingsState {
     pdf_path_buf: String,
     pdfium_lib_buf: String,
     label_cmds_buf: String,
+    scan_dirs_buf: String,
     api_key_buf: String,
 }
 
@@ -57,6 +58,7 @@ impl Default for SettingsState {
             pdf_path_buf: String::new(),
             pdfium_lib_buf: String::new(),
             label_cmds_buf: String::new(),
+            scan_dirs_buf: String::new(),
             api_key_buf: String::new(),
         };
         st.sync_buffers_from_draft();
@@ -81,6 +83,7 @@ impl SettingsState {
         self.pdf_path_buf = self.draft.build.pdf_path.clone().unwrap_or_default();
         self.pdfium_lib_buf = self.draft.build.pdfium_lib_path.clone().unwrap_or_default();
         self.label_cmds_buf = self.draft.editor.label_cmds.join(", ");
+        self.scan_dirs_buf = self.draft.editor.autocomplete_scan_dirs.join(", ");
         self.api_key_buf = self.draft.ai.api_key.clone().unwrap_or_default();
     }
 
@@ -173,7 +176,20 @@ impl CCslipsApp {
                 ui.separator();
 
                 // --- Tab Body ---
-                render_tab_body(ui, &mut st);
+                let auto_count = self.workspace_intel.auto_scan.by_trigger.len();
+                let auto_scanning = self.workspace_intel.auto_scan.is_scanning;
+                if render_tab_body(ui, &mut st, auto_count, auto_scanning) {
+                    let wd = PathBuf::from(&st.draft.build.working_directory);
+                    self.workspace_intel.auto_scan.start_background_scan(
+                        wd,
+                        st.draft.editor.autocomplete_scan_dirs.clone(),
+                        ctx,
+                    );
+                    st.status_msg = Some((
+                        false,
+                        "Rescanning macro definitions in background...".to_string(),
+                    ));
+                }
 
                 ui.separator();
 
@@ -342,7 +358,14 @@ fn render_config_bar(
 
 /// Renders the scrollable body for the active Settings tab with pre-reserved scrollbar width
 /// so widgets keep the exact same finite width whether or not the vertical scrollbar shows.
-fn render_tab_body(ui: &mut egui::Ui, st: &mut SettingsState) {
+/// Returns `true` when the user requests a manual macro autocomplete rescan.
+fn render_tab_body(
+    ui: &mut egui::Ui,
+    st: &mut SettingsState,
+    auto_macro_count: usize,
+    auto_scanning: bool,
+) -> bool {
+    let mut rescan_macros = false;
     let body_height = (ui.available_height() - 62.0).max(160.0);
     let scroll_style = ui.spacing().scroll;
     let scroll_reserve = scroll_style.bar_width
@@ -363,7 +386,15 @@ fn render_tab_body(ui: &mut egui::Ui, st: &mut SettingsState) {
                 body_w,
             ),
             SettingsTab::Editor => {
-                render_editor_tab(ui, &mut st.draft, &mut st.label_cmds_buf, body_w)
+                rescan_macros = render_editor_tab(
+                    ui,
+                    &mut st.draft,
+                    &mut st.label_cmds_buf,
+                    &mut st.scan_dirs_buf,
+                    auto_macro_count,
+                    auto_scanning,
+                    body_w,
+                );
             }
             SettingsTab::Ai => render_ai_tab(ui, &mut st.draft, &mut st.api_key_buf, body_w),
             SettingsTab::Ui => render_ui_tab(ui, &mut st.draft),
@@ -379,6 +410,7 @@ fn render_tab_body(ui: &mut egui::Ui, st: &mut SettingsState) {
                 }
             }
         });
+    rescan_macros
 }
 
 /// Computes the exact finite width for value-column inputs inside a two-column settings grid
@@ -495,8 +527,12 @@ fn render_editor_tab(
     ui: &mut egui::Ui,
     draft: &mut CCslipsConfig,
     labels_csv: &mut String,
+    scan_dirs_csv: &mut String,
+    auto_macro_count: usize,
+    auto_scanning: bool,
     body_w: f32,
-) {
+) -> bool {
+    let mut rescan_clicked = false;
     let col_spacing = 12.0;
     let field_w = grid_field_width(
         ui,
@@ -505,6 +541,7 @@ fn render_editor_tab(
             "Font Size:",
             "BibTeX Directory:",
             "Label Commands:",
+            "Macro Scan Dirs:",
             "Autocomplete Rules:",
         ],
         col_spacing,
@@ -549,16 +586,60 @@ fn render_editor_tab(
             }
             ui.end_row();
 
+            ui.label("Macro Scan Dirs:").on_hover_text(
+                "Comma-separated workspace directories (e.g. ./src, ./figs, ./tab) scanned for \\newcommand, \\renewcommand, \\providecommand, \\DeclareRobustCommand, \\DeclareMathOperator, and \\def. Empty scans the entire workspace. Persisted in .ccslips/ccslips.db on exit; saves re-scan only the saved file.",
+            );
+            ui.horizontal(|ui| {
+                ui.set_max_width(field_w);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let btn_label = if auto_scanning {
+                        "Scanning..."
+                    } else {
+                        "Rescan Macros"
+                    };
+                    if ui
+                        .add_enabled(!auto_scanning, egui::Button::new(btn_label))
+                        .on_hover_text(
+                            "Manually re-scan configured Macro Scan Dirs and update cached completions.",
+                        )
+                        .clicked()
+                    {
+                        rescan_clicked = true;
+                    }
+                    let input_w = ui.available_width().max(80.0);
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(scan_dirs_csv)
+                                .hint_text("./src, ./figs, ./tab (empty = whole workspace)")
+                                .desired_width(input_w),
+                        )
+                        .changed()
+                    {
+                        draft.editor.autocomplete_scan_dirs = scan_dirs_csv
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                    }
+                });
+            });
+            ui.end_row();
+
             ui.label("Autocomplete Rules:");
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} entries (edit in Raw JSON tab)",
-                    draft.editor.autocomplete_cmds.len()
-                ))
-                .weak(),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!(
+                        "{} manual (Raw JSON tab)  ·  {} auto-scanned (saved in DB on exit)",
+                        draft.editor.autocomplete_cmds.len(),
+                        auto_macro_count
+                    ))
+                    .weak(),
+                )
+                .wrap(true),
             );
             ui.end_row();
         });
+    rescan_clicked
 }
 
 /// Renders a bold section heading with a short wrapped explanation inside Settings tabs.
@@ -1138,7 +1219,7 @@ mod tests {
                     .min_width(440.0)
                     .show(ctx, |ui| {
                         let _ = render_config_bar(ui, &mut st, &active_cfg);
-                        render_tab_body(ui, &mut st);
+                        render_tab_body(ui, &mut st, 0, false);
                     })
                 {
                     w = resp.response.rect.width();

@@ -1,6 +1,7 @@
 //! Academic LaTeX intelligence: asynchronous workspace indexing, `.bib` resolution,
 //! scrollable completions with selected-row detail, Go-to-Definition, and editor overlays.
 
+pub mod auto_scan;
 pub mod bib;
 pub mod editor_overlay;
 pub mod latex_index;
@@ -135,6 +136,7 @@ pub struct WorkspaceIntelState {
     scan_generation: u64,
     rx_scan: Option<Receiver<WorkspaceScanResult>>,
     pub workspace_scan_needed: bool,
+    pub auto_scan: auto_scan::AutoAutocompleteState,
 }
 
 impl WorkspaceIntelState {
@@ -253,6 +255,7 @@ impl MonitoredResource for WorkspaceIntelState {
         let bytes = self.bib_index.entries.len() * (size_of::<bib::BibEntry>() + 96)
             + self.latex_index.labels.len() * (size_of::<latex_index::LabelDef>() + 48)
             + token_count * size_of::<latex_index::TokenSpan>()
+            + self.auto_scan.approx_bytes()
             + self
                 .workspace_files
                 .iter()
@@ -261,6 +264,7 @@ impl MonitoredResource for WorkspaceIntelState {
         ResourceMetrics {
             item_count: self.latex_index.labels.len()
                 + self.latex_index.macros.len()
+                + self.auto_scan.by_trigger.len()
                 + self.bib_index.entries.len(),
             item_label: "symbols",
             bytes,
@@ -402,7 +406,18 @@ fn top_matching_keys<'a>(keys: &'a [CachedKey], search_term: &str) -> Vec<&'a Ca
 
 enum MacroSource<'a> {
     Config(&'a AutocompleteEntry),
+    Auto(&'a auto_scan::AutoMacroEntry),
     Workspace(&'a str, &'a MacroDef),
+}
+
+impl MacroSource<'_> {
+    fn priority(&self) -> u8 {
+        match self {
+            Self::Config(_) => 0,
+            Self::Auto(_) => 1,
+            Self::Workspace(_, _) => 2,
+        }
+    }
 }
 
 struct MacroCandidate<'a> {
@@ -790,6 +805,21 @@ impl CCslipsApp {
                         .collect();
 
                     if !is_at_trigger {
+                        for &idx in self.workspace_intel.auto_scan.by_trigger.values() {
+                            let entry = &self.workspace_intel.auto_scan.entries[idx];
+                            let trimmed = entry.trigger.trim_start_matches('\\');
+                            if ascii_term && !contains_ci_ascii(trimmed, &search_term) {
+                                continue;
+                            }
+                            let lower_name = trimmed.to_lowercase();
+                            if lower_name.contains(&search_term) {
+                                candidates.push(MacroCandidate {
+                                    display: Cow::Borrowed(&entry.trigger),
+                                    lower_name,
+                                    source: MacroSource::Auto(entry),
+                                });
+                            }
+                        }
                         for (name, m) in &self.workspace_intel.latex_index.macros {
                             if ascii_term && !contains_ci_ascii(name, &search_term) {
                                 continue;
@@ -812,6 +842,7 @@ impl CCslipsApp {
                             .cmp(&a_starts)
                             .then_with(|| a.lower_name.cmp(&b.lower_name))
                             .then_with(|| a.display.cmp(&b.display))
+                            .then_with(|| a.source.priority().cmp(&b.source.priority()))
                     });
                     candidates.dedup_by(|a, b| a.display == b.display);
                     candidates.truncate(12);
@@ -826,6 +857,34 @@ impl CCslipsApp {
                                 detail: None,
                                 go_to_def: None,
                             },
+                            MacroSource::Auto(entry) => {
+                                let name = entry.trigger.trim_start_matches('\\');
+                                let live = self.workspace_intel.latex_index.macros.get(name);
+                                let usages = self
+                                    .workspace_intel
+                                    .latex_index
+                                    .ref_count(SymbolKind::Macro, name);
+                                let location = live
+                                    .map(|m| format!("{}:{}", m.file.display(), m.line))
+                                    .unwrap_or_else(|| entry.source_file.clone());
+                                let go_to_def = live.map(|m| SymbolLocation {
+                                    file: m.file.clone(),
+                                    line: m.line,
+                                    char_start: m.char_start,
+                                    preview: entry.body.clone(),
+                                });
+                                CompletionItem {
+                                    display: entry.trigger.clone(),
+                                    insert: entry.insert.clone(),
+                                    kind: "auto",
+                                    detail: Some(CompletionDetail::Macro {
+                                        body: entry.body.clone(),
+                                        usages,
+                                        location,
+                                    }),
+                                    go_to_def,
+                                }
+                            }
                             MacroSource::Workspace(name, m) => {
                                 let trig = cand.display.into_owned();
                                 CompletionItem {

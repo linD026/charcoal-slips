@@ -303,10 +303,22 @@ pub struct AutocompleteEntry {
     pub insert: String,
 }
 
+fn default_autocomplete_scan_dirs() -> Vec<String> {
+    vec![
+        "./src".to_string(),
+        "./figs".to_string(),
+        "./tab".to_string(),
+    ]
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct EditorConfig {
     pub font_size: f32,
     pub autocomplete_cmds: Vec<AutocompleteEntry>,
+    /// Workspace-relative directories (or files) scanned for macro autocomplete generation.
+    /// Empty list scans the entire workspace.
+    #[serde(default = "default_autocomplete_scan_dirs")]
+    pub autocomplete_scan_dirs: Vec<String>,
     pub bib_dir: String,
     pub last_opened_file: Option<String>,
     pub label_cmds: Vec<String>,
@@ -749,6 +761,7 @@ impl Default for CCslipsConfig {
             editor: EditorConfig {
                 font_size: 14.0,
                 autocomplete_cmds: default_autocomplete,
+                autocomplete_scan_dirs: default_autocomplete_scan_dirs(),
                 bib_dir: "bib/".into(),
                 last_opened_file: None,
                 label_cmds: default_label_cmds,
@@ -811,6 +824,26 @@ impl CCslipsApp {
         self.config_parse_error = false;
         if pdf_settings_changed(prev_cfg, &self.config) {
             self.schedule_pdf_reload(ctx);
+        }
+        if prev_cfg.build.working_directory != self.config.build.working_directory
+            && let Some(ctx) = ctx
+        {
+            if let Err(err) = self
+                .workspace_intel
+                .auto_scan
+                .save_if_dirty(Path::new(crate::DB_PATH))
+            {
+                self.append_log(&format!("[AUTO] Failed to save autocomplete DB: {}", err));
+            }
+            let wd = PathBuf::from(&self.config.build.working_directory);
+            if let Err(err) = self.workspace_intel.auto_scan.load_for_workspace(
+                Path::new(crate::DB_PATH),
+                &wd,
+                &self.config.editor.autocomplete_scan_dirs,
+                ctx,
+            ) {
+                self.append_log(&format!("[AUTO] Failed to load autocomplete DB: {}", err));
+            }
         }
         self.notify_file_event(FileEventKind::WorkspaceChanged, None);
     }

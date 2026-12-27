@@ -264,7 +264,19 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("Ctrl/Cmd + Enter").strong().code());
                             ui.label("to jump to definition, and");
                             ui.label(egui::RichText::new("Esc").strong().code());
-                            ui.label("to close.");
+                            ui.label("to close. Custom macros (");
+                            ui.label(egui::RichText::new("\\newcommand").strong().code());
+                            ui.label("family,");
+                            ui.label(egui::RichText::new("\\DeclareMathOperator").strong().code());
+                            ui.label(",");
+                            ui.label(egui::RichText::new("\\def").strong().code());
+                            ui.label(") are auto-scanned on first workspace open across");
+                            ui.label(egui::RichText::new("Macro Scan Dirs").strong().code());
+                            ui.label("in");
+                            ui.label(egui::RichText::new("Settings -> Editor").strong().code());
+                            ui.label(", updated per file on save, and persisted in");
+                            ui.label(egui::RichText::new(".ccslips/ccslips.db").strong().code());
+                            ui.label("on exit.");
                         });
                     });
 
