@@ -11,10 +11,9 @@ use crate::fileops::FileOperation;
 use crate::pdf::BuildStatus;
 use crate::shortcuts::AppAction;
 use crate::ui::panels::active_target_dir;
-use crate::ui::theme::{
-    ConstellationGradient, UiPalette, chamfered_cta_button, paint_constellation_field,
-    paint_horizontal_3stop_gradient,
-};
+use crate::ui::theme::UiPalette;
+use crate::ui::theme::bastion::controls::{chamfered_cta_button, framed_toggle_button};
+use crate::ui::theme::bastion::toolbar::paint_toolbar_backdrop;
 use crate::{CCslipsApp, RightTab};
 use eframe::egui;
 use std::collections::HashSet;
@@ -38,44 +37,15 @@ impl CCslipsApp {
             .show(ctx, |ui| {
                 if let Some(c) = palette.citadel {
                     let rect = ui.max_rect().expand2(egui::vec2(8.0, 4.0));
-                    paint_horizontal_3stop_gradient(
-                        ui.painter(),
-                        rect,
-                        c.toolbar_grad[0],
-                        c.toolbar_grad[1],
-                        c.toolbar_grad[2],
-                    );
-                    ui.painter().line_segment(
-                        [rect.left_top(), rect.right_top()],
-                        egui::Stroke::new(1.0, c.line_gold_dim),
-                    );
-                    ui.painter().line_segment(
-                        [rect.left_bottom(), rect.right_bottom()],
-                        egui::Stroke::new(1.0, c.line_gold_dim),
-                    );
-                    paint_constellation_field(
-                        ui.painter(),
-                        rect,
-                        c.decor_blue_line,
-                        c.decor_blue_accent,
-                        c.constellation_opacity,
-                        0x544F_4F4C_4241_5201,
-                        ConstellationGradient::LeftToRight,
-                        28,
-                    );
+                    paint_toolbar_backdrop(ui, rect, &c);
                 }
                 ui.add_space(1.0);
                 ui.horizontal(|ui| {
-                    let mut settings_btn = egui::Button::new("⚙ Settings");
-                    if self.settings_state.is_open
-                        && let Some(c) = palette.citadel
-                    {
-                        settings_btn = settings_btn
-                            .fill(c.keep_modal_grad[0])
-                            .stroke(egui::Stroke::new(1.0, c.line_gold_primary));
-                    } else if self.settings_state.is_open {
-                        settings_btn = settings_btn.selected(true);
-                    }
+                    let settings_btn = framed_toggle_button(
+                        "⚙ Settings",
+                        self.settings_state.is_open,
+                        palette.citadel.as_ref(),
+                    );
                     if ui
                         .add(settings_btn)
                         .on_hover_text("Open Settings to load or edit configuration")
@@ -144,9 +114,15 @@ impl CCslipsApp {
 
     fn render_toolbar_build_controls(&mut self, ui: &mut egui::Ui, palette: &UiPalette) {
         let compiling = self.pdf_state.build_status == BuildStatus::Compiling;
-        if chamfered_cta_button(ui, palette, "Build", egui::vec2(64.0, 22.0), !compiling)
-            .on_hover_text("Auto-save and run build command")
-            .clicked()
+        if chamfered_cta_button(
+            ui,
+            palette.citadel.as_ref(),
+            "Build",
+            egui::vec2(64.0, 22.0),
+            !compiling,
+        )
+        .on_hover_text("Auto-save and run build command")
+        .clicked()
         {
             self.execute_build(ui.ctx());
         }

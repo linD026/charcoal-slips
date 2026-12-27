@@ -2,8 +2,9 @@
 
 use crate::CCslipsApp;
 use crate::ai::tools::{ToolCaller, ToolScope, all_tools, tool_guidelines_for};
+use crate::ui::theme::bastion::windows::with_window_backdrop;
 use crate::ui::theme::{UiPalette, pill_badge_tip};
-use crate::ui::windows::{floating_window, with_window_constellation};
+use crate::ui::windows::floating_window;
 use eframe::egui;
 
 impl CCslipsApp {
@@ -20,10 +21,9 @@ impl CCslipsApp {
             .default_size([560.0, 480.0])
             .min_size([360.0, 260.0])
             .show(ctx, |ui| {
-                with_window_constellation(
+                with_window_backdrop(
                     ui,
                     palette.citadel.as_ref(),
-                    0x544F_4F4C_5357_0008,
                     |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])

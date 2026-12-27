@@ -1178,18 +1178,16 @@ fn render_two_panel_completion_popout(
                             }
                         });
                     if let (Some(c), Some(slot)) = (citadel, bg_slot) {
-                        crate::ui::theme::paint_constellation_slot(
+                        crate::ui::theme::bastion::popups::paint_popup_constellation_slot(
+                            ctx,
                             ui.painter(),
                             slot,
                             // `Area` leaves `ui.max_rect()` spanning to the screen edge; use
                             // `ui.min_rect()` so lines stay strictly inside the popup box.
                             ui.min_rect(),
-                            c.decor_blue_line,
-                            c.decor_blue_accent,
-                            c.constellation_opacity * 0.55,
-                            0x4143_4C49_5354_000D,
-                            crate::ui::theme::ConstellationGradient::TopToBottom,
-                            14,
+                            crate::ui::theme::ConstellationSlot::PopupList,
+                            0.55,
+                            c,
                         );
                     }
                 });
@@ -1222,16 +1220,14 @@ fn render_two_panel_completion_popout(
                                 });
                             });
                         if let (Some(c), Some(slot)) = (citadel, bg_slot) {
-                            crate::ui::theme::paint_constellation_slot(
+                            crate::ui::theme::bastion::popups::paint_popup_constellation_slot(
+                                ctx,
                                 ui.painter(),
                                 slot,
                                 ui.min_rect(),
-                                c.decor_blue_line,
-                                c.decor_blue_accent,
-                                c.constellation_opacity * 0.55,
-                                0x4143_4445_5441_000E,
-                                crate::ui::theme::ConstellationGradient::TopLeftToBottomRight,
-                                16,
+                                crate::ui::theme::ConstellationSlot::PopupDetail,
+                                0.55,
+                                c,
                             );
                         }
                     });

@@ -149,10 +149,9 @@ impl CCslipsApp {
             .default_height(480.0)
             .min_width(440.0)
             .show(ctx, |ui| {
-                crate::ui::windows::with_window_constellation(
+                crate::ui::theme::bastion::windows::with_window_backdrop(
                     ui,
                     palette.citadel.as_ref(),
-                    0x5345_5454_494E_0007,
                     |ui| {
                         // --- Config File Management Bar ---
                         if let Some(p) =
@@ -229,13 +228,12 @@ impl CCslipsApp {
                 if let (Some(c), Some(slot)) = (palette.citadel, tab_baseline_slot) {
                     // Draw behind the active tab so its open bottom flows directly into the pane.
                     let prev_y = ui.cursor().top() - ui.spacing().item_spacing.y;
-                    let r = ui.max_rect();
-                    ui.painter().set(
+                    crate::ui::theme::bastion::windows::paint_modal_tab_baseline(
+                        ui.painter(),
                         slot,
-                        egui::Shape::line_segment(
-                            [egui::pos2(r.left(), prev_y), egui::pos2(r.right(), prev_y)],
-                            egui::Stroke::new(1.0, c.line_gold_dim),
-                        ),
+                        ui.max_rect(),
+                        prev_y,
+                        &c,
                     );
                     ui.add_space(4.0);
                 } else {
@@ -292,9 +290,9 @@ impl CCslipsApp {
                         }
                     }
 
-                    if crate::ui::theme::chamfered_cta_button(
+                    if crate::ui::theme::bastion::controls::chamfered_cta_button(
                         ui,
-                        &palette,
+                        palette.citadel.as_ref(),
                         "Save & Apply",
                         egui::vec2(96.0, 24.0),
                         true,
@@ -396,16 +394,11 @@ fn render_config_bar(
                 {
                     load_requested = Some(PathBuf::from(st.path_input.trim()));
                 }
-                let mut browse_btn = egui::Button::new("📂 Browse");
-                if st.show_browser
-                    && let Some(c) = citadel
-                {
-                    browse_btn = browse_btn
-                        .fill(c.keep_modal_grad[0])
-                        .stroke(egui::Stroke::new(1.0, c.line_gold_primary));
-                } else if st.show_browser {
-                    browse_btn = browse_btn.selected(true);
-                }
+                let browse_btn = crate::ui::theme::bastion::controls::framed_toggle_button(
+                    "📂 Browse",
+                    st.show_browser,
+                    citadel,
+                );
                 if ui
                     .add(browse_btn)
                     .on_hover_text("Browse .json config files in workspace")
@@ -619,7 +612,7 @@ fn render_build_tab(
             ui.end_row();
 
             ui.label("Auto-save Before Build:");
-            crate::ui::theme::themed_checkbox(
+            crate::ui::theme::bastion::controls::themed_checkbox(
                 ui,
                 &mut draft.build.auto_save_before_build,
                 "Enabled",
@@ -913,9 +906,14 @@ fn render_ai_tab(
             ui.label("Temperature:");
             let mut use_temp = draft.ai.temperature.is_some();
             ui.horizontal_wrapped(|ui| {
-                if crate::ui::theme::themed_checkbox(ui, &mut use_temp, "Override", citadel)
-                    .on_hover_text("Uncheck to use the model's default temperature.")
-                    .changed()
+                if crate::ui::theme::bastion::controls::themed_checkbox(
+                    ui,
+                    &mut use_temp,
+                    "Override",
+                    citadel,
+                )
+                .on_hover_text("Uncheck to use the model's default temperature.")
+                .changed()
                 {
                     draft.ai.temperature = use_temp.then_some(0.2);
                 }
@@ -1216,7 +1214,7 @@ fn render_ui_tab(
             } else {
                 draft.ui.light_theme.name.trim()
             };
-            crate::ui::theme::themed_checkbox(ui, &mut draft.ui.dark_mode, theme_name, citadel)
+            crate::ui::theme::bastion::controls::themed_checkbox(ui, &mut draft.ui.dark_mode, theme_name, citadel)
                 .on_hover_text("Toggle between Gilded Bastion Dark and Light themes (edit tokens in Raw JSON).");
             ui.end_row();
 
@@ -1227,21 +1225,21 @@ fn render_ui_tab(
 
             ui.label("Panels Open:");
             ui.horizontal(|ui| {
-                crate::ui::theme::themed_checkbox(
+                crate::ui::theme::bastion::controls::themed_checkbox(
                     ui,
                     &mut draft.ui.show_left_panel,
                     "Workspace",
                     citadel,
                 )
                 .on_hover_text("Left directory tree and search shortcut strip.");
-                crate::ui::theme::themed_checkbox(
+                crate::ui::theme::bastion::controls::themed_checkbox(
                     ui,
                     &mut draft.ui.show_general_panel,
                     "General",
                     citadel,
                 )
                 .on_hover_text("Middle-right tabbed panel (PDF, Markdown previews, secondary Editors).");
-                crate::ui::theme::themed_checkbox(
+                crate::ui::theme::bastion::controls::themed_checkbox(
                     ui,
                     &mut draft.ui.show_right_panel,
                     "Tools",
@@ -1354,6 +1352,8 @@ mod tests {
             &crate::config::CitadelTheme::gilded_bastion(),
         );
         let mut widths = Vec::new();
+        let mut last_outer = egui::Rect::NOTHING;
+        let mut last_min = egui::Rect::NOTHING;
         for _ in 0..20 {
             let mut w = 0.0_f32;
             let _ = ctx.run(raw_input.clone(), |ctx| {
@@ -1366,15 +1366,27 @@ mod tests {
                     .min_width(440.0)
                     .frame(win_frame)
                     .show(ctx, |ui| {
-                        let _ = render_config_bar(ui, &mut st, &active_cfg, Some(&citadel));
-                        render_tab_body(ui, &mut st, 0, false, Some(&citadel));
+                        crate::ui::theme::bastion::windows::with_window_backdrop(
+                            ui,
+                            Some(&citadel),
+                            |ui| {
+                                let _ = render_config_bar(ui, &mut st, &active_cfg, Some(&citadel));
+                                render_tab_body(ui, &mut st, 0, false, Some(&citadel));
+                            },
+                        );
+                        last_min = ui.min_rect();
                     })
                 {
                     w = resp.response.rect.width();
+                    last_outer = resp.response.rect;
                 }
             });
             widths.push(w);
         }
+        assert!(
+            last_min.bottom() <= last_outer.bottom() && last_min.right() <= last_outer.right(),
+            "Settings backdrop rect {last_min:?} exceeded outer window rect {last_outer:?}"
+        );
 
         let w2 = widths[2];
         let w_last = *widths.last().unwrap();

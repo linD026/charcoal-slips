@@ -698,14 +698,11 @@ impl CCslipsApp {
                     if let Some(c) = palette.citadel {
                         ui.painter().set(
                             bg_idx,
-                            crate::ui::theme::chamfered_gradient_shape(
+                            crate::ui::theme::bastion::chat::chat_card_shape(
                                 resp.rect,
-                                c.chamfer_chat_card_px,
                                 palette.user_bubble_bg,
-                                palette.user_bubble_bg,
-                                palette.user_bubble_bg,
-                                palette.user_bubble_bg,
-                                egui::Stroke::new(1.0, palette.user_bubble_border),
+                                palette.user_bubble_border,
+                                &c,
                             ),
                         );
                     } else {
@@ -974,14 +971,11 @@ impl CCslipsApp {
         if let Some(c) = palette.citadel {
             ui.painter().set(
                 bg_idx,
-                crate::ui::theme::chamfered_gradient_shape(
+                crate::ui::theme::bastion::chat::chat_card_shape(
                     card_resp.rect,
-                    c.chamfer_chat_card_px,
                     palette.assistant_bg,
-                    palette.assistant_bg,
-                    palette.assistant_bg,
-                    palette.assistant_bg,
-                    egui::Stroke::new(1.0, palette.assistant_border),
+                    palette.assistant_border,
+                    &c,
                 ),
             );
         } else {

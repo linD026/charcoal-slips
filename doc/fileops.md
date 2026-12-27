@@ -67,7 +67,7 @@ No uncached filesystem syscalls remain on idle rendered frames.
 
 | Event | Operations | Location | Frequency |
 | --- | --- | --- | --- |
-| **App startup** | Read (or create default) config JSON + `metadata`; probe/read system fallback font; read `last_opened_file` (+ `metadata`); SQLite `load_pmm` (skips if DB absent); SQLite `auto_scan.load_for_workspace`. | `src/main.rs`, `src/ui/theme.rs`, `src/ai/pmm/db.rs`, `src/autocomplete/auto_scan.rs` | Once per launch. |
+| **App startup** | Read (or create default) config JSON + `metadata`; probe/read system fallback font; read `last_opened_file` (+ `metadata`); SQLite `load_pmm` (skips if DB absent); SQLite `auto_scan.load_for_workspace`. | `src/main.rs`, `src/ui/theme/mod.rs`, `src/ai/pmm/db.rs`, `src/autocomplete/auto_scan.rs` | Once per launch. |
 | **First PDF worker init** | Extract embedded PDFium shared library to temp dir (`fs::write`, mode `0o700`). | `src/pdf/worker.rs` | Once per process (when no custom library path is configured). |
 | **App exit (`close_requested`)** | Save dirty Central + General Editor tabs -> `save_config()` -> `save_pmm_if_non_empty()` (TX, skips if empty) -> `auto_scan.save_if_dirty()` (TX, skips if clean). | `src/main.rs`, `src/ai/pmm/db.rs`, `src/autocomplete/auto_scan.rs` | Once per close (`auto_scan.save_if_dirty()` also runs on workspace switch in `src/config.rs`). |
 

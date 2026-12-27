@@ -2,7 +2,7 @@
 //! unified tool chips, and scrollable conversation timeline.
 //!
 //! Card and debug rendering live in [`cards`]; pure response parsing and diff-target
-//! matching live in `src/ai/response.rs`; shared colors/pills live in `src/ui/theme.rs`.
+//! matching live in `src/ai/response.rs`; shared colors/pills live in `src/ui/theme/mod.rs`.
 
 mod cards;
 
@@ -208,16 +208,7 @@ impl CCslipsApp {
         // --- 2. Scrollable Chat Timeline ---
         if let Some(c) = palette.citadel {
             let canvas_rect = ui.available_rect_before_wrap();
-            crate::ui::theme::paint_constellation_field(
-                ui.painter(),
-                canvas_rect,
-                c.decor_blue_line,
-                c.decor_blue_accent,
-                c.constellation_opacity * 0.95,
-                0x4149_4348_4154_0002,
-                crate::ui::theme::ConstellationGradient::TopLeftToBottomRight,
-                28,
-            );
+            crate::ui::theme::bastion::chat::paint_chat_backdrop(ui, canvas_rect, &c);
         }
         let mut actions = CardActions::default();
         egui::ScrollArea::vertical()
@@ -243,14 +234,11 @@ impl CCslipsApp {
                     if let Some(c) = palette.citadel {
                         ui.painter().set(
                             bg_idx,
-                            crate::ui::theme::chamfered_gradient_shape(
+                            crate::ui::theme::bastion::chat::chat_card_shape(
                                 resp.rect,
-                                c.chamfer_chat_card_px,
                                 palette.assistant_bg,
-                                palette.assistant_bg,
-                                palette.assistant_bg,
-                                palette.assistant_bg,
-                                egui::Stroke::new(1.0, palette.assistant_border),
+                                palette.assistant_border,
+                                &c,
                             ),
                         );
                     } else {
@@ -641,9 +629,9 @@ impl CCslipsApp {
                         },
                     );
 
-                    if crate::ui::theme::chamfered_cta_button(
+                    if crate::ui::theme::bastion::controls::chamfered_cta_button(
                         ui,
-                        palette,
+                        palette.citadel.as_ref(),
                         "Send",
                         egui::vec2(send_w, 44.0),
                         can_send,
@@ -882,7 +870,7 @@ mod tests {
                                     assistant_border: citadel.line_gold_dim,
                                     panel_bg: citadel.sidebar_grad[0],
                                     subtle_bg: citadel.input_bg,
-                                    err: citadel.accent_crimson,
+                                    err: citadel.button_primary_grad[0],
                                     succ: citadel.accent_success,
                                     info: citadel.decor_blue_accent,
                                     warn: citadel.line_gold_bright,
@@ -902,13 +890,14 @@ mod tests {
                                     ui.allocate_ui(egui::vec2(left_w, 44.0), |ui| {
                                         ui.label("controls");
                                     });
-                                    let _ = crate::ui::theme::chamfered_cta_button(
-                                        ui,
-                                        &palette,
-                                        "Send",
-                                        egui::vec2(send_w, 44.0),
-                                        true,
-                                    );
+                                    let _ =
+                                        crate::ui::theme::bastion::controls::chamfered_cta_button(
+                                            ui,
+                                            palette.citadel.as_ref(),
+                                            "Send",
+                                            egui::vec2(send_w, 44.0),
+                                            true,
+                                        );
                                 });
                             });
                     },

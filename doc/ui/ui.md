@@ -24,7 +24,8 @@ Detailed design reference for Charcoal Slips (`ccslips`) panels, floating window
 | File | Responsibility |
 | --- | --- |
 | `src/ui/mod.rs` | Module exports (`markdown`, `math`, `panels`, `theme`, `toolbar`, `windows`). |
-| `src/ui/theme.rs` | `ResolvedCitadel`, `UiPalette`, chamfer geometry, gradient meshes, `lerp_color`, `active_file_row_shape`, `paint_concentric_moat_frame`, `constellation_shapes`/`paint_constellation_field`/`paint_constellation_slot`, `chamfered_cta_button`, `themed_checkbox`, `pill_badge`/`pill_badge_filled`/`pill_badge_tip`, `format_duration_ms`, and startup system Unicode fallback font loader (`install_system_fallback_font`, zero bundled TTFs). |
+| `src/ui/theme/mod.rs` | Theme-agnostic `UiPalette`, `pill_badge`/`pill_badge_filled`/`pill_badge_tip`, `format_duration_ms`, startup system Unicode fallback font loader (`install_system_fallback_font`, zero bundled TTFs), and re-exports `bastion::{ConstellationSlot, ResolvedCitadel}`. |
+| `src/ui/theme/bastion/` (`mod.rs`, `load_theme.rs`, `controls.rs`, `toolbar.rs`, `panels.rs`, `chat.rs`, `windows.rs`, `popups.rs`, `*.png`) | Modular **Gilded Bastion Dark** implementation: `ResolvedCitadel`, `apply_visuals()`, shared chamfer/gradient primitives, 8 embedded decorative PNGs (`constellation_*.png` + `modal_crest.png`), CTAs/checkboxes/toggles, toolbar/panel/chat/window/popup painters. |
 | `src/ui/toolbar.rs` | Full-width `TopBottomPanel` consolidating `Settings`, file actions (`📄+`, `📁+`, `🗑`), async `Build` CTA and status, named theme toggle (`🌙 Bastion` / `☀ Light`), UI zoom (`🔍-`/`🔍+`), AI Grammar action, PDF controls, and right-aligned `❓ Help`. |
 | `src/ui/panels/mod.rs` | Shared `render_collapsible_side_panel()` chrome, `PanelSide`, `FoldStripButton` (`32px` folded icon strip), `cycle_match_index()`, and `render_match_navigator()`. |
 | `src/ui/panels/left.rs` | Collapsible workspace directory tree (`render_dir_tree`), gold-washed active file row, and context menus (auto-opening `.md` in General Panel or routing to split Editor). |
@@ -37,7 +38,7 @@ Detailed design reference for Charcoal Slips (`ccslips`) panels, floating window
 | `src/ui/panels/tabs/ai_chat/cards.rs` | `You` and `Assistant` chamfered cards, status pills (`Done` using `pill_badge_filled` in verdigris sage), collapsible thinking boxes (4–5 line tail preview), live retry notices, sub-agent progress cards, word-level diff rendering, and `Steps & Debug Details`. |
 | `src/ui/panels/tabs/markdown_view.rs` | General Panel Markdown tab state/rendering (prefers live in-memory buffer over disk). |
 | `src/ui/panels/tabs/perf.rs` | Live `RightTab::Perf` profiler metrics and controls (`doc/perf.md`). |
-| `src/ui/windows/mod.rs` | `floating_window()` helper (constrained to `ctx.screen_rect()`, collapsible disabled, resizable enabled) and `with_window_constellation()` shared modal backdrop (vertical keep gradient, faint constellation linework, inner hairline, centered Venetian crimson trapezoid crest). |
+| `src/ui/windows/mod.rs` | Theme-agnostic `floating_window()` helper (constrained to `ctx.screen_rect()`, collapsible disabled, resizable enabled). |
 | `src/ui/windows/settings.rs` | Elevated `Settings` window (`Build`, `Editor`, `AI`, `UI`, `Raw JSON`) with flat `Config:` bar, top-chamfered section tabs on a dark-gold baseline, live `Panel Widths` reset logic, steel-blue checked checkboxes (`themed_checkbox`), and expandable AI system prompt previews. |
 | `src/ui/windows/tools.rs` | Floating `🛠 AI Tools & System Prompts` inspector showing unified tools, `ToolScope`, and compiled main-agent guidelines. |
 | `src/ui/windows/context.rs` | Floating `Context & Compression` window with painted 2D token cell grid (`16×8`), category breakdown, and hybrid compression controls. |
@@ -46,11 +47,11 @@ Detailed design reference for Charcoal Slips (`ccslips`) panels, floating window
 | `src/ui/markdown.rs` | Lightweight `LayoutJob` Markdown renderer: `#`–`######`, fenced code blocks with `2px` accent left bar, nested blockquotes (`MAX_QUOTE_DEPTH = 6`), nested unordered/ordered/task lists with vector bullets, GFM pipe tables (with `<br>` lists, escaped pipes, and horizontal scroll fallback), gradient horizontal rules, and inline `**bold**`/`*italic*`/`` `code` ``/`~~strike~~`/`$...$` spans. |
 | `src/ui/math.rs` | 2D inline and display LaTeX math layout (`\frac`, `\sqrt`, subscripts/superscripts, style wrappers). |
 
-## 3. Shared Chrome & Theme Utilities (`src/ui/theme.rs`)
+## 3. Shared Chrome & Theme Utilities (`src/ui/theme/`)
 
 - **Palette Resolution:** `UiPalette::from_app()` parses the active theme's `terminal` semantic colors plus `citadel` (defaulting to `CitadelTheme::gilded_bastion()` when `dark_mode` is `true` and `citadel` is omitted). `UiPalette::markdown_style(font_size)` derives a complete `MarkdownStyle` for either dark or light mode.
 - **Mesh & Polygon Primitives:** `chamfered_points()` (8-vertex clamped 45° octagon) and `top_chamfered_points_asym()` (6-vertex flat-bottom tab chip with independent top-left/top-right chamfers) back `chamfered_gradient_shape()`, `paint_vertical_gradient()`, `paint_horizontal_3stop_gradient()`, and `paint_concentric_moat_frame()`.
-- **Behind-Content Constellation Slots:** `constellation_shapes()` produces pure `Vec<egui::Shape>` guaranteed to lie inside `rect` by convexity. Callers either paint immediately (`paint_constellation_field`) or reserve a `ShapeIdx` before emitting widgets and populate it after layout (`paint_constellation_slot`), ensuring constellation lines never cover text inside floating windows, autocomplete popups, or hover cards.
+- **Behind-Content Constellation Slots:** `ThemeAssets::constellation_shape()` produces a single UV-cropped `egui::Shape::Mesh` quad guaranteed to stay inside `rect`. Callers either paint immediately (`draw_constellation`) or reserve a `ShapeIdx` before emitting widgets and populate it after layout (`draw_constellation_slot`), ensuring constellation PNGs never cover text inside floating windows, autocomplete popups, or hover cards.
 - **Shared Controls & Badges:** `chamfered_cta_button()` uses `ui.spacing().button_padding` so CTA buttons match `egui::Button` width invariants (`Send` never overflows the AI Chat row). `pill_badge_filled()` is shared by `pill_badge()` and `pill_badge_tip()` (and directly by the `Done` badge for explicit sage background fill).
 - **System Symbol Fallback Font:** `install_system_fallback_font()` appends one installed system font containing `U+2192` (`→`) behind both `Proportional` and `Monospace` default families via `fc-list`/`fc-match` (Linux), system math/symbol fonts (macOS), or `WINDIR\Fonts` (Windows) without bundling TTF files.
 
@@ -67,12 +68,13 @@ These invariants prevent frame-by-frame width drift and visual clipping under `e
 
 ## 5. Popup Overlays (`src/autocomplete/`)
 
-- **Two-Panel Autocomplete Popup (`src/autocomplete/mod.rs`):** `autocomplete_list_popup` (compact kind/display rows, max height `260px`) sits next to `autocomplete_detail_popup` (structured BibTeX/macro/label detail card, max height `300px`). Both allocate a background `ShapeIdx` inside `egui::Frame::popup` and paint faint constellation linework via `paint_constellation_slot()`.
-- **LaTeX Hover Card (`src/autocomplete/editor_overlay.rs`):** Non-interactive `latex_hover_card` tooltip showing definition/reference sites with the same behind-content `paint_constellation_slot()` pattern.
+- **Two-Panel Autocomplete Popup (`src/autocomplete/mod.rs`):** `autocomplete_list_popup` (compact kind/display rows, max height `260px`) sits next to `autocomplete_detail_popup` (structured BibTeX/macro/label detail card, max height `300px`). Both allocate a background `ShapeIdx` inside `egui::Frame::popup` and paint `ThemeAssets::draw_constellation_slot()` clipped strictly to `ui.min_rect()`.
+- **LaTeX Hover Card (`src/autocomplete/editor_overlay.rs`):** Non-interactive `latex_hover_card` tooltip showing definition/reference sites with the same behind-content `ThemeAssets::draw_constellation_slot()` pattern clipped to `ui.min_rect()`.
 
 ## 6. UI Regression Tests
 
-- `ui::theme::tests::gilded_bastion_palette_parses_without_fallback_and_clamps_chamfers` — checks all `CitadelTheme::gilded_bastion()` hex strings parse cleanly, constellation density increases monotonically sparse→dense, and chamfer helpers clamp on tiny rects.
+- `ui::theme::bastion::load_theme::tests::all_embedded_bastion_pngs_decode_with_alpha_and_expected_sizes` & `theme_assets_cache_per_context_and_clip_quads` — verify all 8 embedded PNGs decode with true alpha at expected sizes, cache per `egui::Context`, and clip UVs cleanly.
+- `ui::theme::bastion::tests::gilded_bastion_palette_parses_without_fallback_and_clamps_chamfers` — checks all `CitadelTheme::gilded_bastion()` hex strings parse cleanly and chamfer helpers clamp on tiny rects.
 - `ui::theme::tests::fallback_font_definitions_append_after_defaults` & `read_candidate_font_rejects_non_ttf_and_missing_paths` — verify system symbol fallback installation.
 - `ui::panels::tests::folded_and_expanded_panels_never_overlap` — verifies all open/folded combinations remain disjoint with stable widths under Gilded Bastion Dark.
 - `ui::panels::tabs::ai_chat::tests::ai_chat_controls_width_stays_stable_under_citadel` — runs 20 frames confirming `right_panel` width never drifts under `chamfered_cta_button`.

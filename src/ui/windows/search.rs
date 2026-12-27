@@ -45,10 +45,9 @@ impl CCslipsApp {
             .min_width(360.0)
             .open(&mut is_open)
             .show(ctx, |ui| {
-                crate::ui::windows::with_window_constellation(
+                crate::ui::theme::bastion::windows::with_window_backdrop(
                     ui,
                     citadel.as_ref(),
-                    0x4649_4E44_5245_000C,
                     |ui| {
                         // --- Find Input Row ---
                         ui.horizontal(|ui| {
@@ -148,7 +147,7 @@ impl CCslipsApp {
                                 self.jump_to_current_match();
                             }
 
-                            if crate::ui::theme::themed_checkbox(
+                            if crate::ui::theme::bastion::controls::themed_checkbox(
                                 ui,
                                 &mut self.search_state.search_all_files,
                                 "All Files",

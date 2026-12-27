@@ -132,16 +132,12 @@ impl CCslipsApp {
                 });
                 if let (Some(c), Some(slot)) = (palette.citadel, baseline_slot) {
                     // Extend the baseline flush to the inner 90° square boundary on both sides.
-                    let r = ui.max_rect();
-                    let left_x = r.left() - 5.0 - 0.5;
-                    let right_x = r.right() + 4.0 + 0.5;
-                    let y = tab_resp.response.rect.bottom() - 0.5;
-                    ui.painter().set(
+                    crate::ui::theme::bastion::panels::paint_central_tab_bar_baseline(
+                        ui.painter(),
                         slot,
-                        egui::Shape::line_segment(
-                            [egui::pos2(left_x, y), egui::pos2(right_x, y)],
-                            egui::Stroke::new(1.0, crate::ui::theme::bastion_inner_gold(&c)),
-                        ),
+                        ui.max_rect(),
+                        tab_resp.response.rect.bottom() - 0.5,
+                        &c,
                     );
                 }
             });
@@ -167,21 +163,11 @@ impl CCslipsApp {
                 let outer_rect = ui
                     .max_rect()
                     .expand(c.outer_border_px + c.moat_trench_px + c.inner_border_px);
-                crate::ui::theme::paint_vertical_gradient(
+                crate::ui::theme::bastion::panels::paint_central_backdrop(
+                    ctx,
                     ui.painter(),
                     ui.max_rect(),
-                    c.citadel_grad[0],
-                    c.citadel_grad[1],
-                );
-                crate::ui::theme::paint_constellation_field(
-                    ui.painter(),
-                    ui.max_rect(),
-                    c.decor_blue_line,
-                    c.decor_blue_accent,
-                    c.constellation_opacity * 0.30,
-                    0x4345_4E54_5241_0006,
-                    crate::ui::theme::ConstellationGradient::OuterCorners,
-                    18,
+                    &c,
                 );
                 (c, outer_rect)
             });
@@ -275,7 +261,7 @@ impl CCslipsApp {
 
             // Paint the concentric bastion wall last so inner tab/editor fills never cover it.
             if let Some((c, outer_rect)) = panel_outer_rect {
-                crate::ui::theme::paint_concentric_moat_frame(
+                crate::ui::theme::bastion::panels::paint_concentric_moat_frame(
                     ui.painter(),
                     outer_rect,
                     &c,

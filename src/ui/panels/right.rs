@@ -101,19 +101,10 @@ impl CCslipsApp {
                     let resp = ui.add(egui::Button::new(text).frame(false));
                     if is_sel && let Some(c) = palette.citadel {
                         // Paint the active tab accent without adding extra horizontal chip padding.
-                        let r = resp.rect.expand2(egui::vec2(2.0, 1.0));
-                        // Soften the active tab top edge halfway between sidebar fill and gold.
-                        let tab_top_edge = crate::ui::theme::lerp_color(
-                            c.sidebar_grad[0],
-                            c.line_gold_primary,
-                            0.45,
-                        );
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(r.left(), r.top()),
-                                egui::pos2(r.right(), r.top()),
-                            ],
-                            egui::Stroke::new(2.0, tab_top_edge),
+                        crate::ui::theme::bastion::panels::paint_right_tab_accent(
+                            ui.painter(),
+                            resp.rect,
+                            &c,
                         );
                     }
                     if resp.clicked() {

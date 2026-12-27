@@ -12,9 +12,9 @@ pub mod pdf;
 pub mod right;
 pub mod tabs;
 
-use crate::ui::theme::{
-    ConstellationGradient, ResolvedCitadel, paint_constellation_field, paint_vertical_gradient,
-};
+use crate::ui::theme::ResolvedCitadel;
+use crate::ui::theme::bastion::paint_vertical_gradient;
+use crate::ui::theme::bastion::panels::{paint_panel_backdrop, paint_panel_tab_baseline};
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -99,47 +99,7 @@ pub fn render_collapsible_side_panel(
                     egui::pos2(panel_rect.left() + gap, panel_rect.top() + gap),
                     egui::pos2(panel_rect.right() - gap, panel_rect.bottom() - gap),
                 );
-                if concentric_frame {
-                    paint_vertical_gradient(ui.painter(), r, c.citadel_grad[0], c.citadel_grad[1]);
-                    paint_constellation_field(
-                        ui.painter(),
-                        r,
-                        c.decor_blue_line,
-                        c.decor_blue_accent,
-                        c.constellation_opacity * 0.35,
-                        0x4745_4E50_414E_0005,
-                        ConstellationGradient::OuterCorners,
-                        20,
-                    );
-                    crate::ui::theme::paint_concentric_moat_frame(
-                        ui.painter(),
-                        r,
-                        c,
-                        c.chamfer_pane_px,
-                    );
-                } else {
-                    paint_vertical_gradient(ui.painter(), r, c.sidebar_grad[0], c.sidebar_grad[1]);
-                    let seed = if side == PanelSide::Left {
-                        0x574F_524B_5350_0003
-                    } else {
-                        0x5349_4445_5249_0004
-                    };
-                    paint_constellation_field(
-                        ui.painter(),
-                        r,
-                        c.decor_blue_line,
-                        c.decor_blue_accent,
-                        c.constellation_opacity * 0.42,
-                        seed,
-                        ConstellationGradient::TopToBottom,
-                        16,
-                    );
-                    ui.painter().rect_stroke(
-                        r,
-                        0.0,
-                        egui::Stroke::new(c.outer_border_px, c.line_control),
-                    );
-                }
+                paint_panel_backdrop(ctx, ui.painter(), r, c, concentric_frame);
                 r
             } else {
                 panel_rect
@@ -194,18 +154,12 @@ pub fn render_collapsible_side_panel(
                 if let (Some(c), Some(slot)) = (citadel, baseline_slot) {
                     // Seat interlocking active tabs flush onto a baseline meeting the inner curtain wall.
                     // Allocate the full `available_width()` like `ui.separator()` so panel width never shrinks.
-                    let inner_rect =
-                        visual_rect.shrink(0.5 + crate::ui::theme::concentric_inner_inset(c));
-                    let y = header_resp.response.rect.bottom() - 0.5;
-                    ui.painter().set(
+                    paint_panel_tab_baseline(
+                        ui.painter(),
                         slot,
-                        egui::Shape::line_segment(
-                            [
-                                egui::pos2(inner_rect.left(), y),
-                                egui::pos2(inner_rect.right(), y),
-                            ],
-                            egui::Stroke::new(1.0, crate::ui::theme::bastion_inner_gold(c)),
-                        ),
+                        visual_rect,
+                        header_resp.response.rect.bottom() - 0.5,
+                        c,
                     );
                     let _ = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 4.0),

@@ -83,8 +83,10 @@ pub fn render_dir_tree(
                         resp.rect.bottom() + 1.0,
                     ),
                 );
-                ui.painter()
-                    .set(bg_idx, crate::ui::theme::active_file_row_shape(row_rect, c));
+                ui.painter().set(
+                    bg_idx,
+                    crate::ui::theme::bastion::panels::active_file_row_shape(row_rect, c),
+                );
                 resp
             } else {
                 ui.selectable_label(is_selected, format!("📄 {}", name))
