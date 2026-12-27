@@ -10,13 +10,15 @@ use crate::CCslipsApp;
 use crate::config::{AutocompleteEntry, parse_hex};
 use crate::editor::VirtualEditorOutput;
 use crate::fileops::workspace::relative_workspace_path;
-use crate::fileops::{FileEvent, FileOpHook, collect_workspace_files};
+use crate::fileops::{FileEvent, FileEventKind, FileOpHook, collect_workspace_files};
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use crate::text_diff::{contains_ci_ascii, truncate_chars};
 use bib::BibIndex;
 use eframe::egui;
 use latex_index::{LatexWorkspaceIndex, MacroDef, SymbolKind, SymbolLocation};
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::fs;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -89,6 +91,12 @@ impl CachedKey {
         let lower = raw.to_lowercase();
         Self { raw, lower }
     }
+}
+
+fn build_cached_keys<'a>(keys: impl Iterator<Item = &'a String>) -> Vec<CachedKey> {
+    let mut out: Vec<CachedKey> = keys.cloned().map(CachedKey::new).collect();
+    out.sort_by(|a, b| a.lower.cmp(&b.lower));
+    out
 }
 
 /// Pre-lowercased workspace relative path stored in [`WorkspaceIntelState`] for fast `\input`/`\includegraphics` ranking.
@@ -164,29 +172,24 @@ impl WorkspaceIntelState {
         self.workspace_scan_needed = false;
         self.scan_generation = self.scan_generation.saturating_add(1);
         let gen_id = self.scan_generation;
+        let seeded_macros: HashSet<String> = self
+            .auto_scan
+            .by_trigger
+            .keys()
+            .filter_map(|k| k.strip_prefix('\\'))
+            .map(str::to_owned)
+            .collect();
         let (tx, rx) = channel();
         self.rx_scan = Some(rx);
         let ctx_clone = ctx.clone();
 
         thread::spawn(move || {
             let bib_index = BibIndex::scan_workspace(&working_dir, &bib_dir);
-            let latex_index = LatexWorkspaceIndex::scan_workspace(&working_dir);
+            let (latex_index, _stats) =
+                LatexWorkspaceIndex::scan_workspace_with_seed(&working_dir, &seeded_macros);
 
-            let mut bib_keys: Vec<CachedKey> = bib_index
-                .entries
-                .keys()
-                .cloned()
-                .map(CachedKey::new)
-                .collect();
-            bib_keys.sort_by(|a, b| a.lower.cmp(&b.lower));
-
-            let mut label_keys: Vec<CachedKey> = latex_index
-                .labels
-                .keys()
-                .cloned()
-                .map(CachedKey::new)
-                .collect();
-            label_keys.sort_by(|a, b| a.lower.cmp(&b.lower));
+            let bib_keys = build_cached_keys(bib_index.entries.keys());
+            let label_keys = build_cached_keys(latex_index.labels.keys());
 
             let workspace_files: Vec<CachedWorkspaceFile> = get_file_suggestions(&working_dir, "")
                 .into_iter()
@@ -203,6 +206,41 @@ impl WorkspaceIntelState {
             });
             ctx_clone.request_repaint();
         });
+    }
+
+    /// Incrementally handles a saved file, avoiding full workspace scans for ordinary edits.
+    ///
+    /// - `.tex`/`.sty`/`.cls`: re-parses only `path` and updates `label_keys` in place; schedules
+    ///   a background workspace scan only if the file's defined macro names changed (so Pass 2
+    ///   updates cross-file usages).
+    /// - `.bib`: schedules a background workspace scan.
+    /// - Any other extension: no-op.
+    pub fn handle_saved_file(&mut self, path: &Path) {
+        if !self.hydrated {
+            self.request_workspace_scan();
+            return;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return;
+        };
+        if ext.eq_ignore_ascii_case("bib") {
+            self.request_workspace_scan();
+            return;
+        }
+        if ext.eq_ignore_ascii_case("tex")
+            || ext.eq_ignore_ascii_case("sty")
+            || ext.eq_ignore_ascii_case("cls")
+        {
+            let Ok(content) = fs::read_to_string(path) else {
+                self.request_workspace_scan();
+                return;
+            };
+            let macros_changed = self.latex_index.reindex_single_file(path, &content);
+            self.label_keys = build_cached_keys(self.latex_index.labels.keys());
+            if macros_changed {
+                self.request_workspace_scan();
+            }
+        }
     }
 
     /// Polls background workspace scan completion without running regex work on the UI thread.
@@ -232,7 +270,13 @@ impl WorkspaceIntelState {
 }
 
 impl FileOpHook for WorkspaceIntelState {
-    fn on_file_event(&mut self, _event: &FileEvent<'_>) {
+    fn on_file_event(&mut self, event: &FileEvent<'_>) {
+        if event.kind == FileEventKind::Saved
+            && let Some(path) = event.path
+        {
+            self.handle_saved_file(path);
+            return;
+        }
         self.request_workspace_scan();
     }
 }
@@ -1377,5 +1421,77 @@ mod tests {
             editor.flat_text(),
             r"\cite{jimenez24:swe-bench, zhou24:web-arena}"
         );
+    }
+
+    #[test]
+    fn saved_event_avoids_full_scan_until_macro_defs_or_bib_change() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let tex_path = tmp.path().join("main.tex");
+        let bib_path = tmp.path().join("refs.bib");
+        let md_path = tmp.path().join("notes.md");
+
+        fs::write(&bib_path, "@article{a25, title={A}, year={2025}}\n").unwrap();
+        fs::write(&md_path, "# Notes\n").unwrap();
+        fs::write(
+            &tex_path,
+            "\\newcommand{\\sys}{Leaf}\n\\label{sec:a}\nUse \\sys.\n",
+        )
+        .unwrap();
+
+        let latex_index = LatexWorkspaceIndex::scan_workspace(tmp.path());
+        let label_keys = build_cached_keys(latex_index.labels.keys());
+        let mut intel = WorkspaceIntelState {
+            bib_index: BibIndex::scan_workspace(tmp.path(), "."),
+            latex_index,
+            label_keys,
+            hydrated: true,
+            workspace_scan_needed: false,
+            ..WorkspaceIntelState::default()
+        };
+
+        // Non-LaTeX save is a no-op.
+        intel.on_file_event(&FileEvent {
+            kind: FileEventKind::Saved,
+            path: Some(&md_path),
+            working_dir: tmp.path(),
+        });
+        assert!(!intel.workspace_scan_needed);
+
+        // Ordinary `.tex` edit updates labels and macro usages without scheduling a full scan.
+        fs::write(
+            &tex_path,
+            "\\newcommand{\\sys}{Leaf}\n\\label{sec:a}\n\\label{sec:b}\nUse \\sys and \\sys.\n",
+        )
+        .unwrap();
+        intel.on_file_event(&FileEvent {
+            kind: FileEventKind::Saved,
+            path: Some(&tex_path),
+            working_dir: tmp.path(),
+        });
+        assert!(!intel.workspace_scan_needed);
+        assert!(intel.label_keys.iter().any(|k| k.raw == "sec:b"));
+        assert_eq!(intel.latex_index.ref_count(SymbolKind::Macro, "sys"), 2);
+
+        // Macro definition change schedules a full scan so Pass 2 updates cross-file usages.
+        fs::write(
+            &tex_path,
+            "\\newcommand{\\sys}{Leaf}\n\\newcommand{\\newmac}{N}\nUse \\sys.\n",
+        )
+        .unwrap();
+        intel.on_file_event(&FileEvent {
+            kind: FileEventKind::Saved,
+            path: Some(&tex_path),
+            working_dir: tmp.path(),
+        });
+        assert!(intel.workspace_scan_needed);
+
+        // Saving `.bib` schedules a full scan.
+        intel.workspace_scan_needed = false;
+        intel.on_file_event(&FileEvent {
+            kind: FileEventKind::Saved,
+            path: Some(&bib_path),
+            working_dir: tmp.path(),
+        });
+        assert!(intel.workspace_scan_needed);
     }
 }

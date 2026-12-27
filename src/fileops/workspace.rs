@@ -102,9 +102,24 @@ pub fn is_searchable_workspace_file(
         })
 }
 
+/// Canonicalizes `working_dir` at most once when any path in `paths` lacks a direct prefix match.
+pub(crate) fn canonical_wd_if_needed<'a>(
+    working_dir: &Path,
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> Option<PathBuf> {
+    if paths
+        .into_iter()
+        .any(|p| p.strip_prefix(working_dir).is_err())
+    {
+        fs::canonicalize(working_dir).ok()
+    } else {
+        None
+    }
+}
+
 /// Normalizes `path` relative to `working_dir`, using pre-canonicalized `canon_wd`
 /// to avoid redundant `fs::canonicalize(working_dir)` syscalls during batch sorting.
-fn relative_workspace_path_with_canon(
+pub(crate) fn relative_workspace_path_with_canon(
     working_dir: &Path,
     canon_wd: Option<&Path>,
     path: &Path,
@@ -134,7 +149,7 @@ pub fn relative_workspace_path(working_dir: &Path, path: &Path) -> PathBuf {
 }
 
 /// Computes the hierarchical tier from an already-normalized relative path.
-fn tier_from_relative_path(rel: &Path) -> u8 {
+pub(crate) fn tier_from_relative_path(rel: &Path) -> u8 {
     let mut comps = rel.components();
     match (comps.next(), comps.next()) {
         (Some(std::path::Component::Normal(first)), Some(_)) => {
@@ -163,12 +178,7 @@ pub fn workspace_tier(working_dir: &Path, path: &Path) -> u8 {
 /// Uses `sort_by_cached_key` and canonicalizes `working_dir` once so each path is
 /// normalized once (O(N)) rather than on every comparator call (O(N log N)).
 pub fn sort_paths_by_workspace_priority(working_dir: &Path, paths: &mut [PathBuf]) {
-    let need_canon = paths.iter().any(|p| p.strip_prefix(working_dir).is_err());
-    let canon_wd = if need_canon {
-        fs::canonicalize(working_dir).ok()
-    } else {
-        None
-    };
+    let canon_wd = canonical_wd_if_needed(working_dir, paths.iter().map(PathBuf::as_path));
     paths.sort_by_cached_key(|p| {
         let rel = relative_workspace_path_with_canon(working_dir, canon_wd.as_deref(), p);
         let tier = tier_from_relative_path(&rel);

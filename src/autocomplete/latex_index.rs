@@ -3,12 +3,16 @@
 //!
 //! Feeds autocomplete details, Go-to-Definition (`Ctrl+Enter`), and definition hover cards.
 
-use crate::fileops::{collect_workspace_files, relative_workspace_path, workspace_tier};
+use crate::fileops::collect_workspace_files;
+use crate::fileops::workspace::{
+    canonical_wd_if_needed, relative_workspace_path_with_canon, tier_from_relative_path,
+};
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Instant;
 
 /// Category of an indexed LaTeX symbol token inside an editor buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -134,7 +138,6 @@ struct CompiledPatterns {
     acro_use: Regex,
     env: Regex,
     caption: Regex,
-    macro_call: Regex,
 }
 
 fn patterns() -> &'static CompiledPatterns {
@@ -154,8 +157,98 @@ fn patterns() -> &'static CompiledPatterns {
         env: Regex::new(r"\\(begin|end)\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?)\}")
             .unwrap(),
         caption: Regex::new(r"\\caption(?:\[[^\]]*\])?\{([^}]+)\}").unwrap(),
-        macro_call: Regex::new(r"\\([a-zA-Z]+)\b").unwrap(),
     })
+}
+
+/// Disjoint phase timings and Pass 2 status from [`LatexWorkspaceIndex::scan_workspace_with_seed`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanStats {
+    pub pass1_ms: u128,
+    pub pass2_ms: u128,
+    pub pass2_skipped: bool,
+    pub new_macro_count: usize,
+    pub removed_macro_count: usize,
+}
+
+fn is_tex_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tex"))
+}
+
+/// Scans `content` for `\name` control words matching `is_target` using an ASCII byte scanner
+/// (skipping escaped `\\name`, unescaped `%` comments, and macro definition spans) and appends
+/// usage counts, reference locations, and token spans to `pdata`. Returns the number of hits added.
+fn collect_macro_calls_in_file(
+    path: &Path,
+    content: &str,
+    pdata: &mut FileSymbolData,
+    is_target: impl Fn(&str) -> bool,
+) -> usize {
+    let mut hits = 0usize;
+    let mut line_char_offset = 0usize;
+    for (line_idx, raw_line_full) in content.split_inclusive('\n').enumerate() {
+        let raw_line = raw_line_full.trim_end_matches(['\r', '\n']);
+        let line_1based = (line_idx + 1) as u32;
+        let raw_chars = raw_line_full.chars().count();
+        let code_line = strip_tex_comment(raw_line);
+        if !code_line.trim().is_empty() {
+            let bytes = code_line.as_bytes();
+            let mut snippet: Option<String> = None;
+            let mut i = 0usize;
+            let mut last_byte = 0usize;
+            let mut last_chars = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    let start = i + 1;
+                    let mut end = start;
+                    while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+                        end += 1;
+                    }
+                    if end > start && !is_escaped_byte(bytes, i) {
+                        let name = &code_line[start..end];
+                        if is_target(name) {
+                            last_chars += code_line[last_byte..i].chars().count();
+                            last_byte = i;
+                            let c_start = line_char_offset + last_chars;
+                            // `\` and `[a-zA-Z]+` are single-byte ASCII characters.
+                            let c_end = c_start + (end - i);
+                            if !pdata.is_in_macro_def(c_start) {
+                                hits += 1;
+                                let key = (SymbolKind::Macro, name.to_string());
+                                *pdata.ref_counts.entry(key.clone()).or_insert(0) += 1;
+                                pdata
+                                    .ref_locations
+                                    .entry(key)
+                                    .or_default()
+                                    .push(RefLocation {
+                                        file: path.to_path_buf(),
+                                        line: line_1based,
+                                        char_start: c_start,
+                                        snippet: snippet
+                                            .get_or_insert_with(|| trim_snippet(code_line))
+                                            .clone(),
+                                    });
+                                pdata.tokens.push(TokenSpan {
+                                    kind: SymbolKind::Macro,
+                                    is_definition: false,
+                                    key: name.to_string(),
+                                    line: line_1based,
+                                    char_start: c_start,
+                                    char_end: c_end,
+                                });
+                            }
+                        }
+                    }
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        line_char_offset += raw_chars;
+    }
+    hits
 }
 
 /// Aggregated LaTeX workspace symbol index.
@@ -174,97 +267,161 @@ pub struct LatexWorkspaceIndex {
 impl LatexWorkspaceIndex {
     /// Scans all workspace `.tex`, `.sty`, and `.cls` files (safe to run on a background thread).
     pub fn scan_workspace(working_dir: &Path) -> Self {
+        Self::scan_workspace_with_seed(working_dir, &HashSet::new()).0
+    }
+
+    /// Scans all workspace `.tex`, `.sty`, and `.cls` files while seeding Pass 1 usage collection
+    /// with cached macro names (without leading `\`).
+    ///
+    /// Pass 2 runs only for brand-new macro definitions absent from `seeded_macros`, skipping
+    /// Pass 2 completely when no new macro appears. Removed seeded macros are pruned before
+    /// rebuilding lookup tables once. `pass1_ms` and `pass2_ms` measure disjoint intervals.
+    pub fn scan_workspace_with_seed(
+        working_dir: &Path,
+        seeded_macros: &HashSet<String>,
+    ) -> (Self, ScanStats) {
         let mut index = Self {
             working_dir: working_dir.to_path_buf(),
             ..Self::default()
         };
+        let mut stats = ScanStats::default();
         let mut tex_contents: Vec<(PathBuf, String)> = Vec::new();
+        let mut dirty_token_files: HashSet<PathBuf> = HashSet::new();
+        let has_seed = !seeded_macros.is_empty();
 
+        let t_pass1 = Instant::now();
         for path in collect_workspace_files(working_dir, Some(&["tex", "sty", "cls"]), &[]) {
             let Ok(content) = fs::read_to_string(&path) else {
                 continue;
             };
-            let is_tex = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("tex"));
-
-            let data = parse_single_tex_file(&path, &content);
+            let is_tex = is_tex_path(&path);
+            let mut data = parse_single_tex_file(&path, &content);
+            if is_tex
+                && has_seed
+                && collect_macro_calls_in_file(&path, &content, &mut data, |name| {
+                    seeded_macros.contains(name)
+                }) > 0
+            {
+                dirty_token_files.insert(path.clone());
+            }
             index.per_file.insert(path.clone(), data);
             if is_tex {
                 tex_contents.push((path, content));
             }
         }
-        index.rebuild_lookups();
+        stats.pass1_ms = t_pass1.elapsed().as_millis();
 
-        // Index usage locations ONLY for custom defined workspace macros across `.tex` files.
-        if !index.macros.is_empty() {
-            let re = patterns();
-            for (path, content) in tex_contents {
-                let mut line_char_offset = 0usize;
-                for (line_idx, raw_line_full) in content.split_inclusive('\n').enumerate() {
-                    let raw_line = raw_line_full.trim_end_matches(['\r', '\n']);
-                    let line_1based = (line_idx + 1) as u32;
-                    let raw_chars = raw_line_full.chars().count();
-                    let code_line = strip_tex_comment(raw_line);
-                    if !code_line.trim().is_empty() {
-                        let mut snippet: Option<String> = None;
-                        for cap in re.macro_call.captures_iter(code_line) {
-                            let full = cap.get(0).unwrap();
-                            let name = &cap[1];
-                            if index.macros.contains_key(name) {
-                                let c_start =
-                                    line_char_offset + code_line[..full.start()].chars().count();
-                                let c_end =
-                                    line_char_offset + code_line[..full.end()].chars().count();
-                                if let Some(pdata) = index.per_file.get_mut(&path)
-                                    && !pdata.is_in_macro_def(c_start)
-                                {
-                                    *pdata
-                                        .ref_counts
-                                        .entry((SymbolKind::Macro, name.to_string()))
-                                        .or_insert(0) += 1;
-                                    pdata
-                                        .ref_locations
-                                        .entry((SymbolKind::Macro, name.to_string()))
-                                        .or_default()
-                                        .push(RefLocation {
-                                            file: path.clone(),
-                                            line: line_1based,
-                                            char_start: c_start,
-                                            snippet: snippet
-                                                .get_or_insert_with(|| trim_snippet(code_line))
-                                                .clone(),
-                                        });
-                                    pdata.tokens.push(TokenSpan {
-                                        kind: SymbolKind::Macro,
-                                        is_definition: false,
-                                        key: name.to_string(),
-                                        line: line_1based,
-                                        char_start: c_start,
-                                        char_end: c_end,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    line_char_offset += raw_chars;
+        let defined_macros: HashSet<String> = index
+            .per_file
+            .values()
+            .flat_map(|d| d.macros.iter().map(|m| m.name.clone()))
+            .collect();
+        // Keep `new_macros` strictly disjoint from `seeded_macros` so Pass 2 never double-counts.
+        let new_macros: HashSet<&str> = defined_macros
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !seeded_macros.contains(*name))
+            .collect();
+        let removed_macros: HashSet<&str> = seeded_macros
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !defined_macros.contains(*name))
+            .collect();
+        stats.new_macro_count = new_macros.len();
+        stats.removed_macro_count = removed_macros.len();
+
+        if !new_macros.is_empty() && !tex_contents.is_empty() {
+            let t_pass2 = Instant::now();
+            for (path, content) in &tex_contents {
+                if let Some(pdata) = index.per_file.get_mut(path)
+                    && collect_macro_calls_in_file(path, content, pdata, |name| {
+                        new_macros.contains(name)
+                    }) > 0
+                {
+                    dirty_token_files.insert(path.clone());
                 }
             }
-            for pdata in index.per_file.values_mut() {
-                pdata.finalize_tokens();
-            }
-            index.rebuild_lookups();
+            stats.pass2_ms = t_pass2.elapsed().as_millis();
+        } else {
+            stats.pass2_skipped = true;
         }
 
-        index
+        if !removed_macros.is_empty() {
+            for (path, pdata) in &mut index.per_file {
+                let prev_len = pdata.tokens.len();
+                pdata.ref_counts.retain(|(kind, name), _| {
+                    !(*kind == SymbolKind::Macro && removed_macros.contains(name.as_str()))
+                });
+                pdata.ref_locations.retain(|(kind, name), _| {
+                    !(*kind == SymbolKind::Macro && removed_macros.contains(name.as_str()))
+                });
+                pdata.tokens.retain(|t| {
+                    !(t.kind == SymbolKind::Macro
+                        && !t.is_definition
+                        && removed_macros.contains(t.key.as_str()))
+                });
+                if pdata.tokens.len() != prev_len {
+                    dirty_token_files.insert(path.clone());
+                }
+            }
+        }
+
+        for path in dirty_token_files {
+            if let Some(pdata) = index.per_file.get_mut(&path) {
+                pdata.finalize_tokens();
+            }
+        }
+        index.rebuild_lookups();
+
+        (index, stats)
     }
 
-    /// Incrementally re-parses `file` from its in-memory buffer and updates lookup tables.
-    pub fn reindex_single_file(&mut self, file: &Path, text: &str) {
-        let data = parse_single_tex_file(file, text);
-        self.per_file.insert(file.to_path_buf(), data);
-        self.rebuild_lookups();
+    /// Incrementally re-parses `file` from its in-memory buffer, refreshes `.tex` macro usages
+    /// against known workspace macros, and updates lookup tables.
+    ///
+    /// Returns `true` when the set of macro names defined in `file` changed, signaling callers
+    /// that other `.tex` files need a Pass 2 usage refresh.
+    pub fn reindex_single_file(&mut self, file: &Path, text: &str) -> bool {
+        let old_macros: HashSet<String> = self
+            .per_file
+            .get(file)
+            .map(|d| d.macros.iter().map(|m| m.name.clone()).collect())
+            .unwrap_or_default();
+
+        let mut data = parse_single_tex_file(file, text);
+        let new_macros: HashSet<String> = data.macros.iter().map(|m| m.name.clone()).collect();
+        let macros_changed = old_macros != new_macros;
+
+        if is_tex_path(file) {
+            if !macros_changed {
+                if !self.macros.is_empty()
+                    && collect_macro_calls_in_file(file, text, &mut data, |name| {
+                        self.macros.contains_key(name)
+                    }) > 0
+                {
+                    data.finalize_tokens();
+                }
+                self.per_file.insert(file.to_path_buf(), data);
+                self.rebuild_lookups();
+            } else {
+                self.per_file.insert(file.to_path_buf(), data);
+                self.rebuild_lookups();
+                if !self.macros.is_empty()
+                    && let Some(pdata) = self.per_file.get_mut(file)
+                    && collect_macro_calls_in_file(file, text, pdata, |name| {
+                        self.macros.contains_key(name)
+                    }) > 0
+                {
+                    pdata.finalize_tokens();
+                    self.rebuild_lookups();
+                }
+            }
+        } else {
+            self.per_file.insert(file.to_path_buf(), data);
+            self.rebuild_lookups();
+        }
+
+        macros_changed
     }
 
     /// Rebuilds flattened lookup tables from per-file data in memory (zero disk I/O).
@@ -275,15 +432,15 @@ impl LatexWorkspaceIndex {
         self.ref_counts.clear();
         self.refs_by_target.clear();
 
+        let canon_wd = canonical_wd_if_needed(
+            &self.working_dir,
+            self.per_file.keys().map(PathBuf::as_path),
+        );
         let mut ordered_files: Vec<(&PathBuf, &FileSymbolData)> = self.per_file.iter().collect();
-        ordered_files.sort_by(|(pa, _), (pb, _)| {
-            workspace_tier(&self.working_dir, pa)
-                .cmp(&workspace_tier(&self.working_dir, pb))
-                .then_with(|| {
-                    relative_workspace_path(&self.working_dir, pa)
-                        .cmp(&relative_workspace_path(&self.working_dir, pb))
-                })
-                .then_with(|| pa.cmp(pb))
+        ordered_files.sort_by_cached_key(|(p, _)| {
+            let rel = relative_workspace_path_with_canon(&self.working_dir, canon_wd.as_deref(), p);
+            let tier = tier_from_relative_path(&rel);
+            (tier, rel, (*p).clone())
         });
 
         for (_, data) in ordered_files {
@@ -313,7 +470,7 @@ impl LatexWorkspaceIndex {
             }
         }
         for locs in self.refs_by_target.values_mut() {
-            sort_refs_hierarchically(&self.working_dir, locs);
+            sort_refs_hierarchically_with_canon(&self.working_dir, canon_wd.as_deref(), locs);
         }
     }
 
@@ -740,32 +897,34 @@ fn resolve_braced_cmd(
     })
 }
 
-fn sort_refs_hierarchically(working_dir: &Path, locs: &mut Vec<RefLocation>) {
-    locs.sort_by(|a, b| {
-        workspace_tier(working_dir, &a.file)
-            .cmp(&workspace_tier(working_dir, &b.file))
-            .then_with(|| {
-                relative_workspace_path(working_dir, &a.file)
-                    .cmp(&relative_workspace_path(working_dir, &b.file))
-            })
-            .then_with(|| a.file.cmp(&b.file))
-            .then_with(|| a.line.cmp(&b.line))
-    });
-    if locs
-        .iter()
-        .any(|loc| workspace_tier(working_dir, &loc.file) < 5)
-    {
-        locs.retain(|loc| workspace_tier(working_dir, &loc.file) < 5);
-    }
+fn sort_refs_hierarchically_with_canon(
+    working_dir: &Path,
+    canon_wd: Option<&Path>,
+    locs: &mut Vec<RefLocation>,
+) {
+    let mut keyed: Vec<((u8, PathBuf, PathBuf, u32), RefLocation)> = locs
+        .drain(..)
+        .map(|loc| {
+            let rel = relative_workspace_path_with_canon(working_dir, canon_wd, &loc.file);
+            let tier = tier_from_relative_path(&rel);
+            ((tier, rel, loc.file.clone(), loc.line), loc)
+        })
+        .collect();
+    keyed.sort_by(|(ka, _), (kb, _)| ka.cmp(kb));
+    // `keyed` is sorted by ascending tier, so checking the first entry suffices.
+    let has_local = keyed.first().is_some_and(|((tier, ..), _)| *tier < 5);
+    locs.extend(
+        keyed
+            .into_iter()
+            .filter(|((tier, ..), _)| !has_local || *tier < 5)
+            .map(|(_, loc)| loc),
+    );
 }
 
 /// Parses one `.tex`/`.sty`/`.cls` file using compiled static regexes.
 pub fn parse_single_tex_file(file: &Path, text: &str) -> FileSymbolData {
     let re = patterns();
-    let is_tex = file
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("tex"));
+    let is_tex = is_tex_path(file);
 
     let mut data = FileSymbolData::default();
     let mut line_char_offset = 0usize;
@@ -1292,5 +1451,109 @@ As shown in \ref{fig:overview}, latency improves.
                 keys: vec!["geminitfflash".to_string()],
             })
         );
+    }
+
+    #[test]
+    fn seeded_scan_skips_pass2_runs_only_new_and_prunes_removed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let src_dir = tmp.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        let defs = src_dir.join("defs.tex");
+        let body = src_dir.join("body.tex");
+
+        fs::write(
+            &defs,
+            "\\newcommand{\\alphaMac}{A}\n\\newcommand{\\betaMac}{B}\n",
+        )
+        .unwrap();
+        let body_text = concat!(
+            "café \\alphaMac and \\betaMac and \\ghostMac.\n",
+            "Line break \\\\alphaMac ignored, triple \\\\\\alphaMac counted.\n",
+            "% Commented \\alphaMac ignored.\n",
+        );
+        fs::write(&body, body_text).unwrap();
+
+        let unseeded = LatexWorkspaceIndex::scan_workspace(tmp.path());
+        assert_eq!(unseeded.ref_count(SymbolKind::Macro, "alphaMac"), 2);
+        assert_eq!(unseeded.ref_count(SymbolKind::Macro, "betaMac"), 1);
+        assert_eq!(unseeded.ref_count(SymbolKind::Macro, "ghostMac"), 0);
+
+        // Verify exact UTF-8 char offset after multi-byte `é`.
+        let alpha_char = body_text.chars().position(|c| c == '\\').unwrap();
+        let tok = unseeded
+            .token_at_char(&body, alpha_char)
+            .expect("alphaMac token after unicode");
+        assert_eq!(tok.kind, SymbolKind::Macro);
+        assert_eq!(tok.key, "alphaMac");
+        assert_eq!(tok.char_start, alpha_char);
+        assert_eq!(tok.char_end, alpha_char + "\\alphaMac".len());
+
+        // Case 1: exact seed skips Pass 2 entirely.
+        let exact_seed: HashSet<String> = ["alphaMac", "betaMac"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let (seeded_exact, stats_exact) =
+            LatexWorkspaceIndex::scan_workspace_with_seed(tmp.path(), &exact_seed);
+        assert!(stats_exact.pass2_skipped);
+        assert_eq!(stats_exact.new_macro_count, 0);
+        assert_eq!(stats_exact.removed_macro_count, 0);
+        assert_eq!(seeded_exact.ref_count(SymbolKind::Macro, "alphaMac"), 2);
+        assert_eq!(seeded_exact.ref_count(SymbolKind::Macro, "betaMac"), 1);
+
+        // Case 2: partial seed runs Pass 2 only for `betaMac` without double-counting `alphaMac`.
+        let partial_seed: HashSet<String> = ["alphaMac"].into_iter().map(str::to_owned).collect();
+        let (seeded_partial, stats_partial) =
+            LatexWorkspaceIndex::scan_workspace_with_seed(tmp.path(), &partial_seed);
+        assert!(!stats_partial.pass2_skipped);
+        assert_eq!(stats_partial.new_macro_count, 1);
+        assert_eq!(stats_partial.removed_macro_count, 0);
+        assert_eq!(seeded_partial.ref_count(SymbolKind::Macro, "alphaMac"), 2);
+        assert_eq!(seeded_partial.ref_count(SymbolKind::Macro, "betaMac"), 1);
+
+        // Case 3: stale seeded macro `ghostMac` is pruned cleanly.
+        let stale_seed: HashSet<String> = ["alphaMac", "betaMac", "ghostMac"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let (seeded_stale, stats_stale) =
+            LatexWorkspaceIndex::scan_workspace_with_seed(tmp.path(), &stale_seed);
+        assert!(stats_stale.pass2_skipped);
+        assert_eq!(stats_stale.removed_macro_count, 1);
+        assert_eq!(seeded_stale.ref_count(SymbolKind::Macro, "ghostMac"), 0);
+        assert!(
+            seeded_stale
+                .ref_locations(SymbolKind::Macro, "ghostMac")
+                .is_empty()
+        );
+        assert!(
+            !seeded_stale.per_file[&body]
+                .tokens
+                .iter()
+                .any(|t| t.kind == SymbolKind::Macro && t.key == "ghostMac")
+        );
+    }
+
+    #[test]
+    fn reindex_single_file_tracks_macro_usages_and_def_changes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let main_tex = tmp.path().join("main.tex");
+        let base = "\\newcommand{\\sys}{Leaf}\nRun \\sys.\n";
+        fs::write(&main_tex, base).unwrap();
+
+        let mut idx = LatexWorkspaceIndex::scan_workspace(tmp.path());
+        assert_eq!(idx.ref_count(SymbolKind::Macro, "sys"), 1);
+
+        let more_usage = format!("{base}Again \\sys.\n");
+        assert!(!idx.reindex_single_file(&main_tex, &more_usage));
+        assert_eq!(idx.ref_count(SymbolKind::Macro, "sys"), 2);
+
+        let added_def = format!("{more_usage}\\def\\extra{{X}}\nCall \\extra.\n");
+        assert!(idx.reindex_single_file(&main_tex, &added_def));
+        assert_eq!(idx.ref_count(SymbolKind::Macro, "extra"), 1);
+
+        assert!(idx.reindex_single_file(&main_tex, base));
+        assert!(!idx.macros.contains_key("extra"));
+        assert_eq!(idx.ref_count(SymbolKind::Macro, "sys"), 1);
     }
 }
