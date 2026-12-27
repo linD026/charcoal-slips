@@ -22,6 +22,7 @@ pub struct MarkdownStyle {
     pub muted: egui::Color32,
     pub h1: egui::Color32,
     pub heading: egui::Color32,
+    pub bold: egui::Color32,
     pub accent: egui::Color32,
     pub nested_accent: egui::Color32,
     pub quote_accent: egui::Color32,
@@ -395,6 +396,7 @@ fn render_table_row(
     let mut cell_style = *style;
     if is_header {
         cell_style.body = style.heading;
+        cell_style.bold = style.heading;
     }
 
     // Reserve a background slot only when filled so cell text paints above it after measuring height.
@@ -700,7 +702,7 @@ fn build_inline_text_format(
     let color = if strike {
         style.muted
     } else if bold {
-        style.h1
+        style.bold
     } else {
         style.body
     };
@@ -1204,6 +1206,7 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
             let h_style = MarkdownStyle {
                 body: heading_color,
                 h1: heading_color,
+                bold: heading_color,
                 ..*style
             };
             ui.add_space(if level <= 2 { 5.0 } else { 3.0 });
@@ -1444,6 +1447,7 @@ mod tests {
             muted: egui::Color32::GRAY,
             h1: egui::Color32::WHITE,
             heading: egui::Color32::WHITE,
+            bold: egui::Color32::WHITE,
             accent: egui::Color32::LIGHT_BLUE,
             nested_accent: egui::Color32::GRAY,
             quote_accent: egui::Color32::LIGHT_BLUE,
@@ -1549,6 +1553,7 @@ $$
             muted: egui::Color32::GRAY,
             h1: egui::Color32::WHITE,
             heading: egui::Color32::WHITE,
+            bold: egui::Color32::WHITE,
             accent: egui::Color32::LIGHT_BLUE,
             nested_accent: egui::Color32::GRAY,
             quote_accent: egui::Color32::LIGHT_BLUE,
@@ -1589,6 +1594,7 @@ $$
             muted: egui::Color32::GRAY,
             h1: egui::Color32::WHITE,
             heading: egui::Color32::WHITE,
+            bold: egui::Color32::WHITE,
             accent: egui::Color32::LIGHT_BLUE,
             nested_accent: egui::Color32::GRAY,
             quote_accent: egui::Color32::LIGHT_BLUE,
