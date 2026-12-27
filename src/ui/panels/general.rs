@@ -665,7 +665,10 @@ impl CCslipsApp {
                                         select_tab = Some(0);
                                     }
                                     if ui
-                                        .small_button("🔄")
+                                        .add(
+                                            egui::Button::new(egui::RichText::new("🔄").color(fg))
+                                                .frame(false),
+                                        )
                                         .on_hover_text("Reload Built PDF (Ctrl+R)")
                                         .clicked()
                                     {
@@ -703,7 +706,12 @@ impl CCslipsApp {
                                                 select_tab = Some(*idx);
                                             }
                                             if ui
-                                                .small_button("×")
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new("×").color(fg),
+                                                    )
+                                                    .frame(false),
+                                                )
                                                 .on_hover_text("Close tab")
                                                 .clicked()
                                             {

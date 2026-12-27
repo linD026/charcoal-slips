@@ -79,29 +79,34 @@ impl CCslipsApp {
     /// Renders a slim active-file tab bar at the top of the editor panel.
     fn render_editor_tab_bar(&mut self, ui: &mut egui::Ui, palette: &crate::ui::theme::UiPalette) {
         let mut request_close = false;
-        let (bar_fill, bar_stroke) = if let Some(c) = palette.citadel {
-            (c.input_bg, c.line_inner_wall)
+        let (bar_fill, bar_stroke) = if palette.citadel.is_some() {
+            // Transparent fill lets the pane's vertical gradient flow seamlessly into the bastion frame.
+            (egui::Color32::TRANSPARENT, egui::Stroke::NONE)
         } else {
-            (palette.panel_bg, palette.assistant_border)
+            (
+                palette.panel_bg,
+                egui::Stroke::new(1.0, palette.assistant_border),
+            )
         };
 
         egui::TopBottomPanel::top("editor_file_tab_bar")
             .resizable(false)
-            .exact_height(28.0)
             .frame(
                 egui::Frame::none()
                     .fill(bar_fill)
                     .inner_margin(egui::Margin {
-                        left: 6.0,
-                        right: 6.0,
-                        top: 4.0,
+                        // Give the top-left corner breathing room beside the outer 45° bevel;
+                        // 7px (central margin) + 2px = 9px top matches General Panel (9px).
+                        left: 5.0,
+                        right: 4.0,
+                        top: 2.0,
                         bottom: 0.0,
                     })
-                    .stroke(egui::Stroke::new(1.0, bar_stroke)),
+                    .stroke(bar_stroke),
             )
             .show_inside(ui, |ui| {
                 let baseline_slot = palette.citadel.map(|_| ui.painter().add(egui::Shape::Noop));
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::BOTTOM), |ui| {
+                let tab_resp = ui.horizontal(|ui| {
                     let Some(ref path) = self.current_file else {
                         ui.label(egui::RichText::new("No file open").color(palette.muted));
                         return;
@@ -126,22 +131,21 @@ impl CCslipsApp {
                     }
                 });
                 if let (Some(c), Some(slot)) = (palette.citadel, baseline_slot) {
-                    // Draw behind the active tab so its open bottom flows seamlessly into the pane.
-                    let base_col =
-                        crate::ui::theme::lerp_color(c.citadel_grad[0], c.line_gold_primary, 0.30);
-                    let r = ui.max_rect().expand2(egui::vec2(6.0, 0.0));
+                    // Extend the baseline flush to the inner 90° square boundary on both sides.
+                    let r = ui.max_rect();
+                    let left_x = r.left() - 5.0 - 0.5;
+                    let right_x = r.right() + 4.0 + 0.5;
+                    let y = tab_resp.response.rect.bottom() - 0.5;
                     ui.painter().set(
                         slot,
                         egui::Shape::line_segment(
-                            [
-                                egui::pos2(r.left(), r.bottom() - 0.5),
-                                egui::pos2(r.right(), r.bottom() - 0.5),
-                            ],
-                            egui::Stroke::new(1.0, base_col),
+                            [egui::pos2(left_x, y), egui::pos2(right_x, y)],
+                            egui::Stroke::new(1.0, crate::ui::theme::bastion_inner_gold(&c)),
                         ),
                     );
                 }
             });
+        ui.add_space(4.0);
 
         if request_close {
             self.close_file();
@@ -154,12 +158,12 @@ impl CCslipsApp {
             let inset = c.outer_border_px + c.moat_trench_px + c.inner_border_px;
             egui::Frame::none()
                 .fill(c.moat_bg)
-                .inner_margin(egui::Margin::same(c.pane_gap_px * 0.5 + inset))
+                .inner_margin(egui::Margin::same(1.5 + inset))
         } else {
             egui::Frame::central_panel(&ctx.style())
         };
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            if let Some(c) = palette.citadel {
+            let panel_outer_rect = palette.citadel.map(|c| {
                 let outer_rect = ui
                     .max_rect()
                     .expand(c.outer_border_px + c.moat_trench_px + c.inner_border_px);
@@ -179,13 +183,8 @@ impl CCslipsApp {
                     crate::ui::theme::ConstellationGradient::OuterCorners,
                     18,
                 );
-                crate::ui::theme::paint_concentric_moat_frame(
-                    ui.painter(),
-                    outer_rect,
-                    &c,
-                    c.chamfer_pane_px,
-                );
-            }
+                (c, outer_rect)
+            });
             let editor_id = egui::Id::new("latex_editor");
 
             self.render_editor_tab_bar(ui, &palette);
@@ -272,6 +271,16 @@ impl CCslipsApp {
 
             if self.apply_pending_jump(ctx, editor_id) {
                 ctx.request_repaint();
+            }
+
+            // Paint the concentric bastion wall last so inner tab/editor fills never cover it.
+            if let Some((c, outer_rect)) = panel_outer_rect {
+                crate::ui::theme::paint_concentric_moat_frame(
+                    ui.painter(),
+                    outer_rect,
+                    &c,
+                    c.chamfer_pane_px,
+                );
             }
         });
     }

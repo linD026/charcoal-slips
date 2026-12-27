@@ -245,18 +245,25 @@ pub fn chamfered_points(rect: egui::Rect, cut: f32) -> [egui::Pos2; 8] {
     ]
 }
 
-/// Returns the 6 vertices of a clockwise rectangle with 45-degree chamfered top corners and flat bottom.
-pub fn top_chamfered_points(rect: egui::Rect, cut: f32) -> [egui::Pos2; 6] {
-    let max_cut = (rect.width() * 0.45).min(rect.height() * 0.85).max(0.0);
-    let c = cut.clamp(0.0, max_cut);
+/// Returns the 6 vertices of a clockwise rectangle with independent 45-degree chamfered
+/// top-left and top-right corners and a flat bottom edge.
+pub fn top_chamfered_points_asym(
+    rect: egui::Rect,
+    left_cut: f32,
+    right_cut: f32,
+) -> [egui::Pos2; 6] {
+    let max_w = (rect.width() * 0.45).max(0.0);
+    let max_h = (rect.height() * 0.85).max(0.0);
+    let lc = left_cut.clamp(0.0, max_w.min(max_h));
+    let rc = right_cut.clamp(0.0, max_w.min(max_h));
     let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
     [
-        egui::pos2(l + c, t),
-        egui::pos2(r - c, t),
-        egui::pos2(r, t + c),
+        egui::pos2(l + lc, t),
+        egui::pos2(r - rc, t),
+        egui::pos2(r, t + rc),
         egui::pos2(r, b),
         egui::pos2(l, b),
-        egui::pos2(l, t + c),
+        egui::pos2(l, t + lc),
     ]
 }
 
@@ -386,8 +393,91 @@ pub fn active_file_row_shape(rect: egui::Rect, c: &ResolvedCitadel) -> egui::Sha
     ])
 }
 
-/// Paints the concentric double-line moat frame (`line_gold_primary` -> `moat_bg` gap -> `line_inner_wall`)
-/// around a core pane using crisp 45-degree corner miters.
+/// Returns the uniform inset from `outer_rect` to the inner 45°-chamfered curtain wall
+/// inside [`paint_concentric_moat_frame`].
+#[inline]
+pub fn concentric_inner_inset(c: &ResolvedCitadel) -> f32 {
+    c.outer_border_px + c.moat_trench_px
+}
+
+/// Shared muted dark slate-blue/gold stroke tone used for the inner 90-degree boundary,
+/// active interlocking tab contour, and horizontal tab baseline.
+#[inline]
+pub fn bastion_inner_gold(c: &ResolvedCitadel) -> egui::Color32 {
+    let slate_blue = lerp_color(c.line_inner_wall, c.decor_blue_line, 0.70);
+    lerp_color(slate_blue, c.line_gold_primary, 0.26)
+}
+
+/// Paints a straight horizontal or vertical hairline strip whose color ramps from
+/// `corner_col` at both ends to `mid_col` within `corner_len` pixels of each corner.
+fn paint_corner_gradient_rect(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    width: f32,
+    mid_col: egui::Color32,
+    corner_col: egui::Color32,
+    corner_len: f32,
+) {
+    let hw = (width * 0.5).max(0.5);
+    let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
+    let mut mesh = egui::Mesh::default();
+
+    let mut push_h = |y: f32| {
+        let cl = corner_len.min((r - l) * 0.45).max(0.0);
+        let xs = [
+            (l - hw, corner_col),
+            (l + cl, mid_col),
+            (r - cl, mid_col),
+            (r + hw, corner_col),
+        ];
+        let base = mesh.vertices.len() as u32;
+        for (x, col) in xs {
+            mesh.colored_vertex(egui::pos2(x, y - hw), col);
+            mesh.colored_vertex(egui::pos2(x, y + hw), col);
+        }
+        for i in 0..3u32 {
+            let v = base + i * 2;
+            mesh.add_triangle(v, v + 2, v + 3);
+            mesh.add_triangle(v, v + 3, v + 1);
+        }
+    };
+    push_h(t);
+    push_h(b);
+
+    let mut push_v = |x: f32| {
+        let ty = t + hw;
+        let by = b - hw;
+        if by <= ty {
+            return;
+        }
+        let cl = corner_len.min((by - ty) * 0.45).max(0.0);
+        let ys = [
+            (ty, corner_col),
+            (ty + cl, mid_col),
+            (by - cl, mid_col),
+            (by, corner_col),
+        ];
+        let base = mesh.vertices.len() as u32;
+        for (y, col) in ys {
+            mesh.colored_vertex(egui::pos2(x - hw, y), col);
+            mesh.colored_vertex(egui::pos2(x + hw, y), col);
+        }
+        for i in 0..3u32 {
+            let v = base + i * 2;
+            mesh.add_triangle(v, v + 2, v + 3);
+            mesh.add_triangle(v, v + 3, v + 1);
+        }
+    };
+    push_v(l);
+    push_v(r);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Paints the continuous two-line concentric bastion frame around a core pane:
+/// 1. Inner boundary with sharp 90-degree square corners fading from muted slate-blue
+///    along the straight runs to luminous light gold near each corner.
+/// 2. Main outer golden boundary with 45-degree chamfered corners drawn directly on top,
+///    intersecting the protruding inner 90-degree corners cleanly.
 pub fn paint_concentric_moat_frame(
     painter: &egui::Painter,
     rect: egui::Rect,
@@ -395,28 +485,38 @@ pub fn paint_concentric_moat_frame(
     outer_cut: f32,
 ) {
     let outer_rect = rect.shrink(0.5);
-    let inner_inset = c.outer_border_px + c.moat_trench_px;
+    let inner_inset = concentric_inner_inset(c);
     let inner_rect = outer_rect.shrink(inner_inset);
-    let inner_cut = (outer_cut - 1.5).max(0.0);
+    let outer_w = (c.outer_border_px + 0.35).max(1.25);
+    // Widen the outer chamfer proportionally to `inner_inset` so each inner 90° corner
+    // extends cleanly past the diagonal intersection even with a wider moat trench.
+    let eff_cut = if outer_cut >= 3.0 {
+        (outer_cut + inner_inset * 1.6).min(outer_rect.width().min(outer_rect.height()) * 0.45)
+    } else {
+        outer_cut
+    };
+    let outer_pts = chamfered_points(outer_rect, eff_cut);
 
-    // Fill the thin trench channel around the perimeter with `moat_bg` if inset > 0.
-    if c.moat_trench_px > 0.0 && inner_rect.is_positive() {
-        let trench_stroke = egui::Stroke::new(c.moat_trench_px + 1.0, c.moat_bg);
-        painter.add(egui::Shape::closed_line(
-            chamfered_points(outer_rect.shrink(c.moat_trench_px * 0.5), outer_cut).to_vec(),
-            trench_stroke,
-        ));
-    }
-    painter.add(egui::Shape::closed_line(
-        chamfered_points(outer_rect, outer_cut).to_vec(),
-        egui::Stroke::new(c.outer_border_px, c.line_gold_primary),
-    ));
+    // 1. Inner 90-degree boundary: dark slate-blue along edges, warming to light gold at corners.
     if inner_rect.is_positive() {
-        painter.add(egui::Shape::closed_line(
-            chamfered_points(inner_rect, inner_cut).to_vec(),
-            egui::Stroke::new(c.inner_border_px, c.line_inner_wall),
-        ));
+        let mid_col = bastion_inner_gold(c);
+        let corner_gold = lerp_color(c.line_gold_primary, c.line_gold_bright, 0.45);
+        let corner_len = (inner_rect.width().min(inner_rect.height()) * 0.12).clamp(24.0, 56.0);
+        paint_corner_gradient_rect(
+            painter,
+            inner_rect,
+            c.inner_border_px,
+            mid_col,
+            corner_gold,
+            corner_len,
+        );
     }
+
+    // 2. Main outer golden boundary with 45-degree chamfered corners painted directly on top.
+    painter.add(egui::Shape::closed_line(
+        outer_pts.to_vec(),
+        egui::Stroke::new(outer_w, c.line_gold_primary),
+    ));
 }
 
 /// Spatial density gradient direction for decorative geometric constellation linework.
@@ -1036,7 +1136,7 @@ mod tests {
         assert!(pts[0].x <= pts[1].x);
         assert!(pts[2].y <= pts[3].y);
 
-        let top_pts = top_chamfered_points(tiny, 20.0);
+        let top_pts = top_chamfered_points_asym(tiny, 20.0, 20.0);
         assert!(top_pts[0].x <= top_pts[1].x);
         assert_eq!(top_pts[3].y, tiny.bottom());
         assert_eq!(top_pts[4].y, tiny.bottom());

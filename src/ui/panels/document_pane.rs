@@ -121,18 +121,17 @@ pub fn render_tab_chip_frame(
     });
 
     if let Some(c) = palette.citadel {
+        // Match the editor pane surface so the open-bottom active tab flows seamlessly downward,
+        // framed in the same muted antique gold as the recessed square bastion wall (`expect.png`).
         let fill = if is_active {
-            c.keep_modal_grad[0]
+            c.citadel_grad[0]
         } else {
             c.sidebar_grad[1]
         };
-        // Blend between the editor pane surface and antique gold so active tabs step gently
-        // from panel background -> subtle bronze border -> muted dark-gold top edge.
-        let tab_border = crate::ui::theme::lerp_color(c.citadel_grad[0], c.line_gold_primary, 0.30);
-        let tab_top_edge =
-            crate::ui::theme::lerp_color(c.citadel_grad[0], c.line_gold_primary, 0.52);
+        let inner_gold = crate::ui::theme::bastion_inner_gold(&c);
+        let tab_top_edge = crate::ui::theme::lerp_color(inner_gold, c.line_gold_primary, 0.45);
         let stroke_col = stroke_override.unwrap_or(if is_active {
-            tab_border
+            inner_gold
         } else {
             c.line_control
         });
@@ -147,20 +146,72 @@ pub fn render_tab_chip_frame(
             })
             .response;
         let rect = resp.rect;
-        let pts = crate::ui::theme::top_chamfered_points(rect, c.chamfer_tab_active_px);
+        // Give the active tab a deeper 45° top-left chamfer so it echoes the outer pane corner
+        // cleanly without crowding the top-left junction.
+        let left_cut = if is_active {
+            (c.chamfer_tab_active_px + 3.0).min(rect.height() * 0.55)
+        } else {
+            c.chamfer_tab_active_px
+        };
+        let right_cut = c.chamfer_tab_active_px;
+        let pts = crate::ui::theme::top_chamfered_points_asym(rect, left_cut, right_cut);
         let open_bottom = vec![pts[4], pts[5], pts[0], pts[1], pts[2], pts[3]];
         if is_active {
-            ui.painter().set(
-                bg_idx,
-                egui::Shape::Vec(vec![
-                    egui::Shape::convex_polygon(pts.to_vec(), fill, egui::Stroke::NONE),
-                    egui::Shape::line(open_bottom, egui::Stroke::new(1.0, stroke_col)),
-                    egui::Shape::line_segment(
-                        [pts[0], pts[1]],
-                        egui::Stroke::new(2.0, stroke_override.unwrap_or(tab_top_edge)),
-                    ),
-                ]),
-            );
+            // Interlocking bastion tab contour: 45° flare shoulders step up out of the baseline
+            // on the left, wrap across the top chamfers, and step down at 45° on the right.
+            let y_base = rect.bottom() - 0.5;
+            let flare = 3.0_f32.min((pts[4].y - pts[5].y - 1.0).max(0.0));
+            let fill_rect =
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, y_base + 1.0));
+            let fill_pts =
+                crate::ui::theme::top_chamfered_points_asym(fill_rect, left_cut, right_cut);
+            let mut shapes = vec![egui::Shape::convex_polygon(
+                fill_pts.to_vec(),
+                fill,
+                egui::Stroke::NONE,
+            )];
+            // Split flare skirts into separate convex quads so `egui` never triangulates a concave outline.
+            if flare > 0.0 {
+                shapes.push(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(pts[4].x - flare, y_base),
+                        egui::pos2(pts[4].x, y_base - flare),
+                        egui::pos2(pts[4].x, y_base + 1.0),
+                        egui::pos2(pts[4].x - flare, y_base + 1.0),
+                    ],
+                    fill,
+                    egui::Stroke::NONE,
+                ));
+                shapes.push(egui::Shape::convex_polygon(
+                    vec![
+                        egui::pos2(pts[3].x, y_base - flare),
+                        egui::pos2(pts[3].x + flare, y_base),
+                        egui::pos2(pts[3].x + flare, y_base + 1.0),
+                        egui::pos2(pts[3].x, y_base + 1.0),
+                    ],
+                    fill,
+                    egui::Stroke::NONE,
+                ));
+            }
+            let step_contour = vec![
+                egui::pos2(pts[4].x - flare, y_base),
+                egui::pos2(pts[4].x, y_base - flare),
+                pts[5],
+                pts[0],
+                pts[1],
+                pts[2],
+                egui::pos2(pts[3].x, y_base - flare),
+                egui::pos2(pts[3].x + flare, y_base),
+            ];
+            shapes.push(egui::Shape::line(
+                step_contour,
+                egui::Stroke::new(1.0, stroke_col),
+            ));
+            shapes.push(egui::Shape::line_segment(
+                [pts[0], pts[1]],
+                egui::Stroke::new(1.5, stroke_override.unwrap_or(tab_top_edge)),
+            ));
+            ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
         } else {
             ui.painter().set(
                 bg_idx,
@@ -259,7 +310,12 @@ pub fn render_file_tab_chip(
                 dot_resp.on_hover_text("Unsaved changes");
             }
 
-            if ui.small_button("×").on_hover_text(close_tooltip).clicked() {
+            // Frameless close glyph (`expect.png`) so global dark-gold button borders stay off tabs.
+            if ui
+                .add(egui::Button::new(egui::RichText::new("×").color(fg)).frame(false))
+                .on_hover_text(close_tooltip)
+                .clicked()
+            {
                 action = TabChipAction::Close;
             }
         },

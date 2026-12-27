@@ -1,0 +1,123 @@
+# Gilded Bastion Dark Theme (`src/ui/theme.rs`, `src/config.rs`)
+
+**Gilded Bastion Dark** is the built-in dark theme for **Charcoal Slips (`ccslips`)**, replacing the legacy dark mode and the earlier Bourtange Citadel iteration. `Light` mode (`default_light_theme`) remains intact and untouched whenever `ui.dark_mode` is `false`.
+
+## 1. Visual Identity & Architectural Principles
+
+- **Symmetrical Concentric Star Fortress Layout:** A deep obsidian moat (`#0E0E14`) frames four panes with `6px` gutters. Outer flanking sidebars (`Workspace` and `Assistant` / right utility panel) share a darker slate vertical gradient (`#16151E -> #111018`). Inner working panes (`Central Editor` and `General Panel`) step brighter (`#181620 -> #121119`) inside a two-line concentric frame (`paint_concentric_moat_frame()`, drawn after inner panels in Central so nothing paints over it): an inner `90°` square boundary (`paint_corner_gradient_rect()` fading from `bastion_inner_gold` `#676C78` along the straight runs to luminous antique gold `lerp_color(line_gold_primary, line_gold_bright, 0.45)` within `24..=56px` of each corner, inset by `concentric_inner_inset` = `4.5px` with `moat_trench_px: 3.5`) framing the left gutter and right scrollbar track inside it, and the main outer `45°`-chamfered golden boundary (`#C8A25A`, `outer_border_px + 0.35`, widened `eff_cut = outer_cut + inner_inset * 1.6` so each inner `90°` corner extends visibly outside and intersects underneath it) drawn directly on top.
+- **45° Bastion Chamfers:** `8px` on central/general panes and floating modals, `5px` on active top tabs and primary gradient CTAs, `6px` on AI Chat cards, and `2px` on inputs/dense controls.
+- **Color Hierarchy:**
+  - Warm obsidian/slate neutrals occupy most of the viewport for comfortable reading.
+  - **Antique Gold** (`#C8A25A` / `#DEC078` / `#6E5B37`) drives architectural frames, modal rims, active file washes, and AI Assistant box boundaries.
+  - **Decorative Celestial Blue** (`#4D6A9E` / `#7FA3E0` / `#3B5585`) is strictly a secondary cool accent: faint constellation lines/nodes, user chat card hairline (`#4D6A9E`), active selection/checkbox fills (`#3B5585`), info accents, and nested Markdown bullets/blockquotes.
+  - **Venetian Crimson** (`#B0364C -> #752032`) marks primary CTAs (`Build`, `Save & Apply`, `Send`) and the centered `96×3px` top crest strip inside `Settings`.
+  - **Verdigris Sage** (`#6EC4A7` on `#1E3D36`) marks completion badges (`Done`) and LaTeX comments (`#73B8A0`).
+- **No Heavy Watermarks:** The earlier 8-pointed star-compass emblems are removed in favor of subtle, deterministic sparse-to-dense geometric constellation linework painted strictly behind UI content.
+
+## 2. Surfaces, Gradients & Geometry (`CitadelTheme`)
+
+Configured under `ui.dark_theme.citadel` in `.ccslips/config_charcoal_slips.json` (defaults from `CitadelTheme::gilded_bastion()` in `src/config.rs`):
+
+| Field | Default | Role |
+| --- | --- | --- |
+| `pane_gap_px` | `6.0` | Outer moat gutter spacing between panes |
+| `outer_border_px` / `moat_trench_px` / `inner_border_px` | `1.0` / `3.5` / `1.0` | Concentric double-line wall geometry |
+| `chamfer_pane_px` / `chamfer_modal_px` | `8.0` / `8.0` | 45° chamfer on inner panes and floating modals |
+| `chamfer_button_primary_px` / `chamfer_tab_active_px` | `5.0` / `5.0` | Primary CTAs and active tab chips |
+| `chamfer_chat_card_px` / `chamfer_input_px` | `6.0` / `2.0` | AI Chat cards and standard controls/inputs |
+| `modal_crest_width_px` / `modal_crest_height_px` | `96.0` / `3.0` | Centered Venetian crimson crest bar inside `Settings` |
+| `constellation_opacity` | `0.14` | Base max alpha multiplier for constellation linework (clamped `0.0..=0.5`) |
+| `moat_bg` | `#0E0E14` | Deep moat canvas, gutters, concentric trench fill |
+| `input_bg` | `#0D0C13` | Recessed ink inputs, editor tab strip fill, `code_bg_color` |
+| `toolbar_gradient` | `["#12111A", "#1C1A26", "#12111A"]` | Symmetrical 3-stop horizontal top ribbon |
+| `sidebar_gradient` | `["#16151E", "#111018"]` | Flanking `Workspace` & right utility panels |
+| `citadel_gradient` | `["#181620", "#121119"]` | Central Editor & General Panel interiors |
+| `keep_modal_gradient` | `["#1E1B26", "#15131D"]` | Floating window chrome (`[0]` sets opaque `visuals.window_fill`) |
+| `button_primary_gradient` | `["#B0364C", "#752032"]` | Primary chamfered CTAs (`Build`, `Save & Apply`, `Send`) |
+| `chat_user_bg` / `chat_assistant_bg` | `#171C2B` / `#151520` | `You` and `Assistant` chat card fills |
+
+## 3. Structural Lines, Accents & Typography
+
+| Field | Default | Usage |
+| --- | --- | --- |
+| `line_gold_primary` | `#C8A25A` | Concentric outer walls, floating modal rim, CTA rim, active file row border |
+| `line_gold_bright` | `#DEC078` | Active file row left bar, CTA hover rim, active widget stroke, `warn` accent |
+| `line_gold_dim` | `#6E5B37` | Toolbar bottom hairline, AI Assistant chat box & inner card boundary (`UiPalette::assistant_border`), `Tools`/`Context` card borders |
+| `line_inner_wall` | `#343140` | Inner concentric pane hairline, editor tab bar stroke, `Settings` inner hairline |
+| `line_control` | `#3A3748` | Flanking sidebar borders, inactive controls, disabled CTA rim |
+| `decor_blue_line` | `#4D6A9E` | Constellation segments, `You` chat card border (`UiPalette::user_bubble_border`) |
+| `decor_blue_accent` | `#7FA3E0` | Constellation nodes, hovered widgets, `UiPalette::info` |
+| `decor_blue_fill` | `#3B5585` | Active widget/checkbox fill, global `visuals.selection.bg_fill` |
+| `accent_crimson` | `#B0364C` | `Settings` top crest strip, top stop of primary CTAs |
+| `accent_success` / `accent_success_bg` | `#6EC4A7` / `#1E3D36` | `Done` badge foreground/fill and success states |
+| `accent_warm` | `#DE7288` | Retained in `CitadelTheme` schema for palette parity (LaTeX arguments/errors) |
+| `text_primary` / `text_secondary` / `text_muted` | `#EFEAE2` / `#AAA5B8` / `#6B677A` | Primary prose, secondary labels, line numbers/placeholders |
+
+### Component-Specific Refinements
+
+- **Secondary Buttons & Dividers (`src/main.rs`, `src/ui/toolbar.rs`, `src/ui/windows/settings.rs`):** `visuals.widgets.inactive.weak_bg_fill` uses `#23212D` (hover `#2C2938`), `inactive.bg_stroke` and `noninteractive.bg_stroke` use dark gold `line_gold_dim` (`#6E5B37`), and `hovered.bg_stroke` uses antique gold `line_gold_primary` (`#C8A25A`). Toggle buttons `Settings` (toolbar) and `Browse` (`Settings -> Config:`) use framed `egui::Button`s instead of borderless `selectable_label`.
+- **Blended Open-Bottom Active Top Tabs:** To avoid harsh bright gold lines right next to dark pane backgrounds, active tabs blend between the panel surface and `line_gold_primary` (`#C8A25A`) via `lerp_color()` and use an open-bottom 6-vertex top-chamfered stroke sitting over a continuous baseline slot:
+  - **Central, General & `Settings` Tabs** (`src/ui/panels/document_pane.rs`, `src/ui/panels/central.rs`, `src/ui/panels/mod.rs`, `src/ui/windows/settings.rs`): active tab fills match `citadel_grad[0]` with an asymmetric deeper top-left `45°` chamfer (`left_cut = chamfer_tab_active_px + 3.0`, `right_cut = chamfer_tab_active_px`) and interlocking `45°` flared shoulder contours (`3px` flare stepping up out of the baseline and back down into it, masking the baseline cleanly underneath), `bastion_inner_gold` (`#676C78`) perimeter, brightened top ridge (`lerp_color(bastion_inner_gold, line_gold_primary, 0.45)`), frameless `×`/`🔄` glyphs, and recessed `line_control` (`#3A3748`) outlines on inactive tabs. Explicit `stroke_override` values remain untouched. Both Central (`7px + 2px = 9px` top, `left: 5px`) and General (`9px` top) share the exact same dynamic tab-row height and meet the inner `90°` wall flush on both sides.
+  - **Right Panel Tabs** (`src/ui/panels/right.rs`): top edge `lerp_color(sidebar_grad[0], line_gold_primary, 0.45)` (`#665439`), keeping buttons frameless (`0px` extra horizontal width).
+- **Checked Checkboxes (`themed_checkbox` in `src/ui/theme.rs`):** When checked under **Gilded Bastion Dark**, checkboxes temporarily render with muted steel-blue fill (`#3B5585`), celestial-blue rim (`#7FA3E0`), and ivory checkmark (`#EFEAE2`), delegating unchanged to `ui.checkbox` in Light mode.
+- **Shared Floating Window Chrome (`with_window_constellation` in `src/ui/windows/mod.rs`):** All popout windows (`Settings`, `Tools`, `Context & Compression`, `Help`, `Find & Replace`, and Create/Delete modals) inherit identical opaque `Frame::window` chrome (`visuals.window_fill = keep_modal_grad[0]`, `1px #C8A25A` rim, `8px` rounding) and share one behind-content backdrop: vertical `keep_modal_grad` fill, faint `TopLeftToBottomRight` constellation linework, `1px` `#343140` inner hairline, and a centered **trapezoid Venetian crimson crest strip** (`#B0364C`) along the top edge of the modal body.
+- **AI Assistant Chat Boxes:** `UiPalette::assistant_border` maps to `c.line_gold_dim` (`#6E5B37`) so response cards, empty-state card, bottom controls bar, and subagent/step cards have a crisp dark-gold perimeter.
+- **Active Workspace File Row:** `active_file_row_shape()` paints a left-to-right gold wash (`rgba(200,162,90,0.18) -> rgba(200,162,90,0.04)`), a gold perimeter, and a `2px` `#DEC078` left edge.
+- **Solid Floating Window Title Bars:** `src/main.rs` sets `visuals.window_fill = c.keep_modal_grad[0]` (`#1E1B26`), `visuals.window_stroke = 1px #C8A25A`, and `visuals.window_rounding = 8px` globally so `Settings`, `Help`, `Tools`, `Context & Compression`, `Find & Replace`, and file modals share identical opaque chrome.
+
+## 4. LaTeX Syntax, Search & Terminal Tokens (`ui.dark_theme`)
+
+| Group | Token | Default |
+| --- | --- | --- |
+| `ui` | `bg_color` / `popup_bg` | `#0E0E14` / `#1E1B26` |
+| `ui` | `ui_selection_bg` / `ui_selection_text` | `#342E25` / `#EFEAE2` |
+| `ui` | `editor_selection_bg` / `cursor` / `gutter_text` | `#C8A25A3D` / `#DEC078` / `#6B677A` |
+| `ui` | `ai_button_bg` / `ai_button_text` | `#B0364C` / `#EFEAE2` |
+| `ui` | `popup_selected_text` / `bracket_match_bg` / `bracket_match_stroke` | `#DEC078` / `#262334` / `#C8A25A` |
+| `syntax` | `normal` / `command` / `comment` | `#EFEAE2` / `#DEC078` / `#73B8A0` |
+| `syntax` | `bracket` / `label` / `math` | `#DE7288` / `#DE7288` / `#8BA9E6` |
+| `search` | `match_bg` / `current_match_bg` | `#C8A25A3D` / `#B0364CA8` |
+| `terminal` | `success` / `error` / `info` / `warning` / `ai` / `text` | `#6EC4A7` / `#DE7288` / `#7FA3E0` / `#DEC078` / `#8BA9E6` / `#AAA5B8` |
+
+## 5. Markdown Preview Palette (`UiPalette::markdown_style`)
+
+Used in both AI Chat responses and General Panel Markdown preview tabs (`src/ui/markdown.rs`):
+
+| Element | Color / Styling |
+| --- | --- |
+| Body prose (`body`) | `#E6E1D9` |
+| Muted text (`muted`) | `c.text_secondary` (`#AAA5B8`) |
+| H1 (`h1`) | `#F5EFE6` + `1px` bottom rule `#C8A25A` at `55%` alpha (`140/255`) |
+| H2 (`heading`) | `#DEC078` + `1px` bottom rule `#2C293A` |
+| H3–H6 | 60/40 blend of `h1` and `heading` (`#ECE0C4`) |
+| Inline `**bold**` (`bold`) | Warm champagne `#F4E1B3` (color-only distinction, no extra bold font; headings and table headers override `bold` so they retain their own colors) |
+| Top-level bullets / ordered markers (`accent`) | `#C8A25A` |
+| Nested bullets (`nested_accent`) | `#4D6A9E` |
+| Inline code (`code_fg` / `code_bg`) | `#DEC078` on `#1E1D28` |
+| Fenced code block (`block_bg` / `border`) | `#EAE5DD` (`body`) on `#100F17`, `1px` `#2C293A` border + `2px` `#C8A25A` left bar |
+| Blockquote (`quote_bg` / `quote_accent`) | `rgba(77,106,158,0.08)` wash + `2px` `#5B7DB8` left bar (`nested_accent` for nested quotes) |
+| Horizontal rule (`---`) | `1px` gradient `transparent -> #C8A25A -> transparent` |
+| Tables (`table_header_bg` / `table_stripe_bg`) | `#1D1B28` header + `#C8A25A` (`60%`) bottom rule; alternating rows with `#13121B`; `#2C293A` grid |
+| Checked task box | `#5B7DB8` (`quote_accent`) fill with `#F5EFE6` checkmark |
+
+*Note:* Source-view `.md` syntax highlighting is not implemented in `src/editor/`; only LaTeX source files are syntax-highlighted in the editor.
+
+## 6. Geometric Constellation Linework
+
+Generated deterministically via `splitmix64` and quadratic rejection sampling (`accept = 0.06 + 0.94 * d^2`) in `src/ui/theme.rs` (`constellation_shapes`, `paint_constellation_field`, `paint_constellation_slot`). Edges are degree-capped at `3` per node (`0.75px` segments in `decor_blue_line`), nodes are `1.0..=1.65px` dots in `decor_blue_accent`, and every 6th dense node (`d > 0.72`) gets a subtle halo ring when padding allows (`pad >= 3.6px`).
+
+| Surface | Direction | Opacity × `0.14` | Nodes | Helper / Z-Order |
+| --- | --- | --- | --- | --- |
+| Global toolbar (`src/ui/toolbar.rs`) | `LeftToRight` | `1.00×` (`0.14`) | `28` | `paint_constellation_field` behind toolbar buttons |
+| AI Chat canvas (`src/ui/panels/tabs/ai_chat/mod.rs`) | `TopLeftToBottomRight` | `0.95×` (`~0.13`) | `28` | `paint_constellation_field` behind scroll timeline |
+| Flanking sidebars (`src/ui/panels/mod.rs`) | `TopToBottom` | `0.42×` (`~0.06`) | `16` | `paint_constellation_field` behind panel content |
+| General panel concentric frame (`src/ui/panels/mod.rs`) | `OuterCorners` | `0.35×` (`~0.05`) | `20` | `paint_constellation_field` behind PDF/MD/editor |
+| Central editor pane (`src/ui/panels/central.rs`) | `OuterCorners` | `0.30×` (`~0.04`) | `18` | `paint_constellation_field` behind LaTeX text |
+| `Settings`, `Tools`, `Context`, `Help`, FileOp, `Find & Replace` (`src/ui/windows/`) | `TopLeftToBottomRight` | `0.45×` (`~0.06`) | `22` | `with_window_constellation` shared modal backdrop (`ShapeIdx` slot) |
+| Autocomplete list (`src/autocomplete/mod.rs`) | `TopToBottom` | `0.55×` (`~0.08`) | `14` | `paint_constellation_slot` inside popup `Frame` |
+| Autocomplete detail card (`src/autocomplete/mod.rs`) | `TopLeftToBottomRight` | `0.55×` (`~0.08`) | `16` | `paint_constellation_slot` inside popup `Frame` |
+| LaTeX hover card (`src/autocomplete/editor_overlay.rs`) | `TopLeftToBottomRight` | `0.50×` (`~0.07`) | `16` | `paint_constellation_slot` inside popup `Frame` |
+
+## 7. Light Mode Preservation
+
+When `ui.dark_mode` is `false` (or `active_theme().citadel` is `None`), `UiPalette::from_app()` sets `citadel: None` and falls back to standard `egui::Visuals::light()`, flat rounded chrome, standard `egui::Button` CTAs, no constellation linework, and light-mode `MarkdownStyle` (`bold: self.info`, `assistant_border: rgb(212,218,226)`).

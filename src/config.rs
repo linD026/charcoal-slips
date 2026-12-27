@@ -128,7 +128,7 @@ impl CitadelTheme {
         Self {
             pane_gap_px: 6.0,
             outer_border_px: 1.0,
-            moat_trench_px: 2.0,
+            moat_trench_px: 3.5,
             inner_border_px: 1.0,
             chamfer_pane_px: 8.0,
             chamfer_modal_px: 8.0,

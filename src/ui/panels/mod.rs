@@ -90,7 +90,11 @@ pub fn render_collapsible_side_panel(
             let panel_rect = ui.max_rect();
             let visual_rect = if let Some(c) = citadel {
                 // Keep inner visual border inside the existing 8x6 padding so panel widths stay identical.
-                let gap = (c.pane_gap_px * 0.5).min(3.0);
+                let gap = if concentric_frame {
+                    1.5
+                } else {
+                    (c.pane_gap_px * 0.5).min(3.0)
+                };
                 let r = egui::Rect::from_min_max(
                     egui::pos2(panel_rect.left() + gap, panel_rect.top() + gap),
                     egui::pos2(panel_rect.right() - gap, panel_rect.bottom() - gap),
@@ -141,9 +145,21 @@ pub fn render_collapsible_side_panel(
                 panel_rect
             };
             let _ = visual_rect;
-            let inner_pad = egui::Margin::symmetric(8.0, 6.0);
+            let inner_pad = if concentric_frame && citadel.is_some() {
+                // Keep 8px horizontal margin (panel width unchanged) and match Central's 9px top start.
+                egui::Margin {
+                    left: 8.0,
+                    right: 8.0,
+                    top: 9.0,
+                    bottom: 8.0,
+                }
+            } else {
+                egui::Margin::symmetric(8.0, 6.0)
+            };
             egui::Frame::none().inner_margin(inner_pad).show(ui, |ui| {
-                ui.horizontal(|ui| match side {
+                let baseline_slot = (concentric_frame && citadel.is_some())
+                    .then(|| ui.painter().add(egui::Shape::Noop));
+                let header_resp = ui.horizontal(|ui| match side {
                     PanelSide::Left => {
                         if !title.is_empty() {
                             ui.label(egui::RichText::new(title).strong());
@@ -175,7 +191,29 @@ pub fn render_collapsible_side_panel(
                         add_header_extra(ui);
                     }
                 });
-                ui.separator();
+                if let (Some(c), Some(slot)) = (citadel, baseline_slot) {
+                    // Seat interlocking active tabs flush onto a baseline meeting the inner curtain wall.
+                    // Allocate the full `available_width()` like `ui.separator()` so panel width never shrinks.
+                    let inner_rect =
+                        visual_rect.shrink(0.5 + crate::ui::theme::concentric_inner_inset(c));
+                    let y = header_resp.response.rect.bottom() - 0.5;
+                    ui.painter().set(
+                        slot,
+                        egui::Shape::line_segment(
+                            [
+                                egui::pos2(inner_rect.left(), y),
+                                egui::pos2(inner_rect.right(), y),
+                            ],
+                            egui::Stroke::new(1.0, crate::ui::theme::bastion_inner_gold(c)),
+                        ),
+                    );
+                    let _ = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 4.0),
+                        egui::Sense::hover(),
+                    );
+                } else {
+                    ui.separator();
+                }
                 add_body(ui);
             });
         })
