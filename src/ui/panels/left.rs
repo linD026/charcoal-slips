@@ -21,7 +21,8 @@ pub fn render_dir_tree(
     current_file: &Option<PathBuf>,
 ) -> Option<TreeAction> {
     let mut action = None;
-    let (dirs, files) = crate::fileops::list_sorted_dir_entries(path, None, false);
+    let listed = crate::fileops::list_sorted_dir_entries(path, None, false);
+    let (dirs, files) = &*listed;
     if !dirs.is_empty() || !files.is_empty() {
         for d in dirs {
             let name = d
@@ -33,7 +34,7 @@ pub fn render_dir_tree(
 
             let response = header
                 .show(ui, |ui| {
-                    if let Some(res) = render_dir_tree(ui, &d, current_file) {
+                    if let Some(res) = render_dir_tree(ui, d, current_file) {
                         action = Some(res);
                     }
                 })
@@ -64,7 +65,7 @@ pub fn render_dir_tree(
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string();
-            let is_selected = current_file.as_ref() == Some(&f);
+            let is_selected = current_file.as_ref() == Some(f);
 
             let response = ui.selectable_label(is_selected, format!("📄 {}", name));
             if response.clicked() {

@@ -154,6 +154,9 @@ impl ConversationMemory {
     }
 
     pub fn compressed_summary(&self) -> Option<&str> {
+        if self.compressed_count() == 0 {
+            return None;
+        }
         self.compressed_summary
             .as_deref()
             .filter(|s| !s.trim().is_empty())
@@ -236,6 +239,14 @@ impl ConversationMemory {
         self.compressed_summary = Some(trimmed.to_string());
         self.compressed_count = clamped;
         self.compression_strategy = Some(strategy.to_string());
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Ensures `self.generation` is at least `min_gen` (monotonic across full rebuilds).
+    pub(crate) fn set_min_generation(&mut self, min_gen: u64) {
+        if self.generation < min_gen {
+            self.generation = min_gen;
+        }
     }
 
     /// Clears the compressed summary so all raw PMM messages are sent verbatim again.
@@ -286,6 +297,10 @@ impl ConversationMemory {
         while self.messages.len() > self.max_messages {
             self.messages.remove(0);
             self.compressed_count = self.compressed_count.saturating_sub(1);
+            if self.compressed_count == 0 && self.compressed_summary.is_some() {
+                self.compressed_summary = None;
+                self.compression_strategy = None;
+            }
             trimmed = true;
         }
         let mut total = self.total_chars();
@@ -293,8 +308,9 @@ impl ConversationMemory {
             let drop_idx = self.compressed_count();
             if drop_idx < self.messages.len() {
                 let removed = self.messages.remove(drop_idx);
-                total = total
-                    .saturating_sub(removed.content.as_deref().map_or(0, |c| c.chars().count()));
+                let removed_chars = removed.content.as_deref().map_or(0, |c| c.chars().count())
+                    + removed.thinking.as_deref().map_or(0, |t| t.chars().count());
+                total = total.saturating_sub(removed_chars);
                 trimmed = true;
             } else {
                 break;
@@ -359,5 +375,18 @@ mod tests {
         assert!(usage.summary_tokens > 0);
         assert!(usage.user_tokens > 0);
         assert!(usage.tool_tokens == 20);
+    }
+
+    #[test]
+    fn trim_clears_summary_when_compressed_prefix_evicted() {
+        let mut mem = ConversationMemory::new(2, 4096);
+        mem.push_turn("q1".into(), "a1".into());
+        mem.set_compression("old summary".into(), 2, "hybrid-llm");
+        assert!(mem.compressed_summary().is_some());
+
+        mem.push_turn("q2".into(), "a2".into());
+        assert_eq!(mem.compressed_count(), 0);
+        assert!(mem.compressed_summary().is_none());
+        assert_eq!(mem.effective_history().len(), 2);
     }
 }

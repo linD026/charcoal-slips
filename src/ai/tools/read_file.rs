@@ -406,7 +406,7 @@ fn validate_line_utf8(bytes: &[u8], hit_cap: bool, display_rel: &str) -> Result<
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => Ok(s.to_string()),
-        Err(err) if hit_cap && bytes.len().saturating_sub(err.valid_up_to()) < 4 => {
+        Err(err) if hit_cap && err.error_len().is_none() => {
             // Avoid failing when a bounded read splits a valid multi-byte UTF-8 sequence.
             Ok(std::str::from_utf8(&bytes[..err.valid_up_to()])
                 .unwrap_or_default()

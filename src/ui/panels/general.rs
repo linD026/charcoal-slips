@@ -188,12 +188,17 @@ struct PickerDir {
 /// Builds a pruned directory tree containing only files accepted by `allow_file`
 /// and subdirectories that hold at least one matching descendant.
 fn build_picker_dir(dir: &Path, allow_file: &dyn Fn(&Path) -> bool) -> Option<PickerDir> {
-    let (sub_dirs, raw_files) = crate::fileops::list_sorted_dir_entries(dir, None, false);
+    let listed = crate::fileops::list_sorted_dir_entries(dir, None, false);
+    let (sub_dirs, raw_files) = &*listed;
     let dirs: Vec<PickerDir> = sub_dirs
         .iter()
         .filter_map(|d| build_picker_dir(d, allow_file))
         .collect();
-    let files: Vec<PathBuf> = raw_files.into_iter().filter(|f| allow_file(f)).collect();
+    let files: Vec<PathBuf> = raw_files
+        .iter()
+        .filter(|f| allow_file(f))
+        .cloned()
+        .collect();
     if dirs.is_empty() && files.is_empty() {
         return None;
     }
@@ -319,7 +324,11 @@ impl CCslipsApp {
         let id = self.general_panel.alloc_id();
         let mut pane = DocumentPane::new(id);
 
-        if self.current_file.as_deref() == Some(path.as_path()) {
+        if self
+            .current_file
+            .as_deref()
+            .is_some_and(|p| paths_match_tab(p, &path))
+        {
             let shared = self.editor.shared_buffer();
             pane.editor.attach_shared_buffer(shared);
             pane.file = Some(path);
@@ -365,32 +374,39 @@ impl CCslipsApp {
             let Some(path) = pane.file.clone() else {
                 return false;
             };
+            if pane.file_sync.external_state != crate::fileops::ExternalFileState::Clean {
+                return false;
+            }
             // Check disk right before writing so General tabs never overwrite external edits.
             match fs::metadata(&path) {
                 Ok(meta) => {
                     let disk_changed = meta.modified().ok() != pane.file_sync.last_disk_mtime
                         || meta.len() != pane.file_sync.last_disk_len;
-                    if disk_changed
-                        && let Ok(disk_text) = fs::read_to_string(&path)
-                        && crate::fileops::sync::hash_text(&disk_text)
-                            != pane.file_sync.last_disk_hash
-                    {
-                        let local_text = pane.editor.flat_text().to_string();
-                        if pane.is_dirty()
-                            && crate::fileops::sync::hash_text(&local_text)
-                                != crate::fileops::sync::hash_text(&disk_text)
-                        {
-                            let disk_hash = crate::fileops::sync::hash_text(&disk_text);
-                            pane.file_sync.populate_conflict_blocks(
-                                &local_text,
-                                &disk_text,
-                                disk_hash,
-                            );
-                            self.append_log(&format!(
-                                "[FILE] ⚠ Skipped General save (external conflict): {}",
-                                path.display()
-                            ));
-                            return false;
+                    if disk_changed && let Ok(disk_text) = fs::read_to_string(&path) {
+                        let disk_hash = crate::fileops::sync::hash_text(&disk_text);
+                        if disk_hash != pane.file_sync.last_disk_hash {
+                            let local_text = pane.editor.flat_text().to_string();
+                            let local_hash = crate::fileops::sync::hash_text(&local_text);
+                            if local_hash == disk_hash {
+                                pane.file_sync.last_disk_mtime = meta.modified().ok();
+                                pane.file_sync.last_disk_len = meta.len();
+                                pane.file_sync.last_disk_hash = disk_hash;
+                                pane.file_sync.saved_text_generation =
+                                    pane.editor.text_generation();
+                                return true;
+                            }
+                            if pane.is_dirty() {
+                                pane.file_sync.populate_conflict_blocks(
+                                    &local_text,
+                                    &disk_text,
+                                    disk_hash,
+                                );
+                                self.append_log(&format!(
+                                    "[FILE] ⚠ Skipped General save (external conflict): {}",
+                                    path.display()
+                                ));
+                                return false;
+                            }
                         }
                     }
                 }
@@ -403,9 +419,6 @@ impl CCslipsApp {
                     return false;
                 }
                 Err(_) => {}
-            }
-            if pane.file_sync.external_state != crate::fileops::ExternalFileState::Clean {
-                return false;
             }
             if !pane.is_dirty() {
                 return true;
@@ -1032,9 +1045,11 @@ impl CCslipsApp {
             pane.file_sync.conflict_blocks.retain(|b| b.id != block_id);
             applied_conflict = true;
         }
+        let mut notify_external_modified: Option<PathBuf> = None;
         if applied_conflict {
             if pane.file_sync.conflict_blocks.is_empty() {
-                if let Some(ref p) = pane.file
+                let resolved_path = pane.file.clone();
+                if let Some(ref p) = resolved_path
                     && let Ok(meta) = fs::metadata(p)
                 {
                     pane.file_sync.last_disk_mtime = meta.modified().ok();
@@ -1044,6 +1059,7 @@ impl CCslipsApp {
                     }
                 }
                 pane.file_sync.clear_conflicts();
+                notify_external_modified = resolved_path;
             } else {
                 let max_idx = pane.file_sync.conflict_blocks.len() - 1;
                 pane.file_sync.active_conflict_idx =
@@ -1096,6 +1112,9 @@ impl CCslipsApp {
 
         if let Some(msg) = vc_log.or(alt_log) {
             self.append_log(msg);
+        }
+        if let Some(p) = notify_external_modified {
+            self.notify_file_event(crate::fileops::FileEventKind::ExternalModified, Some(&p));
         }
         if changed_for_search && self.search_state.is_active {
             self.perform_search(false, false);

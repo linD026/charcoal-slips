@@ -621,10 +621,36 @@ pub fn render_search_matches_for(
                 output.line_height,
                 match_item.end.saturating_sub(1).max(match_item.start),
             );
-            rects.push((
-                egui::Rect::from_min_max(start_rect.min, end_rect.max),
-                color,
-            ));
+            if (start_rect.min.y - end_rect.min.y).abs() <= output.line_height * 0.25 {
+                rects.push((
+                    egui::Rect::from_min_max(start_rect.min, end_rect.max),
+                    color,
+                ));
+            } else {
+                // Multi-line or soft-wrapped match: highlight row fragments without inverting X.
+                let row_right = ui.max_rect().right().max(start_rect.max.x);
+                let row_left = output.text_origin.x.min(end_rect.min.x);
+                rects.push((
+                    egui::Rect::from_min_max(
+                        start_rect.min,
+                        egui::pos2(row_right, start_rect.max.y),
+                    ),
+                    color,
+                ));
+                if end_rect.min.y > start_rect.max.y + 1.0 {
+                    rects.push((
+                        egui::Rect::from_min_max(
+                            egui::pos2(row_left, start_rect.max.y),
+                            egui::pos2(row_right, end_rect.min.y),
+                        ),
+                        color,
+                    ));
+                }
+                rects.push((
+                    egui::Rect::from_min_max(egui::pos2(row_left, end_rect.min.y), end_rect.max),
+                    color,
+                ));
+            }
         }
     }
 

@@ -171,17 +171,17 @@ where
     let max_attempts = policy.max_attempts.max(1);
     for attempt in 1..=max_attempts {
         // Respect any active shared cooldown set by a sibling agent before sending.
-        if let Some((gate, key)) = cooldown
-            && let Some((rem, indicated)) = gate.remaining(key)
-        {
-            on_retry(
-                attempt,
-                max_attempts,
-                rem,
-                indicated,
-                &OllamaError::RateLimitExceeded("Waiting for shared endpoint cooldown.".into()),
-            );
-            sleep_fn(rem);
+        if let Some((gate, key)) = cooldown {
+            while let Some((rem, indicated)) = gate.remaining(key) {
+                on_retry(
+                    attempt.saturating_sub(1),
+                    max_attempts,
+                    rem,
+                    indicated,
+                    &OllamaError::RateLimitExceeded("Waiting for shared endpoint cooldown.".into()),
+                );
+                sleep_fn(rem);
+            }
         }
         match op() {
             Ok(val) => return Ok(val),
@@ -472,7 +472,7 @@ pub fn origin_from_endpoint(endpoint: &str) -> Option<String> {
     if scheme.is_empty() || rest.is_empty() {
         return None;
     }
-    let authority = rest.split('/').next().unwrap_or(rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     if authority.is_empty() {
         return None;
     }

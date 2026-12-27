@@ -208,18 +208,21 @@ impl WorkspaceIntelState {
         });
     }
 
-    /// Incrementally handles a saved file, avoiding full workspace scans for ordinary edits.
+    /// Incrementally handles a saved file with a single disk read (or reuses `in_memory_text`),
+    /// updating both `auto_scan` and `latex_index` together.
     ///
-    /// - `.tex`/`.sty`/`.cls`: re-parses only `path` and updates `label_keys` in place; schedules
-    ///   a background workspace scan only if the file's defined macro names changed (so Pass 2
-    ///   updates cross-file usages).
+    /// - `.tex`/`.sty`/`.cls`: parses once, updates `auto_scan` if inside `scan_dirs`, reindexes
+    ///   only `path` in `latex_index`, and schedules a background scan only if macro definitions
+    ///   changed (or the file could not be read).
     /// - `.bib`: schedules a background workspace scan.
     /// - Any other extension: no-op.
-    pub fn handle_saved_file(&mut self, path: &Path) {
-        if !self.hydrated {
-            self.request_workspace_scan();
-            return;
-        }
+    pub fn handle_saved_file(
+        &mut self,
+        working_dir: &Path,
+        scan_dirs: &[String],
+        path: &Path,
+        in_memory_text: Option<&str>,
+    ) {
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
             return;
         };
@@ -227,20 +230,62 @@ impl WorkspaceIntelState {
             self.request_workspace_scan();
             return;
         }
-        if ext.eq_ignore_ascii_case("tex")
+        let is_latex = ext.eq_ignore_ascii_case("tex")
             || ext.eq_ignore_ascii_case("sty")
-            || ext.eq_ignore_ascii_case("cls")
-        {
-            let Ok(content) = fs::read_to_string(path) else {
-                self.request_workspace_scan();
-                return;
-            };
-            let macros_changed = self.latex_index.reindex_single_file(path, &content);
-            self.label_keys = build_cached_keys(self.latex_index.labels.keys());
-            if macros_changed {
-                self.request_workspace_scan();
-            }
+            || ext.eq_ignore_ascii_case("cls");
+        if !is_latex {
+            return;
         }
+        let owned_text;
+        let text = match in_memory_text {
+            Some(t) => t,
+            None => match fs::read_to_string(path) {
+                Ok(c) => {
+                    owned_text = c;
+                    &owned_text
+                }
+                Err(_) => {
+                    self.request_workspace_scan();
+                    return;
+                }
+            },
+        };
+        self.auto_scan
+            .update_saved_file_text(working_dir, scan_dirs, path, text);
+        if !self.hydrated {
+            self.request_workspace_scan();
+            return;
+        }
+        // Ignore saves outside the active indexed workspace to avoid polluting `per_file`.
+        let canon_wd = fs::canonicalize(working_dir).ok();
+        let in_ws = path.starts_with(working_dir)
+            || canon_wd
+                .as_deref()
+                .zip(fs::canonicalize(path).ok())
+                .is_some_and(|(wd, p)| p.starts_with(wd));
+        if !in_ws {
+            return;
+        }
+        let target_key = if self.latex_index.per_file.contains_key(path) {
+            path.to_path_buf()
+        } else {
+            fs::canonicalize(path)
+                .ok()
+                .filter(|c| self.latex_index.per_file.contains_key(c))
+                .unwrap_or_else(|| path.to_path_buf())
+        };
+        let macros_changed = self.latex_index.reindex_single_file(&target_key, text);
+        if macros_changed {
+            self.request_workspace_scan();
+        } else if !self.workspace_scan_needed {
+            self.label_keys = build_cached_keys(self.latex_index.labels.keys());
+        }
+    }
+
+    /// Clears stale workspace index state when switching workspaces while scheduling a fresh scan.
+    pub fn reset_for_workspace_change(&mut self) {
+        self.clear_resource();
+        self.request_workspace_scan();
     }
 
     /// Polls background workspace scan completion without running regex work on the UI thread.
@@ -257,6 +302,7 @@ impl WorkspaceIntelState {
                 }
             }
             if let Some(res) = latest {
+                self.rx_scan = None;
                 self.bib_index = res.bib_index;
                 self.latex_index = res.latex_index;
                 self.bib_keys = res.bib_keys;
@@ -271,13 +317,15 @@ impl WorkspaceIntelState {
 
 impl FileOpHook for WorkspaceIntelState {
     fn on_file_event(&mut self, event: &FileEvent<'_>) {
-        if event.kind == FileEventKind::Saved
-            && let Some(path) = event.path
-        {
-            self.handle_saved_file(path);
-            return;
+        match event.kind {
+            FileEventKind::Saved => {
+                if let Some(path) = event.path {
+                    self.handle_saved_file(event.working_dir, &[], path, None);
+                }
+            }
+            FileEventKind::WorkspaceChanged => self.reset_for_workspace_change(),
+            _ => self.request_workspace_scan(),
         }
-        self.request_workspace_scan();
     }
 }
 

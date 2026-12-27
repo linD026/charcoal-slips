@@ -181,7 +181,8 @@ fn read_existing_memory_bounded(
     }
     let text = match String::from_utf8(bytes) {
         Ok(s) => s,
-        Err(err) if total_len > cap_bytes as u64 => {
+        Err(err) if total_len > cap_bytes as u64 && err.utf8_error().error_len().is_none() => {
+            // Valid incomplete UTF-8 sequence split cleanly at the bounded read cap.
             let valid = err.utf8_error().valid_up_to();
             let mut raw = err.into_bytes();
             raw.truncate(valid);
@@ -215,6 +216,8 @@ fn atomic_write_memory(
             .map_err(|_| "Failed to write persistent project memory.".to_string())?;
         f.flush()
             .map_err(|_| "Failed to flush persistent project memory.".to_string())?;
+        f.sync_all()
+            .map_err(|_| "Failed to sync persistent project memory.".to_string())?;
         fs::rename(&tmp_path, file_path)
             .map_err(|_| "Failed to commit persistent project memory.".to_string())?;
         Ok(())

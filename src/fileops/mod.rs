@@ -33,14 +33,16 @@ impl CCslipsApp {
             invalidate_dir_cache();
         }
         let working_dir = PathBuf::from(&self.config.build.working_directory);
-        if kind == FileEventKind::Saved
-            && let Some(saved_path) = path
-        {
-            self.workspace_intel.auto_scan.rescan_saved_file(
-                &working_dir,
-                &self.config.editor.autocomplete_scan_dirs,
-                saved_path,
-            );
+        if kind == FileEventKind::Saved {
+            if let Some(saved_path) = path {
+                self.workspace_intel.handle_saved_file(
+                    &working_dir,
+                    &self.config.editor.autocomplete_scan_dirs,
+                    saved_path,
+                    None,
+                );
+            }
+            return;
         }
         let event = FileEvent {
             kind,
@@ -102,6 +104,13 @@ impl CCslipsApp {
                         continue;
                     }
 
+                    let wd = PathBuf::from(&self.config.build.working_directory);
+                    // Resolve relative key before unlinking so symlinked paths still match.
+                    let delete_rel = self
+                        .workspace_intel
+                        .auto_scan
+                        .resolve_rel_for_delete(&wd, &path);
+
                     let removed_ok = if path.is_dir() {
                         match fs::remove_dir_all(&path) {
                             Ok(_) => {
@@ -141,10 +150,9 @@ impl CCslipsApp {
                         continue;
                     }
                     deleted_any = true;
-                    let wd = PathBuf::from(&self.config.build.working_directory);
-                    self.workspace_intel
-                        .auto_scan
-                        .remove_deleted_path(&wd, &path);
+                    if let Some(ref rel) = delete_rel {
+                        self.workspace_intel.auto_scan.remove_deleted_rel(rel);
+                    }
 
                     if let Some(current) = &self.current_file
                         && current.starts_with(&path)
@@ -307,6 +315,34 @@ impl CCslipsApp {
             self.save_config();
         }
         true
+    }
+
+    /// Saves Central and all dirty General Editor tabs. Returns `false` if any save is blocked.
+    pub(crate) fn save_all_open_editors(&mut self) -> bool {
+        let mut all_ok = true;
+        if self.current_file.is_some() && !self.save_current_file() {
+            all_ok = false;
+        }
+        let editor_indices: Vec<usize> = self
+            .general_panel
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tab)| {
+                matches!(tab, crate::ui::panels::general::GeneralTabItem::Editor(_)).then_some(idx)
+            })
+            .collect();
+        for tab_idx in editor_indices {
+            if !self.save_general_editor_at(tab_idx)
+                && let Some(crate::ui::panels::general::GeneralTabItem::Editor(pane)) =
+                    self.general_panel.tabs.get(tab_idx)
+                && pane.file.is_some()
+                && pane.is_dirty()
+            {
+                all_ok = false;
+            }
+        }
+        all_ok
     }
 
     /// Saves and closes the currently open file, clearing the editor buffer.

@@ -276,6 +276,7 @@ impl VirtualCodeEditor {
         match replay {
             Some(spans) if !spans.is_empty() && spans.iter().all(|s| !s.full_resync) => {
                 let mut earliest = usize::MAX;
+                let mut latest = 0usize;
                 let rh = self.row_height;
                 for span in spans {
                     let splice_end =
@@ -298,13 +299,14 @@ impl VirtualCodeEditor {
                         .take(replace_count),
                     );
                     earliest = earliest.min(safe_start);
+                    latest = latest.max(safe_start + replace_count.saturating_sub(1));
                 }
                 self.lines.resize_with(total_lines, || CachedLine {
                     height: rh,
                     ..CachedLine::default()
                 });
                 if earliest < self.lines.len() {
-                    self.propagate_states_from(earliest);
+                    self.propagate_states_range(earliest, latest);
                 }
             }
             _ => {
@@ -316,7 +318,7 @@ impl VirtualCodeEditor {
                     };
                     total_lines
                 ];
-                self.propagate_states_from(0);
+                self.propagate_states_range(0, usize::MAX);
             }
         }
     }
@@ -530,7 +532,7 @@ impl VirtualCodeEditor {
             count
         ];
         self.offsets_dirty = true;
-        self.propagate_states_from(0);
+        self.propagate_states_range(0, usize::MAX);
     }
 
     /// Clears the editor buffer and all undo/galley caches.
@@ -720,6 +722,12 @@ impl VirtualCodeEditor {
     /// Propagates `start_state` / `end_state` down `self.lines` starting at `start_line`,
     /// clearing `galley = None` on dirty lines WITHOUT shaping off-screen lines.
     fn propagate_states_from(&mut self, start_line: usize) {
+        self.propagate_states_range(start_line, start_line);
+    }
+
+    /// Re-lexes states from `start_line`, forbidding early convergence breaks until past
+    /// `min_break_line` (pass `usize::MAX` after full-buffer resets where lines default to Normal).
+    fn propagate_states_range(&mut self, start_line: usize, min_break_line: usize) {
         if self.lines.is_empty() {
             return;
         }
@@ -744,7 +752,7 @@ impl VirtualCodeEditor {
             let prev_start = self.lines[idx].start_state;
             let prev_end = self.lines[idx].end_state;
 
-            if idx > start_line && prev_start == cur_state && self.lines[idx].galley.is_some() {
+            if idx > min_break_line && prev_start == cur_state && self.lines[idx].galley.is_some() {
                 // Lexer state converged; downstream lines remain valid.
                 break;
             }
@@ -763,7 +771,9 @@ impl VirtualCodeEditor {
             self.lines[idx].galley = None;
             cur_state = new_end;
 
-            if idx > start_line && prev_start == self.lines[idx].start_state && prev_end == new_end
+            if idx > min_break_line
+                && prev_start == self.lines[idx].start_state
+                && prev_end == new_end
             {
                 break;
             }
@@ -785,8 +795,8 @@ impl VirtualCodeEditor {
         let font_bits = font_size.to_bits();
         let ppp_bits = pixels_per_point.to_bits();
         let wrap_bits = wrap_width.to_bits();
-        let lex_changed =
-            self.syntax_theme.as_ref() != Some(syntax_theme) || self.label_cmds != label_cmds;
+        let label_cmds_changed = self.label_cmds != label_cmds;
+        let lex_changed = self.syntax_theme.as_ref() != Some(syntax_theme) || label_cmds_changed;
         let layout_changed = self.font_size_bits != font_bits
             || self.pixels_per_point_bits != ppp_bits
             || self.wrap_width_bits != wrap_bits
@@ -808,8 +818,8 @@ impl VirtualCodeEditor {
                 line.height = row_height;
             }
             self.offsets_dirty = true;
-            if lex_changed {
-                self.propagate_states_from(0);
+            if label_cmds_changed {
+                self.propagate_states_range(0, usize::MAX);
             }
             if had_prior_layout && layout_changed && self.pending_scroll_char.is_none() {
                 self.center_on_cursor();
@@ -1370,5 +1380,16 @@ mod tests {
         assert!(!a.shares_buffer_with(&b));
         assert_eq!(a.flat_text(), "LINE 1\nline two\nline three");
         assert_eq!(b.flat_text(), "");
+    }
+
+    #[test]
+    fn full_reset_propagates_lexer_state_past_initial_normal_lines() {
+        let cfg = crate::config::CCslipsConfig::default();
+        let syntax = &cfg.ui.dark_theme.syntax;
+        let mut ed = VirtualCodeEditor::new();
+        ed.sync_style(12.0, 1.0, 600.0, 16.0, true, syntax, &cfg.editor.label_cmds);
+        ed.set_text("plain 1\nplain 2\n\\[\nx + y\n\\]");
+        assert_eq!(ed.lines[3].start_state, LexerState::DisplayMath);
+        assert_eq!(ed.lines[4].end_state, LexerState::Normal);
     }
 }

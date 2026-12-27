@@ -1,6 +1,6 @@
 # Virtualized Code Editor Subsystem (`src/editor/`)
 
-`VirtualCodeEditor` replaces `egui::TextEdit::multiline` in `src/ui/panels/central.rs` with a `ropey::Rope`-backed, per-line `Arc<egui::Galley>` virtualized editor so keystrokes scale as `O(1 edited line + ~40 visible lines)` regardless of document size.
+`VirtualCodeEditor` replaces `egui::TextEdit::multiline` in both the Central Editor (`src/ui/panels/central.rs`) and General Panel Editor tabs (`src/ui/panels/document_pane.rs`, `src/ui/panels/general.rs`) with a `ropey::Rope`-backed, per-line `Arc<egui::Galley>` virtualized editor so keystrokes scale as `O(1 edited line + ~40 visible lines)` regardless of document size.
 
 ## Architecture & Modules
 
@@ -8,7 +8,7 @@
   - Owns `buffer: Rc<RefCell<SharedBuffer>>` (sharing `rope: ropey::Rope`, undo/redo history, `cached_flat_text`, `text_generation`, and `dirty_log` across split-view panes), per-pane selection `(anchor_char, head_char)`, `lines: Vec<CachedLine>`, `inline_spacers: Vec<(usize, f32)>`, and a pane-local `local_flat_cache`.
   - Split-view panes share a `SharedBuffer` via `shared_buffer()` / `attach_shared_buffer()` and reconcile changes lazily via `sync_from_shared()` while preserving independent cursors, scroll offsets (`(editor_id, "virtual_scroll")`), and wrap-width galley caches.
   - `CachedLine` stores `(start_state: LexerState, end_state: LexerState, galley: Option<Arc<egui::Galley>>)`.
-  - `propagate_states_from(start_line)` propagates multi-line lexer states (`InlineMath`, `DisplayMath`, `VerbatimBlock`, `LabelBody`) forward and clears `galley = None` on dirty lines without shaping off-screen lines.
+  - `propagate_states_range(start_line, min_break_line)` (wrapped by `propagate_states_from`) propagates multi-line lexer states (`InlineMath`, `DisplayMath`, `VerbatimBlock`, `LabelBody`) forward and clears `galley = None` on dirty lines without shaping off-screen lines, forbidding early convergence breaks across multi-span syncs and full-buffer resets (`usize::MAX`).
   - Bounded language helpers (`find_matching_brackets`, `get_sync_env_edits`, `current_line_prefix`, `token_end_from`) read directly from `rope` without full-buffer string copies.
   - `center_on_cursor()` queues `Align::Center` scrolling (triggered on panel toggles, layout shifts in `sync_style`, and `jump_request` transitions).
   - Implements `MonitoredResource` (`RightTab::Monitor`) to track rope bytes, line metadata, and cached line galleys.

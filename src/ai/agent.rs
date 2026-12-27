@@ -195,6 +195,7 @@ where
     FS: FnMut(AgentStep, &TokenUsage),
 {
     let turn_start = Instant::now();
+    let mut retry_wait_ms = 0u64;
     let resp = match client.chat_stream_with_retry(
         retry_policy,
         cooldown,
@@ -203,8 +204,9 @@ where
         |thinking_delta, content_delta| on_delta(thinking_delta, content_delta),
         |attempt, max_attempts, wait, server_indicated, err| {
             let reason = err.to_string();
+            let display_attempt = attempt.max(1);
             let notice = RetryNotice {
-                attempt,
+                attempt: display_attempt,
                 max_attempts,
                 resume_at: Instant::now() + wait,
                 server_indicated,
@@ -212,25 +214,36 @@ where
             };
             let source = notice.wait_source_label();
             on_retry(notice);
-            let wait_label = crate::ui::theme::format_duration_ms(wait.as_millis() as u64);
-            let detail = format!(
-                "Attempt {}/{} failed: {}\nWaiting {} ({}) before retrying.",
-                attempt, max_attempts, reason, wait_label, source
-            );
-            on_step(
-                AgentStep::new(
-                    turn_num,
-                    AgentStepKind::Error,
+            let wait_ms = wait.as_millis() as u64;
+            retry_wait_ms = retry_wait_ms.saturating_add(wait_ms);
+            let wait_label = crate::ui::theme::format_duration_ms(wait_ms);
+            let (summary, detail) = if attempt == 0 {
+                (
+                    format!("cooldown 1/{}", max_attempts),
+                    format!(
+                        "Waiting {} ({}) for shared endpoint cooldown before sending.",
+                        wait_label, source
+                    ),
+                )
+            } else {
+                (
                     format!("retry {}/{}", attempt, max_attempts),
-                    detail,
-                ),
+                    format!(
+                        "Attempt {}/{} failed: {}\nWaiting {} ({}) before retrying.",
+                        attempt, max_attempts, reason, wait_label, source
+                    ),
+                )
+            };
+            on_step(
+                AgentStep::new(turn_num, AgentStepKind::Error, summary, detail),
                 usage,
             );
         },
     ) {
         Ok(r) => r,
         Err(err) => {
-            let elapsed_ms = turn_start.elapsed().as_millis() as u64;
+            let elapsed_ms =
+                (turn_start.elapsed().as_millis() as u64).saturating_sub(retry_wait_ms);
             let msg = format!("Error: {}", err);
             on_step(
                 AgentStep::new(
@@ -246,7 +259,7 @@ where
         }
     };
 
-    let elapsed_ms = turn_start.elapsed().as_millis() as u64;
+    let elapsed_ms = (turn_start.elapsed().as_millis() as u64).saturating_sub(retry_wait_ms);
     usage.record_turn(turn_num, &resp, elapsed_ms);
 
     let has_tool_calls = resp
@@ -726,7 +739,7 @@ pub(crate) fn execute_common_tool(
             agent_ctx,
         );
         let follow = out.starts_with("[File: ")
-            && !out.ends_with("\n(already read)")
+            && !out.ends_with("\n(already read; pass a later start_line if truncated)")
             && !out.contains("exceeds total");
         return (out, follow.then_some(spec.followup_prompt), Vec::new());
     }

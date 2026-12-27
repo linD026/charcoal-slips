@@ -134,22 +134,27 @@ struct ModelListItem {
 /// - `https://host/chat/completions` -> `https://host/models`
 /// - `https://host/v1` -> `https://host/v1/models`
 pub fn models_url_from_endpoint(endpoint: &str) -> Option<String> {
-    let trimmed = endpoint.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
+    let without_frag = endpoint.trim().split('#').next().unwrap_or("");
+    let (base_url, query) = match without_frag.split_once('?') {
+        Some((p, q)) => (p.trim_end_matches('/'), Some(q)),
+        None => (without_frag.trim_end_matches('/'), None),
+    };
+    if base_url.is_empty() {
         return None;
     }
-    if let Some(prefix) = trimmed.strip_suffix("/chat/completions") {
+    let suffix = query.map(|q| format!("?{}", q)).unwrap_or_default();
+    if let Some(prefix) = base_url.strip_suffix("/chat/completions") {
         let base = prefix.trim_end_matches('/');
         if base.is_empty() {
             return None;
         }
-        return Some(format!("{}/models", base));
+        return Some(format!("{}/models{}", base, suffix));
     }
-    if trimmed.ends_with("/models") {
-        return Some(trimmed.to_string());
+    if base_url.ends_with("/models") {
+        return Some(format!("{}{}", base_url, suffix));
     }
-    let origin = origin_from_endpoint(trimmed)?;
-    let path = trimmed
+    let origin = origin_from_endpoint(base_url)?;
+    let path = base_url
         .strip_prefix(&origin)
         .unwrap_or("")
         .trim_end_matches('/');

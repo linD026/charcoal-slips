@@ -63,24 +63,9 @@ impl CCslipsApp {
             self.append_log("[BUILD] ⏳ Build already in progress.");
             return;
         }
-        if self.config.build.auto_save_before_build {
-            if self.current_file.is_some() && !self.save_current_file() {
-                self.append_log("[BUILD] ⚠ Aborted build: active file could not be saved.");
-                return;
-            }
-            for tab_idx in 0..self.general_panel.tabs.len() {
-                let needs_save = matches!(
-                    self.general_panel.tabs.get(tab_idx),
-                    Some(crate::ui::panels::general::GeneralTabItem::Editor(pane))
-                        if pane.file.is_some() && pane.is_dirty()
-                );
-                if needs_save && !self.save_general_editor_at(tab_idx) {
-                    self.append_log(
-                        "[BUILD] ⚠ Aborted build: an open General Editor tab could not be saved.",
-                    );
-                    return;
-                }
-            }
+        if self.config.build.auto_save_before_build && !self.save_all_open_editors() {
+            self.append_log("[BUILD] ⚠ Aborted build: an open editor could not be saved.");
+            return;
         }
         let cmd = self.config.build.command.clone();
         let parts: Vec<String> = cmd.split_whitespace().map(ToOwned::to_owned).collect();

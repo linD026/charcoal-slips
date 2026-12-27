@@ -223,8 +223,8 @@ impl CCslipsApp {
 
         let meta = match fs::metadata(&path) {
             Ok(m) => m,
-            Err(_) => {
-                if !path.exists() && self.file_sync.external_state != ExternalFileState::Deleted {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if self.file_sync.external_state != ExternalFileState::Deleted {
                     self.file_sync.external_state = ExternalFileState::Deleted;
                     self.file_sync.conflict_blocks.clear();
                     self.append_log(&format!(
@@ -237,6 +237,7 @@ impl CCslipsApp {
                 }
                 return;
             }
+            Err(_) => return,
         };
 
         // If previously marked deleted and the file reappeared, continue below to diff/reload.
@@ -399,11 +400,28 @@ impl CCslipsApp {
             self.file_sync.last_disk_len = meta.len();
             if let Ok(disk_now) = fs::read_to_string(&path) {
                 self.file_sync.last_disk_hash = hash_text(&disk_now);
-                if hash_text(self.editor.flat_text()) == self.file_sync.last_disk_hash {
-                    let text_gen = self.editor.text_generation();
-                    let shared_buf = self.editor.shared_buffer();
+                let text_gen = self.editor.text_generation();
+                let shared_buf = self.editor.shared_buffer();
+                let matches_disk =
+                    hash_text(self.editor.flat_text()) == self.file_sync.last_disk_hash;
+                if matches_disk {
                     self.file_sync.saved_text_generation = text_gen;
-                    self.propagate_sync_snapshot(&shared_buf, text_gen);
+                }
+                let mtime = self.file_sync.last_disk_mtime;
+                let len = self.file_sync.last_disk_len;
+                let hash = self.file_sync.last_disk_hash;
+                for tab in &mut self.general_panel.tabs {
+                    if let crate::ui::panels::general::GeneralTabItem::Editor(pane) = tab
+                        && std::rc::Rc::ptr_eq(&pane.editor.shared_buffer(), &shared_buf)
+                    {
+                        pane.file_sync.last_disk_mtime = mtime;
+                        pane.file_sync.last_disk_len = len;
+                        pane.file_sync.last_disk_hash = hash;
+                        if matches_disk {
+                            pane.file_sync.saved_text_generation = text_gen;
+                        }
+                        pane.file_sync.clear_conflicts();
+                    }
                 }
             } else if let Some(disk_text) = self.file_sync.pending_disk_text.as_deref() {
                 self.file_sync.last_disk_hash = hash_text(disk_text);

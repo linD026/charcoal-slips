@@ -438,22 +438,17 @@ impl CCslipsApp {
 
         if self.search_state.search_all_files {
             // Flush Central and every dirty General Editor tab so external conflicts are respected.
-            if self.current_file.is_some() && !self.save_current_file() {
+            if !self.save_all_open_editors() {
                 return;
             }
-            for tab_idx in 0..self.general_panel.tabs.len() {
-                let needs_save = matches!(
-                    self.general_panel.tabs.get(tab_idx),
-                    Some(crate::ui::panels::general::GeneralTabItem::Editor(pane))
-                        if pane.file.is_some() && pane.is_dirty()
-                );
-                if needs_save && !self.save_general_editor_at(tab_idx) {
-                    return;
-                }
-            }
 
-            let files =
-                collect_workspace_files(Path::new(&self.config.build.working_directory), None, &[]);
+            let working_dir = PathBuf::from(&self.config.build.working_directory);
+            let canon_current = self
+                .current_file
+                .as_deref()
+                .and_then(|p| fs::canonicalize(p).ok());
+            let files = collect_workspace_files(&working_dir, None, &[]);
+            let mut modified_any = false;
             for path in files {
                 let Ok(content) = fs::read_to_string(&path) else {
                     continue;
@@ -469,7 +464,10 @@ impl CCslipsApp {
                         ));
                         continue;
                     }
-                    let is_central = self.current_file.as_ref() == Some(&path);
+                    let is_central = self.current_file.as_ref() == Some(&path)
+                        || canon_current
+                            .as_ref()
+                            .is_some_and(|c| fs::canonicalize(&path).ok().as_ref() == Some(c));
                     if is_central {
                         let total = self.editor.len_chars();
                         self.editor.replace_char_range(0, total, &new_content, true);
@@ -490,8 +488,18 @@ impl CCslipsApp {
                         );
                     }
                     self.search_state.record_file_replaced(&path, count);
-                    self.notify_file_event(crate::fileops::FileEventKind::Saved, Some(&path));
+                    // Reuse in-memory text so Replace All never re-reads modified files.
+                    self.workspace_intel.handle_saved_file(
+                        &working_dir,
+                        &self.config.editor.autocomplete_scan_dirs,
+                        &path,
+                        Some(&new_content),
+                    );
+                    modified_any = true;
                 }
+            }
+            if modified_any {
+                crate::fileops::invalidate_dir_cache();
             }
         } else {
             let current = self.editor.flat_text().to_string();

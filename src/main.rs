@@ -275,30 +275,7 @@ impl eframe::App for CCslipsApp {
         }
 
         if ctx.input(|i| i.viewport().close_requested()) {
-            let mut close_ok = true;
-            if self.current_file.is_some() && !self.save_current_file() {
-                close_ok = false;
-            }
-            // Save standalone dirty General Editor tabs so edits are not silently lost on exit.
-            let editor_indices: Vec<usize> = self
-                .general_panel
-                .tabs
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, tab)| {
-                    matches!(tab, ui::panels::general::GeneralTabItem::Editor(_)).then_some(idx)
-                })
-                .collect();
-            for tab_idx in editor_indices {
-                if !self.save_general_editor_at(tab_idx)
-                    && let Some(ui::panels::general::GeneralTabItem::Editor(pane)) =
-                        self.general_panel.tabs.get(tab_idx)
-                    && pane.file.is_some()
-                    && pane.is_dirty()
-                {
-                    close_ok = false;
-                }
-            }
+            let close_ok = self.save_all_open_editors();
             if !close_ok {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();

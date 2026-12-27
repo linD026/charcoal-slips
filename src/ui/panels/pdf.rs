@@ -110,24 +110,28 @@ impl CCslipsApp {
                     .fill(egui::Color32::from_rgba_unmultiplied(180, 45, 45, 50))
                     .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
+                        ui.add(
+                            egui::Label::new(
                                 egui::RichText::new(format!(
                                     "⚠ Build failed ({}) — showing last valid PDF",
                                     err
                                 ))
                                 .color(egui::Color32::from_rgb(245, 140, 120)),
-                            );
-                        });
+                            )
+                            .wrap(true),
+                        );
                     });
             } else if let Some(ref err) = self.pdf_state.last_error {
                 egui::Frame::none()
                     .fill(egui::Color32::from_rgba_unmultiplied(180, 120, 30, 45))
                     .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                     .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(format!("⚠ {}", err))
-                                .color(egui::Color32::from_rgb(245, 200, 120)),
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("⚠ {}", err))
+                                    .color(egui::Color32::from_rgb(245, 200, 120)),
+                            )
+                            .wrap(true),
                         );
                     });
             }

@@ -177,13 +177,21 @@ impl AgentContext {
             } else if self.messages.len() > self.current_user_idx + 2 {
                 let start = self.current_user_idx + 1;
                 let mut end = start + 1;
-                // Keep an assistant tool-call turn grouped with all its immediate `role: "tool"` replies.
+                // Keep an assistant tool-call turn grouped with all its immediate tool replies
+                // (OpenAI `role: "tool"` and native Ollama `assistant` `[Tool Output: ...]`).
                 let has_tool_calls = self.messages[start]
                     .tool_calls
                     .as_ref()
                     .is_some_and(|c| !c.is_empty());
                 if has_tool_calls {
-                    while end < self.messages.len() && self.messages[end].role == "tool" {
+                    while end < self.messages.len()
+                        && (self.messages[end].role == "tool"
+                            || (self.messages[end].role == "assistant"
+                                && self.messages[end]
+                                    .content
+                                    .as_deref()
+                                    .is_some_and(|c| c.starts_with("[Tool Output: "))))
+                    {
                         end += 1;
                     }
                 }

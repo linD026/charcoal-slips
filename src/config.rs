@@ -825,27 +825,43 @@ impl CCslipsApp {
         if pdf_settings_changed(prev_cfg, &self.config) {
             self.schedule_pdf_reload(ctx);
         }
-        if prev_cfg.build.working_directory != self.config.build.working_directory
-            && let Some(ctx) = ctx
-        {
-            if let Err(err) = self
-                .workspace_intel
-                .auto_scan
-                .save_if_dirty(Path::new(crate::DB_PATH))
-            {
-                self.append_log(&format!("[AUTO] Failed to save autocomplete DB: {}", err));
-            }
-            let wd = PathBuf::from(&self.config.build.working_directory);
-            if let Err(err) = self.workspace_intel.auto_scan.load_for_workspace(
-                Path::new(crate::DB_PATH),
-                &wd,
-                &self.config.editor.autocomplete_scan_dirs,
-                ctx,
-            ) {
-                self.append_log(&format!("[AUTO] Failed to load autocomplete DB: {}", err));
+        let wd_changed = prev_cfg.build.working_directory != self.config.build.working_directory;
+        let bib_changed = prev_cfg.editor.bib_dir != self.config.editor.bib_dir;
+        let scan_dirs_changed = crate::autocomplete::auto_scan::normalize_scan_dirs(
+            &prev_cfg.editor.autocomplete_scan_dirs,
+        ) != crate::autocomplete::auto_scan::normalize_scan_dirs(
+            &self.config.editor.autocomplete_scan_dirs,
+        );
+        if let Some(ctx) = ctx {
+            if wd_changed {
+                if let Err(err) = self
+                    .workspace_intel
+                    .auto_scan
+                    .save_if_dirty(Path::new(crate::DB_PATH))
+                {
+                    self.append_log(&format!("[AUTO] Failed to save autocomplete DB: {}", err));
+                }
+                let wd = PathBuf::from(&self.config.build.working_directory);
+                if let Err(err) = self.workspace_intel.auto_scan.load_for_workspace(
+                    Path::new(crate::DB_PATH),
+                    &wd,
+                    &self.config.editor.autocomplete_scan_dirs,
+                    ctx,
+                ) {
+                    self.append_log(&format!("[AUTO] Failed to load autocomplete DB: {}", err));
+                }
+            } else if scan_dirs_changed {
+                let wd = PathBuf::from(&self.config.build.working_directory);
+                self.workspace_intel.auto_scan.start_background_scan(
+                    wd,
+                    self.config.editor.autocomplete_scan_dirs.clone(),
+                    ctx,
+                );
             }
         }
-        self.notify_file_event(FileEventKind::WorkspaceChanged, None);
+        if wd_changed || bib_changed {
+            self.notify_file_event(FileEventKind::WorkspaceChanged, None);
+        }
     }
 
     /// Loads a new config file from `path`, making it the active `config_path` and refreshing
@@ -914,12 +930,8 @@ impl CCslipsApp {
 
         match parse_config_from_path(&self.config_path) {
             Ok(disk_cfg) => {
-                let pdf_changed = pdf_settings_changed(&self.config, &disk_cfg);
-                self.config = disk_cfg;
-                self.config_parse_error = false;
-                if pdf_changed {
-                    self.schedule_pdf_reload(ctx);
-                }
+                let prev_cfg = std::mem::replace(&mut self.config, disk_cfg);
+                self.finish_config_update(&prev_cfg, ctx);
             }
             Err(err) => {
                 self.config_parse_error = true;

@@ -138,7 +138,11 @@ pub fn collect_diff_candidates(entry: &ChatEntry) -> Vec<(String, &str)> {
     }
     for step in &entry.steps {
         if step.kind == AgentStepKind::Tool && step.summary == "grep_para" {
-            candidates.extend(parse_grep_para_sections(&step.detail));
+            let output = step
+                .detail
+                .split_once("\n\nOutput:\n")
+                .map_or(step.detail.as_str(), |(_, out)| out);
+            candidates.extend(parse_grep_para_sections(output));
         }
     }
     candidates

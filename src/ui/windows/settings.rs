@@ -67,6 +67,27 @@ impl Default for SettingsState {
 }
 
 impl SettingsState {
+    /// Lightweight placeholder swapped into `self.settings_state` while rendering the modal,
+    /// avoiding per-frame `serde_json::to_string_pretty` and buffer cloning.
+    fn empty_placeholder() -> Self {
+        Self {
+            is_open: false,
+            active_tab: SettingsTab::Build,
+            draft: CCslipsConfig::default(),
+            path_input: String::new(),
+            raw_json: String::new(),
+            raw_json_dirty: false,
+            show_browser: false,
+            browser_root: PathBuf::new(),
+            status_msg: None,
+            pdf_path_buf: String::new(),
+            pdfium_lib_buf: String::new(),
+            label_cmds_buf: String::new(),
+            scan_dirs_buf: String::new(),
+            api_key_buf: String::new(),
+        }
+    }
+
     /// Opens the Settings modal seeded with a fresh copy of `cfg` and `active_path`.
     pub fn open_from(&mut self, cfg: &CCslipsConfig, active_path: &Path) {
         self.draft = cfg.clone();
@@ -115,7 +136,8 @@ impl CCslipsApp {
         }
 
         // Move draft state out temporarily so footer/file buttons can call `&mut self` config helpers.
-        let mut st = std::mem::take(&mut self.settings_state);
+        let mut st =
+            std::mem::replace(&mut self.settings_state, SettingsState::empty_placeholder());
         let mut window_open = st.is_open;
         let mut close_clicked = false;
         let mut load_requested: Option<PathBuf> = None;
@@ -179,10 +201,11 @@ impl CCslipsApp {
                 let auto_count = self.workspace_intel.auto_scan.by_trigger.len();
                 let auto_scanning = self.workspace_intel.auto_scan.is_scanning;
                 if render_tab_body(ui, &mut st, auto_count, auto_scanning) {
-                    let wd = PathBuf::from(&st.draft.build.working_directory);
+                    // Use the active saved config so an unapplied draft cannot corrupt `auto_scan`.
+                    let wd = PathBuf::from(&self.config.build.working_directory);
                     self.workspace_intel.auto_scan.start_background_scan(
                         wd,
-                        st.draft.editor.autocomplete_scan_dirs.clone(),
+                        self.config.editor.autocomplete_scan_dirs.clone(),
                         ctx,
                     );
                     st.status_msg = Some((
@@ -206,12 +229,14 @@ impl CCslipsApp {
                 ui.horizontal(|ui| {
                     if ui.button("✅ Apply").clicked() {
                         match st.sync_draft_from_raw_if_dirty() {
-                            Ok(()) => {
-                                let _ = self.apply_config(st.draft.clone(), Some(ctx), false);
-                                st.sync_raw_from_draft();
-                                st.status_msg =
-                                    Some((false, "Applied settings in memory.".to_string()));
-                            }
+                            Ok(()) => match self.apply_config(st.draft.clone(), Some(ctx), false) {
+                                Ok(()) => {
+                                    st.sync_raw_from_draft();
+                                    st.status_msg =
+                                        Some((false, "Applied settings in memory.".to_string()));
+                                }
+                                Err(err) => st.status_msg = Some((true, err)),
+                            },
                             Err(err) => st.status_msg = Some((true, err)),
                         }
                     }
@@ -1136,7 +1161,8 @@ fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
 /// Renders an in-app directory tree filtering to directories and `.json` config files.
 fn render_json_file_browser(ui: &mut egui::Ui, dir: &Path, selected_path: &str) -> Option<PathBuf> {
     let mut picked = None;
-    let (dirs, json_files) = crate::fileops::list_sorted_dir_entries(dir, Some("json"), true);
+    let listed = crate::fileops::list_sorted_dir_entries(dir, Some("json"), true);
+    let (dirs, json_files) = &*listed;
 
     for d in dirs {
         let name = d
@@ -1145,10 +1171,10 @@ fn render_json_file_browser(ui: &mut egui::Ui, dir: &Path, selected_path: &str) 
             .to_string_lossy()
             .to_string();
         egui::CollapsingHeader::new(format!("📁 {}", name))
-            .id_source(&d)
+            .id_source(d)
             .default_open(false)
             .show(ui, |ui| {
-                if let Some(sub) = render_json_file_browser(ui, &d, selected_path) {
+                if let Some(sub) = render_json_file_browser(ui, d, selected_path) {
                     picked = Some(sub);
                 }
             });
@@ -1165,7 +1191,7 @@ fn render_json_file_browser(ui: &mut egui::Ui, dir: &Path, selected_path: &str) 
             .selectable_label(is_selected, format!("⚙ {}", name))
             .clicked()
         {
-            picked = Some(f);
+            picked = Some(f.to_path_buf());
         }
     }
 

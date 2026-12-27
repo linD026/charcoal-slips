@@ -17,7 +17,9 @@
 
 use super::latex_index::{is_escaped_byte, strip_tex_comment};
 use crate::db::{open_existing_db, with_db_tx};
-use crate::fileops::workspace::{collect_workspace_files, relative_workspace_path, workspace_tier};
+use crate::fileops::workspace::{
+    collect_workspace_files, relative_workspace_path, tier_from_relative_path,
+};
 use crate::text_diff::truncate_chars;
 use eframe::egui;
 use rusqlite::params;
@@ -215,12 +217,15 @@ impl AutoAutocompleteState {
         Some(self.entries.len())
     }
 
-    /// Incrementally re-scans a single saved `.tex`/`.sty`/`.cls` file if inside `scan_dirs`.
-    pub fn rescan_saved_file(
+    /// Incrementally updates a saved `.tex`/`.sty`/`.cls` file using already-read `text`,
+    /// avoiding a duplicate disk read. Does not overwrite `has_scan_meta` or `scan_dirs_used`
+    /// so mid-startup saves cannot persist a partial single-file database.
+    pub(crate) fn update_saved_file_text(
         &mut self,
         working_dir: &Path,
         scan_dirs: &[String],
         file_path: &Path,
+        text: &str,
     ) -> Option<usize> {
         if !has_macro_extension(file_path) {
             return None;
@@ -233,29 +238,44 @@ impl AutoAutocompleteState {
         if !is_rel_in_scan_scope(&rel, scan_dirs) {
             return None;
         }
-        let content = fs::read_to_string(file_path).ok()?;
-        let parsed = parse_macros_in_text(&content, &rel);
+        let parsed = parse_macros_in_text(text, &rel);
         let count = parsed.len();
 
         self.workspace_root = Some(root);
         self.entries.retain(|e| e.source_file != rel);
         self.entries.extend(parsed);
-        self.has_scan_meta = true;
-        self.scan_dirs_used = scan_dirs.to_vec();
         self.dirty = true;
         self.rebuild_index();
         Some(count)
     }
 
-    /// Drops stored entries whose `source_file` matches or resides under `deleted_path`.
-    pub fn remove_deleted_path(&mut self, working_dir: &Path, deleted_path: &Path) -> bool {
+    /// Incrementally re-scans a single saved `.tex`/`.sty`/`.cls` file if inside `scan_dirs`.
+    #[cfg(test)]
+    pub fn rescan_saved_file(
+        &mut self,
+        working_dir: &Path,
+        scan_dirs: &[String],
+        file_path: &Path,
+    ) -> Option<usize> {
+        if !has_macro_extension(file_path) {
+            return None;
+        }
+        let content = fs::read_to_string(file_path).ok()?;
+        self.update_saved_file_text(working_dir, scan_dirs, file_path, &content)
+    }
+
+    /// Resolves `path` to its normalized workspace-relative POSIX key before deletion so
+    /// symlinked or non-canonical paths still match after `fs::remove_*` runs.
+    pub(crate) fn resolve_rel_for_delete(&self, working_dir: &Path, path: &Path) -> Option<String> {
         let root = self
             .workspace_root
             .clone()
             .unwrap_or_else(|| canonical_workspace_root(working_dir));
-        let Some(rel) = normalized_rel_string(&root, deleted_path) else {
-            return false;
-        };
+        normalized_rel_string(&root, path)
+    }
+
+    /// Drops stored entries whose `source_file` matches or resides under normalized `rel`.
+    pub(crate) fn remove_deleted_rel(&mut self, rel: &str) -> bool {
         let prefix = format!("{}/", rel);
         let before = self.entries.len();
         self.entries
@@ -266,6 +286,15 @@ impl AutoAutocompleteState {
         self.dirty = true;
         self.rebuild_index();
         true
+    }
+
+    /// Drops stored entries whose `source_file` matches or resides under `deleted_path`.
+    #[cfg(test)]
+    pub fn remove_deleted_path(&mut self, working_dir: &Path, deleted_path: &Path) -> bool {
+        let Some(rel) = self.resolve_rel_for_delete(working_dir, deleted_path) else {
+            return false;
+        };
+        self.remove_deleted_rel(&rel)
     }
 
     /// Persists workspace entries and scan metadata atomically if modified this session.
@@ -334,13 +363,10 @@ impl AutoAutocompleteState {
     }
 
     fn rebuild_index(&mut self) {
-        let root = self
-            .workspace_root
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("."));
+        // `source_file` is already workspace-relative POSIX; classify directly with zero syscalls.
         self.entries.sort_by(|a, b| {
-            let ta = workspace_tier(&root, Path::new(&a.source_file));
-            let tb = workspace_tier(&root, Path::new(&b.source_file));
+            let ta = tier_from_relative_path(Path::new(&a.source_file));
+            let tb = tier_from_relative_path(Path::new(&b.source_file));
             ta.cmp(&tb)
                 .then_with(|| a.source_file.cmp(&b.source_file))
                 .then_with(|| a.trigger.cmp(&b.trigger))

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 // Renders a checkbox tree for the delete modal
 pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet<PathBuf>) {
-    let (dirs, files) = list_sorted_dir_entries(path, None, false);
+    let listed = list_sorted_dir_entries(path, None, false);
+    let (dirs, files) = &*listed;
     if !dirs.is_empty() || !files.is_empty() {
         for d in dirs {
             let name = d
@@ -15,18 +16,18 @@ pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet
                 .to_string_lossy()
                 .to_string();
             ui.horizontal(|ui| {
-                let mut is_checked = selected.contains(&d);
+                let mut is_checked = selected.contains(d);
                 if ui.checkbox(&mut is_checked, "").clicked() {
                     if is_checked {
                         selected.insert(d.clone());
                     } else {
-                        selected.remove(&d);
+                        selected.remove(d);
                     }
                 }
                 egui::CollapsingHeader::new(format!("📁 {}", name))
                     .default_open(false)
                     .show(ui, |ui| {
-                        render_delete_tree(ui, &d, selected);
+                        render_delete_tree(ui, d, selected);
                     });
             });
         }
@@ -37,7 +38,7 @@ pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet
                 .to_string_lossy()
                 .to_string();
             ui.horizontal(|ui| {
-                let mut is_checked = selected.contains(&f);
+                let mut is_checked = selected.contains(f);
                 if ui
                     .checkbox(&mut is_checked, format!("📄 {}", name))
                     .clicked()
@@ -45,7 +46,7 @@ pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet
                     if is_checked {
                         selected.insert(f.clone());
                     } else {
-                        selected.remove(&f);
+                        selected.remove(f);
                     }
                 }
             });
@@ -55,21 +56,21 @@ pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet
 
 // Renders a radio-button tree for selecting a target directory
 pub fn render_select_dir_tree(ui: &mut egui::Ui, path: &Path, selected: &mut PathBuf) {
-    let (dirs, _) = list_sorted_dir_entries(path, None, false);
-    for d in dirs {
+    let listed = list_sorted_dir_entries(path, None, false);
+    for d in &listed.0 {
         let name = d
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
         ui.horizontal(|ui| {
-            if ui.radio(*selected == d, "").clicked() {
+            if ui.radio(*selected == *d, "").clicked() {
                 *selected = d.clone();
             }
             egui::CollapsingHeader::new(format!("📁 {}", name))
                 .default_open(false)
                 .show(ui, |ui| {
-                    render_select_dir_tree(ui, &d, selected);
+                    render_select_dir_tree(ui, d, selected);
                 });
         });
     }

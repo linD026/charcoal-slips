@@ -186,14 +186,38 @@ pub fn format_bytes(bytes: usize) -> String {
     }
 }
 
-/// Returns resident set size (RSS) in bytes from `/proc/self/statm` on Linux.
+/// Returns resident set size (RSS) in bytes from `/proc/self/status` on Linux, throttled to 1 Hz
+/// so per-frame `RightTab::Monitor` rendering never reads procfs 60 times a second.
 pub fn process_rss_bytes() -> Option<usize> {
     #[cfg(target_os = "linux")]
     {
-        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
-        let resident_pages: usize = statm.split_whitespace().nth(1)?.parse().ok()?;
-        // Linux standard userspace page size fallback (4 KiB) when sysconf isn't queried.
-        Some(resident_pages * 4096)
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+
+        type RssCache = Mutex<Option<(Instant, Option<usize>)>>;
+        static CACHE: OnceLock<RssCache> = OnceLock::new();
+        let now = Instant::now();
+        let cache = CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock()
+            && let Some((ts, rss)) = *guard
+            && now.duration_since(ts) < Duration::from_secs(1)
+        {
+            return rss;
+        }
+        // `VmRSS` reports KiB independent of kernel page size (4/16/64 KiB).
+        let rss = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status.lines().find_map(|line| {
+                    let rest = line.strip_prefix("VmRSS:")?;
+                    let kb: usize = rest.split_whitespace().next()?.parse().ok()?;
+                    Some(kb * 1024)
+                })
+            });
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((now, rss));
+        }
+        rss
     }
     #[cfg(not(target_os = "linux"))]
     {

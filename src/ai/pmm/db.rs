@@ -121,13 +121,15 @@ pub fn load_pmm(db_path: &Path, memory: &mut ConversationMemory) -> Result<usize
 ///
 /// Returns `Ok(0)` when `db_path` does not yet exist (never creates an empty DB file).
 pub fn clear_pmm(db_path: &Path) -> Result<usize, String> {
-    let Some(conn) = open_existing_db(db_path, PMM_SCHEMA_SQL)? else {
+    if !db_path.exists() {
         return Ok(0);
-    };
-    conn.execute("DELETE FROM pmm_compression", [])
-        .map_err(|e| format!("Failed to clear PMM compression: {}", e))?;
-    conn.execute("DELETE FROM pmm_messages", [])
-        .map_err(|e| format!("Failed to clear PMM rows: {}", e))
+    }
+    with_db_tx(db_path, PMM_SCHEMA_SQL, |tx| {
+        tx.execute("DELETE FROM pmm_compression", [])
+            .map_err(|e| format!("Failed to clear PMM compression: {}", e))?;
+        tx.execute("DELETE FROM pmm_messages", [])
+            .map_err(|e| format!("Failed to clear PMM rows: {}", e))
+    })
 }
 
 #[cfg(test)]

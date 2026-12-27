@@ -103,10 +103,6 @@ impl CCslipsApp {
                         self.search_state.focus_replace = false;
                     }
 
-                    if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::R)) {
-                        replace_res.request_focus();
-                    }
-
                     let replace_enabled = !self.search_state.query_modified
                         && !self.search_state.has_reached_end
                         && !self.search_state.matches.is_empty();

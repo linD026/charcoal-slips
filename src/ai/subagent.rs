@@ -90,7 +90,27 @@ pub fn run_subagents_fork(
                     if id >= total {
                         break;
                     }
-                    let outcome = run_single_subagent(id, &tasks_ref[id], ctx_ref);
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run_single_subagent(id, &tasks_ref[id], ctx_ref)
+                    }))
+                    .unwrap_or_else(|_| {
+                        let msg = "Sub-agent panicked unexpectedly.".to_string();
+                        let _ = ctx_ref.tx.send(AiEvent::SubagentFinished {
+                            job_id: ctx_ref.job_id,
+                            sub_id: id,
+                            status: AiStatus::Failed,
+                            output: msg.clone(),
+                            usage: Box::new(TokenUsage::from_config(ctx_ref.config)),
+                            raw_messages: Vec::new(),
+                        });
+                        ctx_ref.egui_ctx.request_repaint();
+                        SubagentOutcome {
+                            name: tasks_ref[id].name.clone(),
+                            status: AiStatus::Failed,
+                            output: msg,
+                            usage: TokenUsage::from_config(ctx_ref.config),
+                        }
+                    });
                     if let Ok(mut guard) = results.lock() {
                         guard[id] = Some(outcome);
                     }
@@ -101,7 +121,7 @@ pub fn run_subagents_fork(
 
     results
         .into_inner()
-        .unwrap_or_default()
+        .unwrap_or_else(|e| e.into_inner())
         .into_iter()
         .enumerate()
         .map(|(id, opt)| {

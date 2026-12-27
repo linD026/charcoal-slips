@@ -316,6 +316,10 @@ impl ChatState {
                     self.memory_file_cache.borrow_mut().take();
                 }
                 if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
+                    // Non-error step progress confirms the attempt succeeded after any prior retry wait.
+                    if step.kind != crate::ai::AgentStepKind::Error {
+                        entry.active_retry = None;
+                    }
                     entry.steps.push(*step);
                     entry.usage = *usage;
                 }
@@ -581,17 +585,21 @@ impl ChatState {
         self.compression_gen = self.memory.generation();
         self.compression_error = None;
         *self.usage_cache.borrow_mut() = None;
+        self.memory_file_cache.borrow_mut().take();
     }
 
     /// Rebuilds PMM history in chronological order from completed `in_memory` entries,
     /// preserving any active compression checkpoint only if no leading messages were trimmed away.
     pub fn rebuild_memory(&mut self) {
+        let next_gen = self.memory.generation().wrapping_add(1);
         let comp = self.snapshot_compression();
-        let (mem, dropped_prefix) = build_memory_from_entries(
+        let (mut mem, dropped_prefix) = build_memory_from_entries(
             &self.entries,
             self.memory.max_messages,
             self.memory.max_chars,
         );
+        // Keep `generation` monotonic across rebuilds so in-flight compressions cannot match stale state.
+        mem.set_min_generation(next_gen);
         self.memory = mem;
         if dropped_prefix == 0 {
             reapply_compression(&mut self.memory, comp);
@@ -1048,7 +1056,9 @@ mod tests {
         );
         assert!(chat.entries[1].visible_turns().count() == 1);
 
+        let gen_before = chat.memory.generation();
         chat.rebuild_memory();
         assert_eq!(chat.memory.len(), 5);
+        assert!(chat.memory.generation() > gen_before);
     }
 }

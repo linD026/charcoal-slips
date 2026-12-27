@@ -25,18 +25,19 @@ You can modify `config_charcoal_slips.json` to change the configuration, such as
 
 ## Shortcuts
 
-### Editor
+### Editor & Navigation
 
-- `Ctrl`+`S` to save the current file and build.
-    > Note that ccslips performs auto-save when you switch to another file.
-    > You can customize the build command in the configuration.
-- `Ctrl`+`I` to send the selected words to LLM.
-    > You can customize the system prompt and inference platform in the configuration.
-- `Ctrl + B` to bold the selected text.
+- `Ctrl`+`S` saves the focused editor pane (builds only from the Central Editor).
+    > Note that switching away from Central auto-saves if clean of external conflicts.
+    > You can customize the build command in `.ccslips/config_charcoal_slips.json` or `Settings`.
+- `Ctrl`+`I` runs the stateless `Grammar` tool on the active selection (or cursor paragraph).
+- `Ctrl`+`B` bolds the selected text.
+- `Ctrl`+`W` closes the focused pane/tab (`Ctrl`+`PageUp`/`PageDown` cycles panes/tabs).
+- `Ctrl`+`R` reloads the PDF preview.
+- `Ctrl`+`]` / `Ctrl`+`T` jumps to / pops from the Vim-style tag stack; `Ctrl`+`Enter` goes to definition on the active autocomplete item.
+- `Alt`+`V` (or `Alt`+Click / `Alt`+Drag) toggles multi-line vertical column editing.
 
 ### Search and Replace
 
-- `Ctrl`+`f` to open the panel.
-    - `Esc` to close the panel.
-    - `Ctrl`+`r` to switch from search input to replace input.
-        > Note that you only can use this when you open the panel.
+- `Ctrl`+`F` opens PDF search (when PDF is focused) or the floating Find & Replace window.
+    - `Esc` dismisses Autocomplete first, then PDF search, then Find & Replace.

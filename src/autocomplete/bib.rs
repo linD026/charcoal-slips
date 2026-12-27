@@ -50,22 +50,21 @@ impl BibIndex {
         })
     }
 
-    /// Scans all `.bib` files inside `workspace.join(bib_dir)` (falling back to workspace
-    /// root `.bib` files if `bib_dir` yields none) into a structured [`BibIndex`].
+    /// Scans `.bib` files under `workspace` and, when `bib_dir` resolves outside `workspace`,
+    /// also scans `bib_dir` and merges both (ordered by workspace priority).
     pub fn scan_workspace(workspace: &Path, bib_dir: &str) -> Self {
         let mut index = Self::default();
         let target_dir = workspace.join(bib_dir);
-        let mut bib_files = if target_dir.is_dir() && target_dir != workspace {
-            collect_workspace_files(&target_dir, Some(&["bib"]), &[])
-        } else {
-            Vec::new()
-        };
-        for p in collect_workspace_files(workspace, Some(&["bib"]), &[]) {
-            if !bib_files.contains(&p) {
-                bib_files.push(p);
+        let mut bib_files = collect_workspace_files(workspace, Some(&["bib"]), &[]);
+        if target_dir.is_dir() && !target_dir.starts_with(workspace) {
+            let mut seen: std::collections::HashSet<PathBuf> = bib_files.iter().cloned().collect();
+            for p in collect_workspace_files(&target_dir, Some(&["bib"]), &[]) {
+                if seen.insert(p.clone()) {
+                    bib_files.push(p);
+                }
             }
+            sort_paths_by_workspace_priority(workspace, &mut bib_files);
         }
-        sort_paths_by_workspace_priority(workspace, &mut bib_files);
 
         for path in bib_files {
             let Ok(content) = fs::read_to_string(&path) else {
@@ -85,6 +84,8 @@ pub fn parse_bib_file(file: &Path, content: &str) -> Vec<BibEntry> {
     let mut entries = Vec::new();
     let bytes = content.as_bytes();
     let mut idx = 0usize;
+    let mut prev_pos = 0usize;
+    let mut prev_line = 1u32;
 
     while idx < bytes.len() {
         let Some(at_rel) = content[idx..].find('@') else {
@@ -134,7 +135,12 @@ pub fn parse_bib_file(file: &Path, content: &str) -> Vec<BibEntry> {
             continue;
         }
 
-        let line = content[..at_pos].bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+        prev_line += content[prev_pos..at_pos]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count() as u32;
+        prev_pos = at_pos;
+        let line = prev_line;
         let fields = parse_bib_fields(&body[comma_rel + 1..]);
 
         let title = fields.get("title").cloned();

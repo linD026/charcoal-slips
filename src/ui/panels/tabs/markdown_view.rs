@@ -9,7 +9,9 @@ use crate::ui::theme::UiPalette;
 use eframe::egui;
 use std::fs;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
+
+const DISK_STAT_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Per-tab state for one rendered Markdown file inside the General Panel.
 pub struct MarkdownTabState {
@@ -18,6 +20,7 @@ pub struct MarkdownTabState {
     cached_text: String,
     cached_mtime: Option<SystemTime>,
     cached_generation: Option<u64>,
+    last_stat_check: Option<Instant>,
     last_error: Option<String>,
     needs_reload: bool,
 }
@@ -31,6 +34,7 @@ impl MarkdownTabState {
             cached_text: String::new(),
             cached_mtime: None,
             cached_generation: None,
+            last_stat_check: None,
             last_error: None,
             needs_reload: true,
         }
@@ -39,6 +43,7 @@ impl MarkdownTabState {
     /// Forces a reload from disk on the next frame.
     pub fn request_reload(&mut self) {
         self.needs_reload = true;
+        self.last_stat_check = None;
     }
 
     /// Returns `true` when the cached snapshot lags behind `live_gen` (avoids cloning
@@ -60,6 +65,17 @@ impl MarkdownTabState {
             }
             return;
         }
+
+        let now = Instant::now();
+        if !self.needs_reload
+            && self.cached_generation.is_none()
+            && self
+                .last_stat_check
+                .is_some_and(|t| now.duration_since(t) < DISK_STAT_INTERVAL)
+        {
+            return;
+        }
+        self.last_stat_check = Some(now);
 
         let disk_mtime = fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         let disk_changed = self.needs_reload

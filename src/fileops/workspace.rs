@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const DIR_CACHE_TTL: Duration = Duration::from_millis(500);
@@ -16,7 +16,8 @@ struct DirCacheKey {
     skip_target: bool,
 }
 
-type DirCacheMap = HashMap<DirCacheKey, (Instant, (Vec<PathBuf>, Vec<PathBuf>))>;
+type DirCacheValue = Arc<(Vec<PathBuf>, Vec<PathBuf>)>;
+type DirCacheMap = HashMap<DirCacheKey, (Instant, DirCacheValue)>;
 
 fn dir_cache() -> &'static Mutex<DirCacheMap> {
     static CACHE: OnceLock<Mutex<DirCacheMap>> = OnceLock::new();
@@ -87,21 +88,6 @@ pub(crate) fn resolve_workspace_path(
     Ok((canon, rel))
 }
 
-/// Returns `true` when `path` is a regular file whose path relative to `working_dir` does not
-/// enter any ignored directory (`.git`, `.ccslips`, `target`, or `extra_ignored_dirs`).
-pub fn is_searchable_workspace_file(
-    working_dir: &Path,
-    path: &Path,
-    extra_ignored_dirs: &[&str],
-) -> bool {
-    let rel = path.strip_prefix(working_dir).unwrap_or(path);
-    path.is_file()
-        && !rel.components().any(|c| {
-            let s = c.as_os_str().to_string_lossy();
-            is_ignored_workspace_component(&s, extra_ignored_dirs)
-        })
-}
-
 /// Canonicalizes `working_dir` at most once when any path in `paths` lacks a direct prefix match.
 pub(crate) fn canonical_wd_if_needed<'a>(
     working_dir: &Path,
@@ -156,7 +142,7 @@ pub(crate) fn tier_from_relative_path(rel: &Path) -> u8 {
             match first.to_string_lossy().as_ref() {
                 "src" => 0,
                 "bib" => 1,
-                "fig" => 2,
+                "fig" | "figs" => 2,
                 "tab" => 3,
                 _ => 5,
             }
@@ -207,19 +193,22 @@ pub fn collect_workspace_files(
             !is_ignored_workspace_component(&name, extra_ignored_dirs)
         })
         .flatten()
+        .filter(|entry| {
+            let ft = entry.file_type();
+            if ft.is_symlink() {
+                entry.path().is_file()
+            } else {
+                ft.is_file()
+            }
+        })
         .map(|entry| entry.into_path())
-        .filter(|path| {
-            if !is_searchable_workspace_file(working_dir, path, extra_ignored_dirs) {
-                return false;
-            }
-            match extensions {
-                Some(exts) => path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|ext| exts.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
-                    .unwrap_or(false),
-                None => true,
-            }
+        .filter(|path| match extensions {
+            Some(exts) => path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|ext| exts.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
+                .unwrap_or(false),
+            None => true,
         })
         .collect();
     sort_paths_by_workspace_priority(working_dir, &mut files);
@@ -229,19 +218,19 @@ pub fn collect_workspace_files(
 /// Lists immediate non-hidden child `(directories, files)` of `dir`, sorted lexicographically.
 ///
 /// Uses `entry.file_type()` (falling back to `is_dir()` only for symlinks) to avoid redundant
-/// `stat` syscalls, and caches results for a short TTL (cleared by [`invalidate_dir_cache`]) so
-/// per-frame UI trees do not re-read the filesystem 60 times a second.
+/// `stat` syscalls, and caches results behind an `Arc` for a short TTL (cleared by
+/// [`invalidate_dir_cache`]) so per-frame UI trees never clone path lists or hit disk 60x/s.
 ///
 /// When `skip_target` is `true`, omits entries named `"target"`. When `file_ext_filter` is
-/// `Some(ext)`, includes only files with that lowercase extension.
+/// `Some(ext)`, includes only files matching `ext` ASCII case-insensitively.
 pub fn list_sorted_dir_entries(
     dir: &Path,
     file_ext_filter: Option<&str>,
     skip_target: bool,
-) -> (Vec<PathBuf>, Vec<PathBuf>) {
+) -> Arc<(Vec<PathBuf>, Vec<PathBuf>)> {
     let key = DirCacheKey {
         dir: dir.to_path_buf(),
-        file_ext_filter: file_ext_filter.map(str::to_string),
+        file_ext_filter: file_ext_filter.map(|e| e.to_ascii_lowercase()),
         skip_target,
     };
     let now = Instant::now();
@@ -249,7 +238,7 @@ pub fn list_sorted_dir_entries(
         && let Some((ts, cached)) = cache.get(&key)
         && now.duration_since(*ts) < DIR_CACHE_TTL
     {
-        return cached.clone();
+        return Arc::clone(cached);
     }
 
     let mut dirs = Vec::new();
@@ -273,7 +262,7 @@ pub fn list_sorted_dir_entries(
                 .unwrap_or_else(|_| p.is_dir());
             if is_dir {
                 dirs.push(p);
-            } else if file_ext_filter.is_none_or(|ext| {
+            } else if key.file_ext_filter.as_deref().is_none_or(|ext| {
                 p.extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case(ext))
@@ -285,12 +274,12 @@ pub fn list_sorted_dir_entries(
 
     dirs.sort();
     files.sort();
-    let result = (dirs, files);
+    let result = Arc::new((dirs, files));
     if let Ok(mut cache) = dir_cache().lock() {
         if cache.len() >= DIR_CACHE_MAX_ENTRIES {
             cache.clear();
         }
-        cache.insert(key, (now, result.clone()));
+        cache.insert(key, (now, Arc::clone(&result)));
     }
     result
 }
@@ -320,22 +309,23 @@ mod tests {
             ]
         );
 
-        let (dirs, json_files) = list_sorted_dir_entries(tmp.path(), Some("json"), true);
-        assert_eq!(dirs, vec![tmp.path().join("chapters")]);
-        assert_eq!(json_files, vec![tmp.path().join("cfg.json")]);
+        let listed = list_sorted_dir_entries(tmp.path(), Some("json"), true);
+        let (dirs, json_files) = &*listed;
+        assert_eq!(dirs, &vec![tmp.path().join("chapters")]);
+        assert_eq!(json_files, &vec![tmp.path().join("cfg.json")]);
     }
 
     #[test]
     fn dir_cache_invalidates_immediately_on_request() {
         let tmp = tempfile::tempdir().expect("tempdir");
         fs::write(tmp.path().join("a.tex"), "").unwrap();
-        let (_, files1) = list_sorted_dir_entries(tmp.path(), Some("tex"), false);
-        assert_eq!(files1.len(), 1);
+        let listed1 = list_sorted_dir_entries(tmp.path(), Some("tex"), false);
+        assert_eq!(listed1.1.len(), 1);
 
         fs::write(tmp.path().join("b.tex"), "").unwrap();
         invalidate_dir_cache();
-        let (_, files2) = list_sorted_dir_entries(tmp.path(), Some("tex"), false);
-        assert_eq!(files2.len(), 2);
+        let listed2 = list_sorted_dir_entries(tmp.path(), Some("tex"), false);
+        assert_eq!(listed2.1.len(), 2);
     }
 
     #[test]

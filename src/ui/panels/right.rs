@@ -125,7 +125,7 @@ impl CCslipsApp {
                     let mut pdfium_res = EmbeddedPdfiumResource;
                     let mut perf_res = crate::perf::PerfResource;
 
-                    let mut resources: [&mut dyn MonitoredResource; 12] = [
+                    let mut resources: Vec<&mut dyn MonitoredResource> = vec![
                         &mut self.editor,
                         &mut log_res,
                         &mut self.workspace_intel,
@@ -139,6 +139,12 @@ impl CCslipsApp {
                         &mut pdfium_res,
                         &mut perf_res,
                     ];
+                    for tab in &mut self.general_panel.tabs {
+                        if let crate::ui::panels::general::GeneralTabItem::Editor(pane) = tab {
+                            resources.push(&mut pane.editor);
+                            resources.push(&mut pane.file_sync);
+                        }
+                    }
                     render_monitor_view(ui, &ctx, &mut resources);
                 }
                 RightTab::Perf => {

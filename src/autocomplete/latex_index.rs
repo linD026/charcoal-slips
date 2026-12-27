@@ -377,7 +377,7 @@ impl LatexWorkspaceIndex {
     }
 
     /// Incrementally re-parses `file` from its in-memory buffer, refreshes `.tex` macro usages
-    /// against known workspace macros, and updates lookup tables.
+    /// against active workspace macros, and rebuilds lookup tables once.
     ///
     /// Returns `true` when the set of macro names defined in `file` changed, signaling callers
     /// that other `.tex` files need a Pass 2 usage refresh.
@@ -393,38 +393,45 @@ impl LatexWorkspaceIndex {
         let macros_changed = old_macros != new_macros;
 
         if is_tex_path(file) {
-            if !macros_changed {
-                if !self.macros.is_empty()
-                    && collect_macro_calls_in_file(file, text, &mut data, |name| {
+            let hits = if !macros_changed {
+                if !self.macros.is_empty() {
+                    collect_macro_calls_in_file(file, text, &mut data, |name| {
                         self.macros.contains_key(name)
-                    }) > 0
-                {
-                    data.finalize_tokens();
+                    })
+                } else {
+                    0
                 }
-                self.per_file.insert(file.to_path_buf(), data);
-                self.rebuild_lookups();
             } else {
-                self.per_file.insert(file.to_path_buf(), data);
-                self.rebuild_lookups();
-                if !self.macros.is_empty()
-                    && let Some(pdata) = self.per_file.get_mut(file)
-                    && collect_macro_calls_in_file(file, text, pdata, |name| {
-                        self.macros.contains_key(name)
-                    }) > 0
-                {
-                    pdata.finalize_tokens();
-                    self.rebuild_lookups();
+                // Compute post-edit macro names up front so `rebuild_lookups()` runs only once.
+                let updated_macros: HashSet<&str> = self
+                    .per_file
+                    .iter()
+                    .filter(|(p, _)| p.as_path() != file)
+                    .flat_map(|(_, d)| d.macros.iter().map(|m| m.name.as_str()))
+                    .chain(new_macros.iter().map(String::as_str))
+                    .collect();
+                if !updated_macros.is_empty() {
+                    collect_macro_calls_in_file(file, text, &mut data, |name| {
+                        updated_macros.contains(name)
+                    })
+                } else {
+                    0
                 }
+            };
+            if hits > 0 {
+                data.finalize_tokens();
             }
-        } else {
-            self.per_file.insert(file.to_path_buf(), data);
-            self.rebuild_lookups();
         }
+        self.per_file.insert(file.to_path_buf(), data);
+        self.rebuild_lookups();
 
         macros_changed
     }
 
     /// Rebuilds flattened lookup tables from per-file data in memory (zero disk I/O).
+    ///
+    /// Orders files once by `(tier, rel, path)` and applies the `has_local` (tier `< 5`) rule
+    /// consistently to both `ref_counts` and `refs_by_target` in that single pass.
     pub fn rebuild_lookups(&mut self) {
         self.labels.clear();
         self.macros.clear();
@@ -436,14 +443,24 @@ impl LatexWorkspaceIndex {
             &self.working_dir,
             self.per_file.keys().map(PathBuf::as_path),
         );
-        let mut ordered_files: Vec<(&PathBuf, &FileSymbolData)> = self.per_file.iter().collect();
-        ordered_files.sort_by_cached_key(|(p, _)| {
-            let rel = relative_workspace_path_with_canon(&self.working_dir, canon_wd.as_deref(), p);
-            let tier = tier_from_relative_path(&rel);
-            (tier, rel, (*p).clone())
+        let mut ordered_files: Vec<(u8, PathBuf, &PathBuf, &FileSymbolData)> = self
+            .per_file
+            .iter()
+            .map(|(p, data)| {
+                let rel =
+                    relative_workspace_path_with_canon(&self.working_dir, canon_wd.as_deref(), p);
+                let tier = tier_from_relative_path(&rel);
+                (tier, rel, p, data)
+            })
+            .collect();
+        ordered_files.sort_by(|(ta, ra, pa, _), (tb, rb, pb, _)| {
+            ta.cmp(tb).then_with(|| ra.cmp(rb)).then_with(|| pa.cmp(pb))
         });
 
-        for (_, data) in ordered_files {
+        // `ordered_files` visits tiers 0..=4 before tier 5, so checking `has_local_ref`
+        // keeps `ref_counts` and `refs_by_target` consistent without re-sorting.
+        let mut has_local_ref: HashSet<(SymbolKind, String)> = HashSet::new();
+        for (tier, _, _, data) in ordered_files {
             for lbl in &data.labels {
                 self.labels
                     .entry(lbl.name.clone())
@@ -460,17 +477,22 @@ impl LatexWorkspaceIndex {
                     .or_insert_with(|| acr.clone());
             }
             for (key, count) in &data.ref_counts {
+                if tier < 5 {
+                    has_local_ref.insert(key.clone());
+                } else if has_local_ref.contains(key) {
+                    continue;
+                }
                 *self.ref_counts.entry(key.clone()).or_insert(0) += *count;
             }
             for (key, locs) in &data.ref_locations {
+                if tier == 5 && has_local_ref.contains(key) {
+                    continue;
+                }
                 self.refs_by_target
                     .entry(key.clone())
                     .or_default()
                     .extend(locs.iter().cloned());
             }
-        }
-        for locs in self.refs_by_target.values_mut() {
-            sort_refs_hierarchically_with_canon(&self.working_dir, canon_wd.as_deref(), locs);
         }
     }
 
@@ -895,30 +917,6 @@ fn resolve_braced_cmd(
         is_definition,
         keys: vec![key.to_string()],
     })
-}
-
-fn sort_refs_hierarchically_with_canon(
-    working_dir: &Path,
-    canon_wd: Option<&Path>,
-    locs: &mut Vec<RefLocation>,
-) {
-    let mut keyed: Vec<((u8, PathBuf, PathBuf, u32), RefLocation)> = locs
-        .drain(..)
-        .map(|loc| {
-            let rel = relative_workspace_path_with_canon(working_dir, canon_wd, &loc.file);
-            let tier = tier_from_relative_path(&rel);
-            ((tier, rel, loc.file.clone(), loc.line), loc)
-        })
-        .collect();
-    keyed.sort_by(|(ka, _), (kb, _)| ka.cmp(kb));
-    // `keyed` is sorted by ascending tier, so checking the first entry suffices.
-    let has_local = keyed.first().is_some_and(|((tier, ..), _)| *tier < 5);
-    locs.extend(
-        keyed
-            .into_iter()
-            .filter(|((tier, ..), _)| !has_local || *tier < 5)
-            .map(|(_, loc)| loc),
-    );
 }
 
 /// Parses one `.tex`/`.sty`/`.cls` file using compiled static regexes.
@@ -1409,6 +1407,7 @@ As shown in \ref{fig:overview}, latency improves.
 
         let refs = idx.ref_locations(SymbolKind::Label, "sec:one");
         assert_eq!(refs.len(), 2);
+        assert_eq!(idx.ref_count(SymbolKind::Label, "sec:one"), 2);
         assert_eq!(refs[0].file, src_tex);
         assert_eq!(refs[1].file, root_tex);
     }

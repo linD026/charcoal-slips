@@ -97,6 +97,11 @@ pub enum WorkerEvent {
         scale_key: u32,
         image: egui::ColorImage,
     },
+    PageRenderFailed {
+        generation: u64,
+        page_index: usize,
+        scale_key: u32,
+    },
     PageMetadataReady {
         generation: u64,
         page_index: usize,
@@ -427,26 +432,36 @@ fn run_pdfium_session(
 
         // 2. Render one page at a time (latest-wins).
         if let Some(job) = queue.take_next_render() {
-            if job.generation == doc_generation
-                && let Some(loaded) = doc.as_ref()
-                && let Ok(page) = loaded.pages().get(job.page_index as PdfPageIndex)
-            {
-                let width_px = job.target_px_width.clamp(16, 4096) as Pixels;
-                let cfg = PdfRenderConfig::new()
-                    .set_target_width(width_px)
-                    .set_clear_color(PdfColor::WHITE);
-                if let Ok(bitmap) = page.render_with_config(&cfg) {
-                    let w = bitmap.width() as usize;
-                    let h = bitmap.height() as usize;
-                    let rgba = bitmap.as_rgba_bytes();
-                    let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-                    let _ = tx_evt.send(WorkerEvent::PageRendered {
+            if job.generation == doc_generation {
+                let mut sent = false;
+                if let Some(loaded) = doc.as_ref()
+                    && let Ok(page) = loaded.pages().get(job.page_index as PdfPageIndex)
+                {
+                    let width_px = job.target_px_width.clamp(16, 4096) as Pixels;
+                    let cfg = PdfRenderConfig::new()
+                        .set_target_width(width_px)
+                        .set_clear_color(PdfColor::WHITE);
+                    if let Ok(bitmap) = page.render_with_config(&cfg) {
+                        let w = bitmap.width() as usize;
+                        let h = bitmap.height() as usize;
+                        let rgba = bitmap.as_rgba_bytes();
+                        let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                        let _ = tx_evt.send(WorkerEvent::PageRendered {
+                            generation: job.generation,
+                            page_index: job.page_index,
+                            scale_key: job.scale_key,
+                            image,
+                        });
+                        sent = true;
+                        ctx.request_repaint();
+                    }
+                }
+                if !sent {
+                    let _ = tx_evt.send(WorkerEvent::PageRenderFailed {
                         generation: job.generation,
                         page_index: job.page_index,
                         scale_key: job.scale_key,
-                        image,
                     });
-                    ctx.request_repaint();
                 }
             }
             continue;
@@ -475,11 +490,14 @@ fn run_pdfium_session(
         if let Some((generation, query)) = queue.pending_search.take()
             && generation == doc_generation
         {
-            let matches = if let Some(loaded) = doc.as_ref() {
+            let (matches, shutdown) = if let Some(loaded) = doc.as_ref() {
                 search_document(loaded, &query, rx_cmd, queue)
             } else {
-                Vec::new()
+                (Vec::new(), false)
             };
+            if shutdown {
+                return false;
+            }
             if queue.active_generation == generation && queue.pending_search.is_none() {
                 let _ = tx_evt.send(WorkerEvent::SearchFinished {
                     generation,
@@ -571,22 +589,22 @@ fn search_document(
     query: &str,
     rx_cmd: &Receiver<WorkerCommand>,
     queue: &mut QueuedWork,
-) -> Vec<PdfSearchMatch> {
+) -> (Vec<PdfSearchMatch>, bool) {
     let mut matches = Vec::new();
     if query.trim().is_empty() {
-        return matches;
+        return (matches, false);
     }
 
     let options = PdfSearchOptions::new();
     for (page_index, page) in doc.pages().iter().enumerate() {
-        // Check periodically if search was superseded or doc reloaded.
+        // Check periodically if search was superseded, doc reloaded, or shutdown requested.
         for cmd in rx_cmd.try_iter() {
             if !queue.ingest(cmd) {
-                return matches;
+                return (matches, true);
             }
         }
         if queue.pending_load.is_some() || queue.pending_search.is_some() {
-            return matches;
+            return (matches, false);
         }
 
         let Ok(text) = page.text() else {
@@ -605,7 +623,7 @@ fn search_document(
             }
         }
     }
-    matches
+    (matches, false)
 }
 
 #[cfg(test)]

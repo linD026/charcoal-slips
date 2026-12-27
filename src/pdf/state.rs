@@ -460,6 +460,22 @@ impl PdfViewerState {
                             .push_back((generation, page_index, scale_key, image));
                     }
                 }
+                WorkerEvent::PageRenderFailed {
+                    generation,
+                    page_index,
+                    scale_key,
+                } => {
+                    if self
+                        .texture_cache
+                        .in_flight_renders
+                        .get(&(generation, page_index))
+                        == Some(&scale_key)
+                    {
+                        self.texture_cache
+                            .in_flight_renders
+                            .remove(&(generation, page_index));
+                    }
+                }
                 WorkerEvent::PageMetadataReady {
                     generation,
                     page_index,
