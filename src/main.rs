@@ -1,6 +1,7 @@
 mod ai;
 mod autocomplete;
 mod config;
+mod db;
 mod editor;
 mod fileops;
 mod monitor;
@@ -216,6 +217,23 @@ impl CCslipsApp {
             Err(err) => app.append_log(&format!("[AI] Failed to load PMM DB: {}", err)),
         }
 
+        let wd = PathBuf::from(&app.config.build.working_directory);
+        match app.workspace_intel.auto_scan.load_for_workspace(
+            Path::new(DB_PATH),
+            &wd,
+            &app.config.editor.autocomplete_scan_dirs,
+            &cc.egui_ctx,
+        ) {
+            Ok(Some(n)) => app.append_log(&format!(
+                "[AUTO] Loaded {} macro completion(s) from {}",
+                n, DB_PATH
+            )),
+            Ok(None) => {
+                app.append_log("[AUTO] First workspace open: scanning macro definitions...")
+            }
+            Err(err) => app.append_log(&format!("[AUTO] Failed to load autocomplete DB: {}", err)),
+        }
+
         app.reload_built_pdf(&cc.egui_ctx);
 
         app
@@ -291,6 +309,13 @@ impl eframe::App for CCslipsApp {
                     ai::pmm::db::save_pmm_if_non_empty(Path::new(DB_PATH), &self.chat.memory)
                 {
                     self.append_log(&format!("[AI] Failed to save PMM DB: {}", err));
+                }
+                if let Err(err) = self
+                    .workspace_intel
+                    .auto_scan
+                    .save_if_dirty(Path::new(DB_PATH))
+                {
+                    self.append_log(&format!("[AUTO] Failed to save autocomplete DB: {}", err));
                 }
             }
         }
@@ -430,6 +455,9 @@ impl eframe::App for CCslipsApp {
             std::path::Path::new(&self.config.build.working_directory),
             &self.config.editor.bib_dir,
         );
+        if let Some(n) = self.workspace_intel.auto_scan.poll() {
+            self.append_log(&format!("[AUTO] Indexed {} macro completion(s).", n));
+        }
 
         // --- RENDER PIPELINE ---
         // Render global toolbar first across full width, then side panels from outside in, then editor.

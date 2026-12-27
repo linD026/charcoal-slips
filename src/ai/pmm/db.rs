@@ -7,11 +7,11 @@
 
 use crate::ai::endpoints::ollama::OllamaMessage;
 use crate::ai::pmm::memory::ConversationMemory;
-use rusqlite::{Connection, params};
-use std::fs;
+use crate::db::{open_existing_db, with_db_tx};
+use rusqlite::params;
 use std::path::Path;
 
-const SCHEMA_SQL: &str = "
+const PMM_SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS pmm_messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     role       TEXT NOT NULL,
@@ -28,20 +28,6 @@ CREATE TABLE IF NOT EXISTS pmm_compression (
 );
 ";
 
-fn open_db(db_path: &Path) -> Result<Connection, String> {
-    if let Some(parent) = db_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
-    }
-    let conn = Connection::open(db_path)
-        .map_err(|e| format!("Failed to open {}: {}", db_path.display(), e))?;
-    conn.execute_batch(SCHEMA_SQL)
-        .map_err(|e| format!("Failed to initialize DB schema: {}", e))?;
-    Ok(conn)
-}
-
 /// Persists `memory` into `db_path` if and only if `memory` is non-empty.
 ///
 /// Returns `Ok(true)` when rows were written, or `Ok(false)` when skipped because `memory`
@@ -51,51 +37,44 @@ pub fn save_pmm_if_non_empty(db_path: &Path, memory: &ConversationMemory) -> Res
         return Ok(false);
     }
 
-    let mut conn = open_db(db_path)?;
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("Failed to start transaction: {}", e))?;
-    tx.execute("DELETE FROM pmm_messages", [])
-        .map_err(|e| format!("Failed to clear old PMM rows: {}", e))?;
+    with_db_tx(db_path, PMM_SCHEMA_SQL, |tx| {
+        tx.execute("DELETE FROM pmm_messages", [])
+            .map_err(|e| format!("Failed to clear old PMM rows: {}", e))?;
 
-    let now = chrono::Local::now().to_rfc3339();
-    {
-        let mut stmt = tx
-            .prepare(
-                "INSERT INTO pmm_messages (role, content, thinking, created_at) VALUES (?1, ?2, ?3, ?4)",
-            )
-            .map_err(|e| format!("Failed to prepare PMM insert: {}", e))?;
-        for msg in memory.messages() {
-            stmt.execute(params![msg.role, msg.content, msg.thinking, now])
-                .map_err(|e| format!("Failed to insert PMM message: {}", e))?;
+        let now = chrono::Local::now().to_rfc3339();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT INTO pmm_messages (role, content, thinking, created_at) VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(|e| format!("Failed to prepare PMM insert: {}", e))?;
+            for msg in memory.messages() {
+                stmt.execute(params![msg.role, msg.content, msg.thinking, now])
+                    .map_err(|e| format!("Failed to insert PMM message: {}", e))?;
+            }
         }
-    }
 
-    tx.execute("DELETE FROM pmm_compression", [])
-        .map_err(|e| format!("Failed to clear old PMM compression: {}", e))?;
-    if let Some(summary) = memory.compressed_summary() {
-        let strategy = memory.compression_strategy().unwrap_or("hybrid-llm");
-        tx.execute(
-            "INSERT INTO pmm_compression (id, summary, compressed_count, strategy, updated_at) VALUES (1, ?1, ?2, ?3, ?4)",
-            params![summary, memory.compressed_count() as i64, strategy, now],
-        )
-        .map_err(|e| format!("Failed to insert PMM compression: {}", e))?;
-    }
-
-    tx.commit()
-        .map_err(|e| format!("Failed to commit PMM save: {}", e))?;
-    Ok(true)
+        tx.execute("DELETE FROM pmm_compression", [])
+            .map_err(|e| format!("Failed to clear old PMM compression: {}", e))?;
+        if let Some(summary) = memory.compressed_summary() {
+            let strategy = memory.compression_strategy().unwrap_or("hybrid-llm");
+            tx.execute(
+                "INSERT INTO pmm_compression (id, summary, compressed_count, strategy, updated_at) VALUES (1, ?1, ?2, ?3, ?4)",
+                params![summary, memory.compressed_count() as i64, strategy, now],
+            )
+            .map_err(|e| format!("Failed to insert PMM compression: {}", e))?;
+        }
+        Ok(true)
+    })
 }
 
 /// Loads saved PMM messages from `db_path` into `memory` (respecting `memory`'s limits).
 ///
 /// Returns `Ok(0)` when `db_path` does not yet exist.
 pub fn load_pmm(db_path: &Path, memory: &mut ConversationMemory) -> Result<usize, String> {
-    if !db_path.exists() {
+    let Some(conn) = open_existing_db(db_path, PMM_SCHEMA_SQL)? else {
         return Ok(0);
-    }
-
-    let conn = open_db(db_path)?;
+    };
     let mut stmt = conn
         .prepare("SELECT role, content, thinking FROM pmm_messages ORDER BY id ASC")
         .map_err(|e| format!("Failed to prepare PMM query: {}", e))?;
@@ -142,12 +121,11 @@ pub fn load_pmm(db_path: &Path, memory: &mut ConversationMemory) -> Result<usize
 ///
 /// Returns `Ok(0)` when `db_path` does not yet exist (never creates an empty DB file).
 pub fn clear_pmm(db_path: &Path) -> Result<usize, String> {
-    if !db_path.exists() {
+    let Some(conn) = open_existing_db(db_path, PMM_SCHEMA_SQL)? else {
         return Ok(0);
-    }
-
-    let conn = open_db(db_path)?;
-    let _ = conn.execute("DELETE FROM pmm_compression", []);
+    };
+    conn.execute("DELETE FROM pmm_compression", [])
+        .map_err(|e| format!("Failed to clear PMM compression: {}", e))?;
     conn.execute("DELETE FROM pmm_messages", [])
         .map_err(|e| format!("Failed to clear PMM rows: {}", e))
 }
