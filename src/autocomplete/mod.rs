@@ -1181,7 +1181,9 @@ fn render_two_panel_completion_popout(
                         crate::ui::theme::paint_constellation_slot(
                             ui.painter(),
                             slot,
-                            ui.max_rect(),
+                            // `Area` leaves `ui.max_rect()` spanning to the screen edge; use
+                            // `ui.min_rect()` so lines stay strictly inside the popup box.
+                            ui.min_rect(),
                             c.decor_blue_line,
                             c.decor_blue_accent,
                             c.constellation_opacity * 0.55,
@@ -1223,7 +1225,7 @@ fn render_two_panel_completion_popout(
                             crate::ui::theme::paint_constellation_slot(
                                 ui.painter(),
                                 slot,
-                                ui.max_rect(),
+                                ui.min_rect(),
                                 c.decor_blue_line,
                                 c.decor_blue_accent,
                                 c.constellation_opacity * 0.55,

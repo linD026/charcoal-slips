@@ -168,7 +168,9 @@ impl CCslipsApp {
                             crate::ui::theme::paint_constellation_slot(
                                 ui.painter(),
                                 slot,
-                                ui.max_rect(),
+                                // `Area` leaves `ui.max_rect()` spanning to the screen edge; use
+                                // `ui.min_rect()` so lines stay strictly inside the hover card box.
+                                ui.min_rect(),
                                 c.decor_blue_line,
                                 c.decor_blue_accent,
                                 c.constellation_opacity * 0.50,
