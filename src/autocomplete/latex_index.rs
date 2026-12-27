@@ -97,11 +97,20 @@ pub struct FileSymbolData {
     pub tokens: Vec<TokenSpan>,
     pub has_definitions: bool,
     pub max_token_span: usize,
+    /// Exact `[start_char, end_char)` spans of macro definitions skipped during Pass 2 usage counting.
+    pub macro_def_char_spans: Vec<(usize, usize)>,
     pub ref_counts: HashMap<(SymbolKind, String), usize>,
     pub ref_locations: HashMap<(SymbolKind, String), Vec<RefLocation>>,
 }
 
 impl FileSymbolData {
+    /// Returns `true` when `char_idx` falls inside any parsed macro definition header or body.
+    fn is_in_macro_def(&self, char_idx: usize) -> bool {
+        self.macro_def_char_spans
+            .iter()
+            .any(|&(s, e)| char_idx >= s && char_idx < e)
+    }
+
     /// Sorts tokens by start position and caches O(1) hover-overlay metadata.
     fn finalize_tokens(&mut self) {
         self.tokens.sort_by_key(|t| (t.char_start, t.char_end));
@@ -123,8 +132,6 @@ struct CompiledPatterns {
     input: Regex,
     acro_def: Regex,
     acro_use: Regex,
-    macro_def: Regex,
-    math_op: Regex,
     env: Regex,
     caption: Regex,
     macro_call: Regex,
@@ -144,11 +151,6 @@ fn patterns() -> &'static CompiledPatterns {
         acro_def: Regex::new(r"\\(?:newacronym|acro)\{([^}]+)\}(?:\{([^}]+)\})?\{([^}]+)\}")
             .unwrap(),
         acro_use: Regex::new(r"\\(?:gls|glspl|Gls|ac|acp|Ac|acs|acl)\{([^}]+)\}").unwrap(),
-        macro_def: Regex::new(
-            r"\\(?:newcommand|renewcommand|providecommand|DeclareRobustCommand)\*?\{?\\([a-zA-Z]+)\}?(?:\[\d+\])?\{(.+)\}",
-        )
-        .unwrap(),
-        math_op: Regex::new(r"\\DeclareMathOperator\*?\{?\\([a-zA-Z]+)\}?\{([^}]+)\}").unwrap(),
         env: Regex::new(r"\\(begin|end)\{(?:figure\*?|table\*?|equation\*?|align\*?|gather\*?)\}")
             .unwrap(),
         caption: Regex::new(r"\\caption(?:\[[^\]]*\])?\{([^}]+)\}").unwrap(),
@@ -205,10 +207,7 @@ impl LatexWorkspaceIndex {
                     let line_1based = (line_idx + 1) as u32;
                     let raw_chars = raw_line_full.chars().count();
                     let code_line = strip_tex_comment(raw_line);
-                    if !code_line.trim().is_empty()
-                        && !re.macro_def.is_match(code_line)
-                        && !re.math_op.is_match(code_line)
-                    {
+                    if !code_line.trim().is_empty() {
                         let mut snippet: Option<String> = None;
                         for cap in re.macro_call.captures_iter(code_line) {
                             let full = cap.get(0).unwrap();
@@ -218,7 +217,9 @@ impl LatexWorkspaceIndex {
                                     line_char_offset + code_line[..full.start()].chars().count();
                                 let c_end =
                                     line_char_offset + code_line[..full.end()].chars().count();
-                                if let Some(pdata) = index.per_file.get_mut(&path) {
+                                if let Some(pdata) = index.per_file.get_mut(&path)
+                                    && !pdata.is_in_macro_def(c_start)
+                                {
                                     *pdata
                                         .ref_counts
                                         .entry((SymbolKind::Macro, name.to_string()))
@@ -660,6 +661,7 @@ fn is_macro_def_cmd(cmd: &str) -> bool {
             | "providecommand"
             | "DeclareRobustCommand"
             | "DeclareMathOperator"
+            | "def"
     )
 }
 
@@ -786,39 +788,6 @@ pub fn parse_single_tex_file(file: &Path, text: &str) -> FileSymbolData {
                 if let Some(cap) = re.caption.captures(code_line) {
                     active_caption = Some(cap[1].trim().to_string());
                 }
-            }
-
-            if let Some(cap) = re.macro_def.captures(code_line) {
-                let m = cap.get(1).unwrap();
-                let name = m.as_str().to_string();
-                let c_start = line_char_offset + code_line[..m.start()].chars().count();
-                let c_end = line_char_offset + code_line[..m.end()].chars().count();
-                data.macros.push(MacroDef {
-                    name: name.clone(),
-                    body: cap[2].trim().to_string(),
-                    file: file.to_path_buf(),
-                    line: line_1based,
-                    char_start: c_start,
-                });
-                data.tokens.push(TokenSpan {
-                    kind: SymbolKind::Macro,
-                    is_definition: true,
-                    key: name,
-                    line: line_1based,
-                    char_start: c_start,
-                    char_end: c_end,
-                });
-            } else if let Some(cap) = re.math_op.captures(code_line) {
-                let m = cap.get(1).unwrap();
-                let name = m.as_str().to_string();
-                let c_start = line_char_offset + code_line[..m.start()].chars().count();
-                data.macros.push(MacroDef {
-                    name,
-                    body: cap[2].trim().to_string(),
-                    file: file.to_path_buf(),
-                    line: line_1based,
-                    char_start: c_start,
-                });
             }
 
             for cap in re.acro_def.captures_iter(code_line) {
@@ -958,6 +927,28 @@ pub fn parse_single_tex_file(file: &Path, text: &str) -> FileSymbolData {
         }
 
         line_char_offset += line_chars;
+    }
+
+    // Reuse the balanced-brace parser from `auto_scan` so `\def` and multi-line macros
+    // participate in hover cards, Go-to-Definition, and Pass 2 usage counting identically.
+    for pm in super::auto_scan::parse_macros_with_spans(text) {
+        data.macro_def_char_spans
+            .push((pm.def_char_start, pm.def_char_end));
+        data.macros.push(MacroDef {
+            name: pm.name.clone(),
+            body: pm.body,
+            file: file.to_path_buf(),
+            line: pm.line,
+            char_start: pm.name_char_start,
+        });
+        data.tokens.push(TokenSpan {
+            kind: SymbolKind::Macro,
+            is_definition: true,
+            key: pm.name,
+            line: pm.line,
+            char_start: pm.name_char_start,
+            char_end: pm.name_char_end,
+        });
     }
 
     data.finalize_tokens();
@@ -1261,5 +1252,45 @@ As shown in \ref{fig:overview}, latency improves.
         assert_eq!(refs.len(), 2);
         assert_eq!(refs[0].file, src_tex);
         assert_eq!(refs[1].file, root_tex);
+    }
+
+    #[test]
+    fn def_and_multiline_macros_share_usage_counting_and_hover() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let src_dir = tmp.path().join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        let macros = src_dir.join("macros.tex");
+        let body = src_dir.join("body.tex");
+
+        let def_src = "\
+\\def\\geminitfflash{{Gemini 2.5 Flash}\\xspace}
+\\newcommand{\\takeaway}[2]{
+    % comment with { stray brace
+    \\textbf{Finding:} #1 \\textbf{Imp:} #2
+}
+";
+        fs::write(&macros, def_src).unwrap();
+        fs::write(
+            &body,
+            "Tested \\geminitfflash and \\geminitfflash.\n\\takeaway{A}{B}\n",
+        )
+        .unwrap();
+
+        let idx = LatexWorkspaceIndex::scan_workspace(tmp.path());
+        assert!(idx.macros.contains_key("geminitfflash"));
+        assert!(idx.macros.contains_key("takeaway"));
+        assert_eq!(idx.ref_count(SymbolKind::Macro, "geminitfflash"), 2);
+        assert_eq!(idx.ref_count(SymbolKind::Macro, "takeaway"), 1);
+
+        let def_line = def_src.lines().next().unwrap();
+        let col = def_line.find("geminitfflash").unwrap() + 2;
+        assert_eq!(
+            idx.hover_target_at_line_col(def_line, col),
+            Some(HoverTarget {
+                kind: SymbolKind::Macro,
+                is_definition: true,
+                keys: vec!["geminitfflash".to_string()],
+            })
+        );
     }
 }

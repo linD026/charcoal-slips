@@ -9,6 +9,7 @@ pub mod latex_index;
 use crate::CCslipsApp;
 use crate::config::{AutocompleteEntry, parse_hex};
 use crate::editor::VirtualEditorOutput;
+use crate::fileops::workspace::relative_workspace_path;
 use crate::fileops::{FileEvent, FileOpHook, collect_workspace_files};
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use crate::text_diff::{contains_ci_ascii, truncate_chars};
@@ -387,6 +388,11 @@ pub fn detect_context(text_up_to_cursor: &str) -> AutocompleteContext {
     AutocompleteContext::None
 }
 
+fn format_rel_location(working_dir: &Path, file: &Path, line: u32) -> String {
+    let rel = relative_workspace_path(working_dir, file);
+    format!("{}:{}", rel.to_string_lossy().replace('\\', "/"), line)
+}
+
 /// Filters, ranks, dedups, and truncates pre-lowercased keys to the top 12 BEFORE building
 /// expensive `CompletionDetail` / `SymbolLocation` payloads.
 fn top_matching_keys<'a>(keys: &'a [CachedKey], search_term: &str) -> Vec<&'a CachedKey> {
@@ -696,6 +702,7 @@ impl CCslipsApp {
                 }
                 let search_term = prefix.to_lowercase();
                 let top = top_matching_keys(&self.workspace_intel.label_keys, &search_term);
+                let working_dir = Path::new(&self.config.build.working_directory);
                 let items: Vec<CompletionItem> = top
                     .into_iter()
                     .map(|k| {
@@ -707,7 +714,7 @@ impl CCslipsApp {
                         let detail = label_def.map(|d| CompletionDetail::Label {
                             caption: d.caption.clone(),
                             refs,
-                            location: format!("{}:{}", d.file.display(), d.line),
+                            location: format_rel_location(working_dir, &d.file, d.line),
                         });
                         CompletionItem {
                             detail,
@@ -847,6 +854,7 @@ impl CCslipsApp {
                     candidates.dedup_by(|a, b| a.display == b.display);
                     candidates.truncate(12);
 
+                    let working_dir = Path::new(&self.config.build.working_directory);
                     let items: Vec<CompletionItem> = candidates
                         .into_iter()
                         .map(|cand| match cand.source {
@@ -865,7 +873,7 @@ impl CCslipsApp {
                                     .latex_index
                                     .ref_count(SymbolKind::Macro, name);
                                 let location = live
-                                    .map(|m| format!("{}:{}", m.file.display(), m.line))
+                                    .map(|m| format_rel_location(working_dir, &m.file, m.line))
                                     .unwrap_or_else(|| entry.source_file.clone());
                                 let go_to_def = live.map(|m| SymbolLocation {
                                     file: m.file.clone(),
@@ -897,7 +905,7 @@ impl CCslipsApp {
                                             .workspace_intel
                                             .latex_index
                                             .ref_count(SymbolKind::Macro, name),
-                                        location: format!("{}:{}", m.file.display(), m.line),
+                                        location: format_rel_location(working_dir, &m.file, m.line),
                                     }),
                                     go_to_def: Some(SymbolLocation {
                                         file: m.file.clone(),

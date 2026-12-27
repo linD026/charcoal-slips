@@ -470,10 +470,55 @@ fn read_cmd_name(bytes: &[u8], start: usize) -> (&str, usize) {
     (s, end)
 }
 
-/// Reads a balanced delimiter group (`{...}` or `[...]`) skipping escaped delimiters
-/// and enforcing byte/line caps so unclosed braces cannot consume an entire file.
-fn read_balanced_group(src: &str, start: usize, open: u8, close: u8) -> Option<(&str, usize)> {
-    let bytes = src.as_bytes();
+/// One macro definition parsed from LaTeX source with exact char offsets for indexing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ParsedMacro {
+    pub name: String,
+    pub insert: String,
+    pub arg_count: u8,
+    pub has_optional: bool,
+    pub body: String,
+    pub line: u32,
+    pub name_char_start: usize,
+    pub name_char_end: usize,
+    pub def_char_start: usize,
+    pub def_char_end: usize,
+}
+
+/// Replaces unescaped `%...` comment bytes on each line with ASCII spaces (preserving `\r`/`\n`
+/// and exact byte indices relative to `raw_text`).
+fn blank_tex_comments(raw_text: &str) -> Vec<u8> {
+    let mut out = raw_text.as_bytes().to_vec();
+    let mut in_comment = false;
+    for i in 0..out.len() {
+        let b = out[i];
+        if b == b'\n' || b == b'\r' {
+            in_comment = false;
+        } else if in_comment {
+            out[i] = b' ';
+        } else if b == b'%' && !is_escaped_byte(&out, i) {
+            in_comment = true;
+            out[i] = b' ';
+        }
+    }
+    out
+}
+
+/// Strips `%` comments from each line of a matched macro body for clean preview storage.
+fn clean_macro_body(raw_body: &str) -> String {
+    let mut cleaned = String::with_capacity(raw_body.len());
+    for (idx, line) in raw_body.split('\n').enumerate() {
+        if idx > 0 {
+            cleaned.push('\n');
+        }
+        cleaned.push_str(strip_tex_comment(line));
+    }
+    truncate_chars(cleaned.trim(), MAX_STORED_BODY_CHARS)
+}
+
+/// Reads a balanced delimiter group (`{...}` or `[...]`) in byte slice `bytes`, skipping
+/// escaped delimiters and enforcing byte/line caps so unclosed braces cannot consume a file.
+fn read_balanced_group(bytes: &[u8], start: usize, open: u8, close: u8) -> Option<(usize, usize)> {
     if bytes.get(start) != Some(&open) {
         return None;
     }
@@ -492,7 +537,7 @@ fn read_balanced_group(src: &str, start: usize, open: u8, close: u8) -> Option<(
         } else if b == close && !is_escaped_byte(bytes, i) {
             depth -= 1;
             if depth == 0 {
-                return Some((&src[start + 1..i], i + 1));
+                return Some((start + 1, i));
             }
         }
         i += 1;
@@ -500,53 +545,82 @@ fn read_balanced_group(src: &str, start: usize, open: u8, close: u8) -> Option<(
     None
 }
 
-/// Reads a target macro name formatted as `{\name}` or bare `\name`.
-fn read_target_macro_name(src: &str, pos: usize) -> Option<(&str, usize)> {
-    let bytes = src.as_bytes();
+/// Reads a target macro name formatted as `{\name}` or bare `\name`, returning
+/// `(name, name_byte_start, name_byte_end, after_token_byte)`.
+fn read_target_macro_name(bytes: &[u8], pos: usize) -> Option<(&str, usize, usize, usize)> {
     let i = skip_ws(bytes, pos);
     if bytes.get(i) == Some(&b'{') {
         let inner = skip_ws(bytes, i + 1);
         if bytes.get(inner) != Some(&b'\\') {
             return None;
         }
-        let (name, after_name) = read_cmd_name(bytes, inner + 1);
+        let name_start = inner + 1;
+        let (name, name_end) = read_cmd_name(bytes, name_start);
         if name.is_empty() {
             return None;
         }
-        let after_ws = skip_ws(bytes, after_name);
+        let after_ws = skip_ws(bytes, name_end);
         if bytes.get(after_ws) == Some(&b'}') {
-            return Some((name, after_ws + 1));
+            return Some((name, name_start, name_end, after_ws + 1));
         }
         None
     } else if bytes.get(i) == Some(&b'\\') {
-        let (name, after_name) = read_cmd_name(bytes, i + 1);
-        (!name.is_empty()).then_some((name, after_name))
+        let name_start = i + 1;
+        let (name, name_end) = read_cmd_name(bytes, name_start);
+        (!name.is_empty()).then_some((name, name_start, name_end, name_end))
     } else {
         None
     }
 }
 
-/// Extracts custom LaTeX macro autocomplete entries from `raw_text` using comment-stripped
-/// balanced-brace parsing (handles multi-line definitions, nested braces, optional args, and `\def`).
-pub fn parse_macros_in_text(raw_text: &str, source_file: &str) -> Vec<AutoMacroEntry> {
-    let mut cleaned = String::with_capacity(raw_text.len());
-    for (idx, line) in raw_text.split('\n').enumerate() {
-        if idx > 0 {
-            cleaned.push('\n');
+/// Forward monotonic cursor mapping byte offsets in `raw_text` to `(line_1based, char_offset)`.
+struct ByteToCharCursor<'a> {
+    raw: &'a str,
+    byte_pos: usize,
+    char_pos: usize,
+    line_1based: u32,
+}
+
+impl<'a> ByteToCharCursor<'a> {
+    fn new(raw: &'a str) -> Self {
+        Self {
+            raw,
+            byte_pos: 0,
+            char_pos: 0,
+            line_1based: 1,
         }
-        cleaned.push_str(strip_tex_comment(line));
     }
 
-    let bytes = cleaned.as_bytes();
-    let mut entries = Vec::new();
+    fn advance_to(&mut self, target_byte: usize) -> (u32, usize) {
+        if target_byte > self.byte_pos
+            && let Some(slice) = self.raw.get(self.byte_pos..target_byte)
+        {
+            for ch in slice.chars() {
+                self.char_pos += 1;
+                if ch == '\n' {
+                    self.line_1based += 1;
+                }
+            }
+            self.byte_pos = target_byte;
+        }
+        (self.line_1based, self.char_pos)
+    }
+}
+
+/// Shared comment-aware balanced-brace macro parser reused by both `auto_scan` (DB templates)
+/// and `latex_index` (workspace definitions, hover cards, Go-to-Definition, and usage counts).
+pub(crate) fn parse_macros_with_spans(raw_text: &str) -> Vec<ParsedMacro> {
+    let bytes = blank_tex_comments(raw_text);
+    let mut cursor = ByteToCharCursor::new(raw_text);
+    let mut out = Vec::new();
     let mut i = 0usize;
 
     while i < bytes.len() {
-        if bytes[i] != b'\\' || is_escaped_byte(bytes, i) {
+        if bytes[i] != b'\\' || is_escaped_byte(&bytes, i) {
             i += 1;
             continue;
         }
-        let (cmd, after_cmd) = read_cmd_name(bytes, i + 1);
+        let (cmd, after_cmd) = read_cmd_name(&bytes, i + 1);
         if cmd.is_empty() {
             i += 1;
             continue;
@@ -554,55 +628,56 @@ pub fn parse_macros_in_text(raw_text: &str, source_file: &str) -> Vec<AutoMacroE
 
         let parsed = match cmd {
             "newcommand" | "renewcommand" | "providecommand" | "DeclareRobustCommand" => {
-                let mut pos = skip_ws(bytes, after_cmd);
+                let mut pos = skip_ws(&bytes, after_cmd);
                 if bytes.get(pos) == Some(&b'*') {
                     pos += 1;
                 }
-                if let Some((name, next)) = read_target_macro_name(&cleaned, pos) {
-                    pos = skip_ws(bytes, next);
+                if let Some((name, ns, ne, next)) = read_target_macro_name(&bytes, pos) {
+                    pos = skip_ws(&bytes, next);
                     let mut arg_count: u8 = 0;
-                    if let Some((num_str, after_num)) =
-                        read_balanced_group(&cleaned, pos, b'[', b']')
+                    if let Some((num_s, num_e)) = read_balanced_group(&bytes, pos, b'[', b']')
+                        && let Ok(num_str) = std::str::from_utf8(&bytes[num_s..num_e])
                         && let Ok(n) = num_str.trim().parse::<u8>()
                         && n <= 9
                     {
                         arg_count = n;
-                        pos = skip_ws(bytes, after_num);
+                        pos = skip_ws(&bytes, num_e + 1);
                     }
                     let mut has_optional = false;
                     if arg_count >= 1
-                        && let Some((_, after_opt)) = read_balanced_group(&cleaned, pos, b'[', b']')
+                        && let Some((_, opt_e)) = read_balanced_group(&bytes, pos, b'[', b']')
                     {
                         has_optional = true;
-                        pos = skip_ws(bytes, after_opt);
+                        pos = skip_ws(&bytes, opt_e + 1);
                     }
-                    read_balanced_group(&cleaned, pos, b'{', b'}')
-                        .map(|(body, end)| (name, arg_count, has_optional, body, end))
+                    read_balanced_group(&bytes, pos, b'{', b'}')
+                        .map(|(bs, be)| (name, ns, ne, arg_count, has_optional, bs, be, be + 1))
                 } else {
                     None
                 }
             }
             "DeclareMathOperator" => {
-                let mut pos = skip_ws(bytes, after_cmd);
+                let mut pos = skip_ws(&bytes, after_cmd);
                 if bytes.get(pos) == Some(&b'*') {
                     pos += 1;
                 }
-                if let Some((name, next)) = read_target_macro_name(&cleaned, pos) {
-                    pos = skip_ws(bytes, next);
-                    read_balanced_group(&cleaned, pos, b'{', b'}')
-                        .map(|(body, end)| (name, 0u8, false, body, end))
+                if let Some((name, ns, ne, next)) = read_target_macro_name(&bytes, pos) {
+                    pos = skip_ws(&bytes, next);
+                    read_balanced_group(&bytes, pos, b'{', b'}')
+                        .map(|(bs, be)| (name, ns, ne, 0u8, false, bs, be, be + 1))
                 } else {
                     None
                 }
             }
             "def" => {
-                let mut pos = skip_ws(bytes, after_cmd);
+                let mut pos = skip_ws(&bytes, after_cmd);
                 if bytes.get(pos) == Some(&b'\\') {
-                    let (name, after_name) = read_cmd_name(bytes, pos + 1);
+                    let ns = pos + 1;
+                    let (name, ne) = read_cmd_name(&bytes, ns);
                     if name.is_empty() {
                         None
                     } else {
-                        pos = skip_ws(bytes, after_name);
+                        pos = skip_ws(&bytes, ne);
                         let mut expected = 1u8;
                         let mut valid_params = true;
                         while pos < bytes.len() && bytes[pos] != b'{' {
@@ -613,15 +688,15 @@ pub fn parse_macros_in_text(raw_text: &str, source_file: &str) -> Vec<AutoMacroE
                                 && expected <= 9
                             {
                                 expected += 1;
-                                pos = skip_ws(bytes, pos + 2);
+                                pos = skip_ws(&bytes, pos + 2);
                             } else {
                                 valid_params = false;
                                 break;
                             }
                         }
                         if valid_params {
-                            read_balanced_group(&cleaned, pos, b'{', b'}')
-                                .map(|(body, end)| (name, expected - 1, false, body, end))
+                            read_balanced_group(&bytes, pos, b'{', b'}')
+                                .map(|(bs, be)| (name, ns, ne, expected - 1, false, bs, be, be + 1))
                         } else {
                             None
                         }
@@ -633,22 +708,47 @@ pub fn parse_macros_in_text(raw_text: &str, source_file: &str) -> Vec<AutoMacroE
             _ => None,
         };
 
-        if let Some((name, arg_count, has_optional, body, end)) = parsed {
-            entries.push(AutoMacroEntry {
-                trigger: format!("\\{}", name),
+        if let Some((name, ns, ne, arg_count, has_optional, bs, be, def_end)) = parsed {
+            let (_, def_char_start) = cursor.advance_to(i);
+            let (line, name_char_start) = cursor.advance_to(ns);
+            let (_, name_char_end) = cursor.advance_to(ne);
+            let (_, def_char_end) = cursor.advance_to(def_end);
+            let raw_body = raw_text.get(bs..be).unwrap_or("");
+            out.push(ParsedMacro {
+                name: name.to_string(),
                 insert: build_insert_template(name, arg_count, has_optional),
-                source_file: source_file.to_string(),
                 arg_count,
                 has_optional,
-                body: truncate_chars(body.trim(), MAX_STORED_BODY_CHARS),
+                body: clean_macro_body(raw_body),
+                line,
+                name_char_start,
+                name_char_end,
+                def_char_start,
+                def_char_end,
             });
-            i = end;
+            i = def_end;
         } else {
             i = after_cmd;
         }
     }
 
-    entries
+    out
+}
+
+/// Extracts custom LaTeX macro autocomplete entries from `raw_text` using the shared
+/// balanced-brace parser [`parse_macros_with_spans`].
+pub fn parse_macros_in_text(raw_text: &str, source_file: &str) -> Vec<AutoMacroEntry> {
+    parse_macros_with_spans(raw_text)
+        .into_iter()
+        .map(|pm| AutoMacroEntry {
+            trigger: format!("\\{}", pm.name),
+            insert: pm.insert,
+            source_file: source_file.to_string(),
+            arg_count: pm.arg_count,
+            has_optional: pm.has_optional,
+            body: pm.body,
+        })
+        .collect()
 }
 
 #[cfg(test)]
