@@ -126,8 +126,13 @@ pub fn render_tab_chip_frame(
         } else {
             c.sidebar_grad[1]
         };
+        // Blend between the editor pane surface and antique gold so active tabs step gently
+        // from panel background -> subtle bronze border -> muted dark-gold top edge.
+        let tab_border = crate::ui::theme::lerp_color(c.citadel_grad[0], c.line_gold_primary, 0.30);
+        let tab_top_edge =
+            crate::ui::theme::lerp_color(c.citadel_grad[0], c.line_gold_primary, 0.52);
         let stroke_col = stroke_override.unwrap_or(if is_active {
-            c.line_gold_primary
+            tab_border
         } else {
             c.line_control
         });
@@ -151,7 +156,7 @@ pub fn render_tab_chip_frame(
                     egui::Shape::closed_line(pts.to_vec(), egui::Stroke::new(1.0, stroke_col)),
                     egui::Shape::line_segment(
                         [pts[0], pts[1]],
-                        egui::Stroke::new(2.0, stroke_override.unwrap_or(c.line_gold_bright)),
+                        egui::Stroke::new(2.0, stroke_override.unwrap_or(tab_top_edge)),
                     ),
                 ]),
             );

@@ -1047,6 +1047,10 @@ impl CCslipsApp {
         };
 
         let theme = self.config.ui.active_theme();
+        let citadel = theme
+            .citadel
+            .as_ref()
+            .map(crate::ui::theme::ResolvedCitadel::from_config);
         let bg_color = parse_hex(&theme.ui.popup_bg);
         let highlight_color = parse_hex(&theme.ui.popup_selected_text);
         let detail_size = (self.config.editor.font_size * 0.95).max(13.0);
@@ -1066,6 +1070,7 @@ impl CCslipsApp {
             &menu.items,
             selected_idx,
             should_scroll,
+            citadel.as_ref(),
         );
         let _ = list_rect;
         menu.scroll_to_selected = false;
@@ -1091,6 +1096,7 @@ fn render_two_panel_completion_popout(
     items: &[CompletionItem],
     selected_idx: usize,
     should_scroll: bool,
+    citadel: Option<&crate::ui::theme::ResolvedCitadel>,
 ) -> (
     egui::Rect,
     Option<egui::Rect>,
@@ -1110,6 +1116,7 @@ fn render_two_panel_completion_popout(
             egui::Frame::popup(ui.style())
                 .fill(bg_color)
                 .show(ui, |ui| {
+                    let bg_slot = citadel.map(|_| ui.painter().add(egui::Shape::Noop));
                     ui.set_min_width(140.0);
                     ui.set_max_width(300.0);
                     egui::ScrollArea::vertical()
@@ -1170,6 +1177,19 @@ fn render_two_panel_completion_popout(
                                 }
                             }
                         });
+                    if let (Some(c), Some(slot)) = (citadel, bg_slot) {
+                        crate::ui::theme::paint_constellation_slot(
+                            ui.painter(),
+                            slot,
+                            ui.max_rect(),
+                            c.decor_blue_line,
+                            c.decor_blue_accent,
+                            c.constellation_opacity * 0.55,
+                            0x4143_4C49_5354_000D,
+                            crate::ui::theme::ConstellationGradient::TopToBottom,
+                            14,
+                        );
+                    }
                 });
         });
 
@@ -1187,6 +1207,7 @@ fn render_two_panel_completion_popout(
                 egui::Frame::popup(ui.style())
                     .fill(bg_color)
                     .show(ui, |ui| {
+                        let bg_slot = citadel.map(|_| ui.painter().add(egui::Shape::Noop));
                         ui.set_min_width(280.0);
                         ui.set_max_width(360.0);
                         egui::ScrollArea::vertical()
@@ -1198,6 +1219,19 @@ fn render_two_panel_completion_popout(
                                     render_completion_detail_card(ui, sel, detail_size);
                                 });
                             });
+                        if let (Some(c), Some(slot)) = (citadel, bg_slot) {
+                            crate::ui::theme::paint_constellation_slot(
+                                ui.painter(),
+                                slot,
+                                ui.max_rect(),
+                                c.decor_blue_line,
+                                c.decor_blue_accent,
+                                c.constellation_opacity * 0.55,
+                                0x4143_4445_5441_000E,
+                                crate::ui::theme::ConstellationGradient::TopLeftToBottomRight,
+                                16,
+                            );
+                        }
                     });
             });
         detail_rect = Some(detail_area.response.rect);
@@ -1406,6 +1440,9 @@ mod tests {
         let mut list_rect = egui::Rect::NOTHING;
         let mut detail_rect = egui::Rect::NOTHING;
 
+        let citadel = crate::ui::theme::ResolvedCitadel::from_config(
+            &crate::config::CitadelTheme::gilded_bastion(),
+        );
         for frame in 0..2 {
             let _ = ctx.run(raw.clone(), |ctx| {
                 let (lr, dr, _, _) = render_two_panel_completion_popout(
@@ -1417,6 +1454,7 @@ mod tests {
                     &items,
                     selected,
                     frame == 0,
+                    Some(&citadel),
                 );
                 list_rect = lr;
                 detail_rect = dr.expect("detail card rect");

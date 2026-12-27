@@ -321,6 +321,15 @@ impl CCslipsApp {
                     mesh.add_triangle(0, 1, 2);
                     mesh.add_triangle(0, 2, 3);
                     shapes.push(egui::Shape::mesh(mesh));
+                    shapes.extend(crate::ui::theme::constellation_shapes(
+                        body_rect,
+                        c.decor_blue_line,
+                        c.decor_blue_accent,
+                        c.constellation_opacity * 0.45,
+                        0x5345_5454_494E_0007,
+                        crate::ui::theme::ConstellationGradient::TopLeftToBottomRight,
+                        24,
+                    ));
                     let inner_rect = body_rect.shrink(1.0);
                     if inner_rect.is_positive() {
                         shapes.push(egui::Shape::rect_stroke(

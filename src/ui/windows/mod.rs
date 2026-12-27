@@ -17,3 +17,29 @@ pub fn floating_window<'a>(
         .collapsible(false)
         .resizable(true)
 }
+
+/// Runs `body` inside a floating window while painting faint **Gilded Bastion Dark**
+/// geometric constellation lines strictly behind the window's content.
+pub fn with_window_constellation<R>(
+    ui: &mut egui::Ui,
+    citadel: Option<&crate::ui::theme::ResolvedCitadel>,
+    seed: u64,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let slot = citadel.map(|_| ui.painter().add(egui::Shape::Noop));
+    let out = body(ui);
+    if let (Some(c), Some(slot)) = (citadel, slot) {
+        crate::ui::theme::paint_constellation_slot(
+            ui.painter(),
+            slot,
+            ui.max_rect(),
+            c.decor_blue_line,
+            c.decor_blue_accent,
+            c.constellation_opacity * 0.45,
+            seed,
+            crate::ui::theme::ConstellationGradient::TopLeftToBottomRight,
+            22,
+        );
+    }
+    out
+}

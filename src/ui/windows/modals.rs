@@ -85,11 +85,17 @@ impl CCslipsApp {
             .data_mut(|d| d.get_temp::<String>(filter_id))
             .unwrap_or_default();
 
+        let citadel = crate::ui::theme::UiPalette::from_app(self).citadel;
         crate::ui::windows::floating_window(ctx, "❓ Keyboard Shortcuts & Help")
             .open(&mut is_open)
             .default_width(560.0)
             .default_height(560.0)
             .show(ctx, |ui| {
+                crate::ui::windows::with_window_constellation(
+                    ui,
+                    citadel.as_ref(),
+                    0x4845_4C50_5749_000A,
+                    |ui| {
                 // Quick shortcut filter bar (ephemeral UI temp state).
                 let mut filter_changed = false;
                 ui.horizontal(|ui| {
@@ -465,6 +471,8 @@ impl CCslipsApp {
                         });
                     });
                 });
+                    },
+                );
             });
 
         self.show_help_window = is_open;
@@ -488,108 +496,122 @@ impl CCslipsApp {
             FileOperation::None => "",
         };
 
+        let citadel = crate::ui::theme::UiPalette::from_app(self).citadel;
         crate::ui::windows::floating_window(ctx, title)
             .default_size([450.0, 400.0])
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.screen_rect().center())
             .open(&mut is_open)
-            .show(ctx, |ui| match &mut current_op {
-                FileOperation::CreateFile(path) | FileOperation::CreateDir(path) => {
-                    egui::TopBottomPanel::bottom("create_bottom_panel")
-                        .resizable(false)
-                        .frame(egui::Frame::none())
-                        .show_inside(ui, |ui| {
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.label("Name:");
-                                let response = ui.add(
-                                    egui::TextEdit::singleline(&mut self.file_op_input)
-                                        .desired_width(ui.available_width().max(120.0)),
-                                );
-                                if ui.memory(|m| m.focused().is_none()) {
-                                    response.request_focus();
-                                }
-                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                    trigger_cancel = true;
-                                }
-                                if response.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                                {
-                                    trigger_execute = true;
-                                }
-                            });
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                if ui.button("Create").clicked() {
-                                    trigger_execute = true;
-                                }
-                                if ui.button("Cancel").clicked() {
-                                    trigger_cancel = true;
-                                }
-                            });
-                        });
-
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::none())
-                        .show_inside(ui, |ui| {
-                            ui.label(egui::RichText::new("Target Directory:").strong());
-                            let working_dir = PathBuf::from(&self.config.build.working_directory);
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
+            .show(ctx, |ui| {
+                crate::ui::windows::with_window_constellation(
+                    ui,
+                    citadel.as_ref(),
+                    0x4649_4C45_4F50_000B,
+                    |ui| match &mut current_op {
+                        FileOperation::CreateFile(path) | FileOperation::CreateDir(path) => {
+                            egui::TopBottomPanel::bottom("create_bottom_panel")
+                                .resizable(false)
+                                .frame(egui::Frame::none())
+                                .show_inside(ui, |ui| {
+                                    ui.add_space(8.0);
                                     ui.horizontal(|ui| {
-                                        if ui
-                                            .radio(*path == working_dir, "📁 (Workspace Root)")
-                                            .clicked()
+                                        ui.label("Name:");
+                                        let response = ui.add(
+                                            egui::TextEdit::singleline(&mut self.file_op_input)
+                                                .desired_width(ui.available_width().max(120.0)),
+                                        );
+                                        if ui.memory(|m| m.focused().is_none()) {
+                                            response.request_focus();
+                                        }
+                                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                            trigger_cancel = true;
+                                        }
+                                        if response.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
                                         {
-                                            *path = working_dir.clone();
+                                            trigger_execute = true;
                                         }
                                     });
-                                    ui.indent("dir_tree", |ui| {
-                                        render_select_dir_tree(ui, &working_dir, path);
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Create").clicked() {
+                                            trigger_execute = true;
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            trigger_cancel = true;
+                                        }
                                     });
                                 });
-                        });
-                }
-                FileOperation::Delete(selected) => {
-                    egui::TopBottomPanel::bottom("delete_bottom_panel")
-                        .resizable(false)
-                        .frame(egui::Frame::none())
-                        .show_inside(ui, |ui| {
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                let btn_text = format!("🗑 Delete ({})", selected.len());
-                                let del_btn = ui.add_enabled(
-                                    !selected.is_empty(),
-                                    egui::Button::new(
-                                        egui::RichText::new(btn_text).color(egui::Color32::RED),
-                                    ),
-                                );
-                                if del_btn.clicked() {
-                                    trigger_execute = true;
-                                }
-                                if ui.button("Cancel").clicked() {
-                                    trigger_cancel = true;
-                                }
-                            });
-                        });
 
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::none())
-                        .show_inside(ui, |ui| {
-                            ui.label(
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::none())
+                                .show_inside(ui, |ui| {
+                                    ui.label(egui::RichText::new("Target Directory:").strong());
+                                    let working_dir =
+                                        PathBuf::from(&self.config.build.working_directory);
+                                    egui::ScrollArea::vertical()
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                if ui
+                                                    .radio(
+                                                        *path == working_dir,
+                                                        "📁 (Workspace Root)",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    *path = working_dir.clone();
+                                                }
+                                            });
+                                            ui.indent("dir_tree", |ui| {
+                                                render_select_dir_tree(ui, &working_dir, path);
+                                            });
+                                        });
+                                });
+                        }
+                        FileOperation::Delete(selected) => {
+                            egui::TopBottomPanel::bottom("delete_bottom_panel")
+                                .resizable(false)
+                                .frame(egui::Frame::none())
+                                .show_inside(ui, |ui| {
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        let btn_text = format!("🗑 Delete ({})", selected.len());
+                                        let del_btn = ui.add_enabled(
+                                            !selected.is_empty(),
+                                            egui::Button::new(
+                                                egui::RichText::new(btn_text)
+                                                    .color(egui::Color32::RED),
+                                            ),
+                                        );
+                                        if del_btn.clicked() {
+                                            trigger_execute = true;
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            trigger_cancel = true;
+                                        }
+                                    });
+                                });
+
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::none())
+                                .show_inside(ui, |ui| {
+                                    ui.label(
                                 "Select the files and directories you want to permanently delete:",
                             );
-                            ui.add_space(8.0);
-                            let working_dir = PathBuf::from(&self.config.build.working_directory);
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    render_delete_tree(ui, &working_dir, selected);
+                                    ui.add_space(8.0);
+                                    let working_dir =
+                                        PathBuf::from(&self.config.build.working_directory);
+                                    egui::ScrollArea::vertical()
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            render_delete_tree(ui, &working_dir, selected);
+                                        });
                                 });
-                        });
-                }
-                FileOperation::None => {}
+                        }
+                        FileOperation::None => {}
+                    },
+                );
             });
 
         self.active_file_op = current_op;

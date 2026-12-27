@@ -879,7 +879,7 @@ mod tests {
                                     user_bubble_bg: citadel.chat_user_bg,
                                     user_bubble_border: citadel.decor_blue_line,
                                     assistant_bg: citadel.chat_assistant_bg,
-                                    assistant_border: citadel.line_inner_wall,
+                                    assistant_border: citadel.line_gold_dim,
                                     panel_bg: citadel.sidebar_grad[0],
                                     subtle_bg: citadel.input_bg,
                                     err: citadel.accent_crimson,

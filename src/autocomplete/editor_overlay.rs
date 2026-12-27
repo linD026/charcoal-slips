@@ -137,7 +137,12 @@ impl CCslipsApp {
         };
 
         let working_dir = Path::new(&self.config.build.working_directory);
-        let bg_color = parse_hex(&self.config.ui.active_theme().ui.popup_bg);
+        let theme = self.config.ui.active_theme();
+        let bg_color = parse_hex(&theme.ui.popup_bg);
+        let citadel = theme
+            .citadel
+            .as_ref()
+            .map(crate::ui::theme::ResolvedCitadel::from_config);
         let accent = egui::Color32::from_rgb(130, 185, 255);
 
         egui::Area::new(egui::Id::new("latex_hover_card"))
@@ -148,6 +153,9 @@ impl CCslipsApp {
                 egui::Frame::popup(ui.style())
                     .fill(bg_color)
                     .show(ui, |ui| {
+                        let bg_slot = citadel
+                            .as_ref()
+                            .map(|_| ui.painter().add(egui::Shape::Noop));
                         ui.set_min_width(260.0);
                         ui.set_max_width(520.0);
 
@@ -155,6 +163,19 @@ impl CCslipsApp {
                             self.render_def_card_body(ui, &card, working_dir, accent);
                         } else {
                             self.render_ref_card_body(ui, &card, working_dir, accent);
+                        }
+                        if let (Some(c), Some(slot)) = (citadel.as_ref(), bg_slot) {
+                            crate::ui::theme::paint_constellation_slot(
+                                ui.painter(),
+                                slot,
+                                ui.max_rect(),
+                                c.decor_blue_line,
+                                c.decor_blue_accent,
+                                c.constellation_opacity * 0.50,
+                                0x484F_5645_5243_000F,
+                                crate::ui::theme::ConstellationGradient::TopLeftToBottomRight,
+                                16,
+                            );
                         }
                     });
             });

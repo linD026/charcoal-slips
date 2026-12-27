@@ -155,7 +155,7 @@ impl UiPalette {
                 user_bubble_bg: c.chat_user_bg,
                 user_bubble_border: c.decor_blue_line,
                 assistant_bg: c.chat_assistant_bg,
-                assistant_border: c.line_inner_wall,
+                assistant_border: c.line_gold_dim,
                 panel_bg: c.sidebar_grad[0],
                 subtle_bg: c.input_bg,
                 err,
@@ -260,7 +260,8 @@ pub fn top_chamfered_points(rect: egui::Rect, cut: f32) -> [egui::Pos2; 6] {
     ]
 }
 
-fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+/// Linearly interpolates between two `Color32` values (`t` clamped to `0.0..=1.0`).
+pub fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| ((x as f32) + ((y as f32) - (x as f32)) * t).round() as u8;
     egui::Color32::from_rgba_unmultiplied(
@@ -460,11 +461,10 @@ fn constellation_density(u: f32, v: f32, direction: ConstellationGradient) -> f3
     }
 }
 
-/// Paints faint, deterministic geometric constellation lines and tiny nodes clipped to `rect`,
-/// biased from sparse to dense along `direction`.
+/// Builds faint, deterministic geometric constellation lines and tiny nodes guaranteed to lie
+/// within `rect`, biased from sparse to dense along `direction`.
 #[allow(clippy::too_many_arguments)]
-pub fn paint_constellation_field(
-    painter: &egui::Painter,
+pub fn constellation_shapes(
     rect: egui::Rect,
     line_color: egui::Color32,
     node_color: egui::Color32,
@@ -472,25 +472,25 @@ pub fn paint_constellation_field(
     seed: u64,
     direction: ConstellationGradient,
     node_count: usize,
-) {
+) -> Vec<egui::Shape> {
     if !rect.is_positive()
         || rect.width() < 24.0
         || rect.height() < 16.0
         || node_count < 2
         || max_opacity <= 0.0
     {
-        return;
+        return Vec::new();
     }
 
     let max_opacity = max_opacity.clamp(0.0, 0.5);
     let pad_x = 4.0_f32.min(rect.width() * 0.1);
-    let pad_y = 3.0_f32.min(rect.height() * 0.1);
+    let pad_y = 4.0_f32.min(rect.height() * 0.1);
     let inner = egui::Rect::from_min_max(
         egui::pos2(rect.left() + pad_x, rect.top() + pad_y),
         egui::pos2(rect.right() - pad_x, rect.bottom() - pad_y),
     );
     if !inner.is_positive() {
-        return;
+        return Vec::new();
     }
 
     let mut rng = seed;
@@ -514,10 +514,9 @@ pub fn paint_constellation_field(
         }
     }
     if nodes.len() < 2 {
-        return;
+        return Vec::new();
     }
 
-    let clip_painter = painter.with_clip_rect(rect);
     let max_dist = inner.height().max(inner.width() * 0.16).clamp(44.0, 155.0);
     let max_dist_sq = max_dist * max_dist;
     let mut edges: Vec<(usize, usize, f32)> = Vec::new();
@@ -533,6 +532,7 @@ pub fn paint_constellation_field(
     }
     edges.sort_by(|a, b| a.2.total_cmp(&b.2));
 
+    let mut shapes = Vec::with_capacity(nodes.len() * 2 + edges.len().min(nodes.len() * 2));
     let mut deg = vec![0u8; nodes.len()];
     for (i, j, dist) in edges {
         if deg[i] >= 3 || deg[j] >= 3 {
@@ -552,10 +552,14 @@ pub fn paint_constellation_field(
                 line_color.b(),
                 alpha,
             );
-            clip_painter.line_segment([nodes[i].0, nodes[j].0], egui::Stroke::new(0.75, col));
+            shapes.push(egui::Shape::line_segment(
+                [nodes[i].0, nodes[j].0],
+                egui::Stroke::new(0.75, col),
+            ));
         }
     }
 
+    let allow_halo = pad_x.min(pad_y) >= 3.6;
     for (idx, (pos, d)) in nodes.into_iter().enumerate() {
         let alpha = (max_opacity * 1.45 * (0.28 + 0.72 * d) * 255.0)
             .round()
@@ -570,16 +574,76 @@ pub fn paint_constellation_field(
             alpha,
         );
         let radius = 1.0 + 0.65 * d;
-        clip_painter.circle_filled(pos, radius, dot_col);
-        if idx % 6 == 0 && d > 0.72 {
+        shapes.push(egui::Shape::circle_filled(pos, radius, dot_col));
+        if allow_halo && idx % 6 == 0 && d > 0.72 {
             let halo = egui::Color32::from_rgba_unmultiplied(
                 node_color.r(),
                 node_color.g(),
                 node_color.b(),
                 alpha / 2,
             );
-            clip_painter.circle_stroke(pos, radius + 1.8, egui::Stroke::new(0.6, halo));
+            shapes.push(egui::Shape::circle_stroke(
+                pos,
+                radius + 1.8,
+                egui::Stroke::new(0.6, halo),
+            ));
         }
+    }
+    shapes
+}
+
+/// Paints faint, deterministic geometric constellation lines and tiny nodes clipped to `rect`,
+/// biased from sparse to dense along `direction`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_constellation_field(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    line_color: egui::Color32,
+    node_color: egui::Color32,
+    max_opacity: f32,
+    seed: u64,
+    direction: ConstellationGradient,
+    node_count: usize,
+) {
+    let shapes = constellation_shapes(
+        rect,
+        line_color,
+        node_color,
+        max_opacity,
+        seed,
+        direction,
+        node_count,
+    );
+    if !shapes.is_empty() {
+        painter.with_clip_rect(rect).add(egui::Shape::Vec(shapes));
+    }
+}
+
+/// Populates a pre-allocated background `ShapeIdx` slot with constellation linework so it
+/// renders strictly behind widgets inside popout windows and popup cards.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_constellation_slot(
+    painter: &egui::Painter,
+    slot: egui::layers::ShapeIdx,
+    rect: egui::Rect,
+    line_color: egui::Color32,
+    node_color: egui::Color32,
+    max_opacity: f32,
+    seed: u64,
+    direction: ConstellationGradient,
+    node_count: usize,
+) {
+    let shapes = constellation_shapes(
+        rect,
+        line_color,
+        node_color,
+        max_opacity,
+        seed,
+        direction,
+        node_count,
+    );
+    if !shapes.is_empty() {
+        painter.set(slot, egui::Shape::Vec(shapes));
     }
 }
 

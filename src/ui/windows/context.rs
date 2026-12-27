@@ -8,7 +8,7 @@ use crate::CCslipsApp;
 use crate::ai::chat::compress_pmm_memory;
 use crate::ai::pmm::memory::{AUTO_COMPRESS_PCT, format_tokens};
 use crate::ui::theme::{UiPalette, pill_badge_tip};
-use crate::ui::windows::floating_window;
+use crate::ui::windows::{floating_window, with_window_constellation};
 use eframe::egui;
 
 const GRID_COLS: usize = 16;
@@ -111,6 +111,11 @@ impl CCslipsApp {
             .default_height(360.0)
             .min_width(420.0)
             .show(ctx, |ui| {
+                with_window_constellation(
+                    ui,
+                    palette.citadel.as_ref(),
+                    0x434F_4E54_4558_0009,
+                    |ui| {
                 let inner_w = ui.available_width().max(320.0);
 
                 // Header: model · used/limit (pct%) + auto-compact note.
@@ -328,6 +333,8 @@ impl CCslipsApp {
                                 });
                         });
                 }
+                    },
+                );
             });
 
         self.chat.show_context_window = is_open;
