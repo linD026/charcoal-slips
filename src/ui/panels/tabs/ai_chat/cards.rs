@@ -606,10 +606,8 @@ impl CCslipsApp {
                 egui::vec2(bubble_max_w, 0.0),
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
-                    egui::Frame::none()
-                        .fill(palette.user_bubble_bg)
-                        .stroke(egui::Stroke::new(1.0, palette.user_bubble_border))
-                        .rounding(10.0)
+                    let bg_idx = ui.painter().add(egui::Shape::Noop);
+                    let resp = egui::Frame::none()
                         .inner_margin(egui::Margin::symmetric(10.0, 8.0))
                         .show(ui, |ui| {
                             // Single timestamp for the turn lives on the `You` bubble.
@@ -695,7 +693,34 @@ impl CCslipsApp {
                                         );
                                     });
                             }
-                        });
+                        })
+                        .response;
+                    if let Some(c) = palette.citadel {
+                        ui.painter().set(
+                            bg_idx,
+                            crate::ui::theme::chamfered_gradient_shape(
+                                resp.rect,
+                                c.chamfer_chat_card_px,
+                                palette.user_bubble_bg,
+                                palette.user_bubble_bg,
+                                palette.user_bubble_bg,
+                                palette.user_bubble_bg,
+                                egui::Stroke::new(1.0, palette.user_bubble_border),
+                            ),
+                        );
+                    } else {
+                        ui.painter().set(
+                            bg_idx,
+                            egui::Shape::Vec(vec![
+                                egui::Shape::rect_filled(resp.rect, 10.0, palette.user_bubble_bg),
+                                egui::Shape::rect_stroke(
+                                    resp.rect,
+                                    10.0,
+                                    egui::Stroke::new(1.0, palette.user_bubble_border),
+                                ),
+                            ]),
+                        );
+                    }
                 },
             );
         });
@@ -715,10 +740,8 @@ impl CCslipsApp {
             .then(|| entry.active_turn_thinking())
             .flatten();
 
-        egui::Frame::none()
-            .fill(palette.assistant_bg)
-            .stroke(egui::Stroke::new(1.0, palette.assistant_border))
-            .rounding(10.0)
+        let bg_idx = ui.painter().add(egui::Shape::Noop);
+        let card_resp = egui::Frame::none()
             .inner_margin(egui::Margin::symmetric(10.0, 8.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -946,7 +969,34 @@ impl CCslipsApp {
 
                 // 5. Footer action row (`Rerun` and `Copy` only).
                 self.render_card_footer(ui, entry, copy_text, copy_is_improved, actions);
-            });
+            })
+            .response;
+        if let Some(c) = palette.citadel {
+            ui.painter().set(
+                bg_idx,
+                crate::ui::theme::chamfered_gradient_shape(
+                    card_resp.rect,
+                    c.chamfer_chat_card_px,
+                    palette.assistant_bg,
+                    palette.assistant_bg,
+                    palette.assistant_bg,
+                    palette.assistant_bg,
+                    egui::Stroke::new(1.0, palette.assistant_border),
+                ),
+            );
+        } else {
+            ui.painter().set(
+                bg_idx,
+                egui::Shape::Vec(vec![
+                    egui::Shape::rect_filled(card_resp.rect, 10.0, palette.assistant_bg),
+                    egui::Shape::rect_stroke(
+                        card_resp.rect,
+                        10.0,
+                        egui::Stroke::new(1.0, palette.assistant_border),
+                    ),
+                ]),
+            );
+        }
     }
 
     fn render_assistant_header(
@@ -990,13 +1040,30 @@ impl CCslipsApp {
                     }
                 }
                 AiStatus::Done => {
-                    pill_badge_tip(
-                        ui,
-                        "Done",
-                        palette.succ,
-                        false,
-                        "Response completed successfully.",
-                    );
+                    if let Some(c) = palette.citadel {
+                        crate::ui::theme::pill_badge_filled(
+                            ui,
+                            "Done",
+                            c.accent_success,
+                            c.accent_success_bg,
+                            egui::Color32::from_rgba_unmultiplied(
+                                c.accent_success.r(),
+                                c.accent_success.g(),
+                                c.accent_success.b(),
+                                120,
+                            ),
+                            false,
+                        )
+                        .on_hover_text("Response completed successfully.");
+                    } else {
+                        pill_badge_tip(
+                            ui,
+                            "Done",
+                            palette.succ,
+                            false,
+                            "Response completed successfully.",
+                        );
+                    }
                 }
                 AiStatus::Failed => {
                     pill_badge_tip(

@@ -12,6 +12,9 @@ pub mod pdf;
 pub mod right;
 pub mod tabs;
 
+use crate::ui::theme::{
+    ConstellationGradient, ResolvedCitadel, paint_constellation_field, paint_vertical_gradient,
+};
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -53,6 +56,8 @@ pub fn render_collapsible_side_panel(
     width: &mut f32,
     min_width: f32,
     strip_buttons: &[FoldStripButton<'_>],
+    citadel: Option<&ResolvedCitadel>,
+    concentric_frame: bool,
     add_header_extra: impl FnOnce(&mut egui::Ui),
     add_body: impl FnOnce(&mut egui::Ui),
 ) -> CollapsiblePanelResult {
@@ -65,6 +70,10 @@ pub fn render_collapsible_side_panel(
     // visual padding via an inner `Frame` instead.
     let mut outer_frame = egui::Frame::side_top_panel(&ctx.style());
     outer_frame.inner_margin = egui::Margin::ZERO;
+    if let Some(c) = citadel {
+        outer_frame.fill = c.moat_bg;
+        outer_frame.stroke = egui::Stroke::NONE;
+    }
 
     let inner = if *is_open {
         let panel_id = egui::Id::new(id);
@@ -78,47 +87,97 @@ pub fn render_collapsible_side_panel(
         .frame(outer_frame);
 
         panel.show(ctx, |ui| {
-            egui::Frame::none()
-                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| match side {
-                        PanelSide::Left => {
-                            if !title.is_empty() {
-                                ui.label(egui::RichText::new(title).strong());
-                            }
-                            add_header_extra(ui);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .small_button("<")
-                                        .on_hover_text("Collapse panel")
-                                        .clicked()
-                                    {
-                                        *is_open = false;
-                                        toggled = true;
-                                    }
-                                },
-                            );
+            let panel_rect = ui.max_rect();
+            let visual_rect = if let Some(c) = citadel {
+                // Keep inner visual border inside the existing 8x6 padding so panel widths stay identical.
+                let gap = (c.pane_gap_px * 0.5).min(3.0);
+                let r = egui::Rect::from_min_max(
+                    egui::pos2(panel_rect.left() + gap, panel_rect.top() + gap),
+                    egui::pos2(panel_rect.right() - gap, panel_rect.bottom() - gap),
+                );
+                if concentric_frame {
+                    paint_vertical_gradient(ui.painter(), r, c.citadel_grad[0], c.citadel_grad[1]);
+                    paint_constellation_field(
+                        ui.painter(),
+                        r,
+                        c.decor_blue_line,
+                        c.decor_blue_accent,
+                        c.constellation_opacity * 0.35,
+                        0x4745_4E50_414E_0005,
+                        ConstellationGradient::OuterCorners,
+                        20,
+                    );
+                    crate::ui::theme::paint_concentric_moat_frame(
+                        ui.painter(),
+                        r,
+                        c,
+                        c.chamfer_pane_px,
+                    );
+                } else {
+                    paint_vertical_gradient(ui.painter(), r, c.sidebar_grad[0], c.sidebar_grad[1]);
+                    let seed = if side == PanelSide::Left {
+                        0x574F_524B_5350_0003
+                    } else {
+                        0x5349_4445_5249_0004
+                    };
+                    paint_constellation_field(
+                        ui.painter(),
+                        r,
+                        c.decor_blue_line,
+                        c.decor_blue_accent,
+                        c.constellation_opacity * 0.42,
+                        seed,
+                        ConstellationGradient::TopToBottom,
+                        16,
+                    );
+                    ui.painter().rect_stroke(
+                        r,
+                        0.0,
+                        egui::Stroke::new(c.outer_border_px, c.line_control),
+                    );
+                }
+                r
+            } else {
+                panel_rect
+            };
+            let _ = visual_rect;
+            let inner_pad = egui::Margin::symmetric(8.0, 6.0);
+            egui::Frame::none().inner_margin(inner_pad).show(ui, |ui| {
+                ui.horizontal(|ui| match side {
+                    PanelSide::Left => {
+                        if !title.is_empty() {
+                            ui.label(egui::RichText::new(title).strong());
                         }
-                        PanelSide::Right => {
+                        add_header_extra(ui);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .small_button(">")
+                                .small_button("<")
                                 .on_hover_text("Collapse panel")
                                 .clicked()
                             {
                                 *is_open = false;
                                 toggled = true;
                             }
-                            if !title.is_empty() {
-                                ui.label(egui::RichText::new(title).strong());
-                            }
-                            add_header_extra(ui);
+                        });
+                    }
+                    PanelSide::Right => {
+                        if ui
+                            .small_button(">")
+                            .on_hover_text("Collapse panel")
+                            .clicked()
+                        {
+                            *is_open = false;
+                            toggled = true;
                         }
-                    });
-                    ui.separator();
-                    add_body(ui);
+                        if !title.is_empty() {
+                            ui.label(egui::RichText::new(title).strong());
+                        }
+                        add_header_extra(ui);
+                    }
                 });
+                ui.separator();
+                add_body(ui);
+            });
         })
     } else {
         // Use a dedicated Id so the folded strip never overwrites the expanded panel's saved width.
@@ -138,6 +197,15 @@ pub fn render_collapsible_side_panel(
         };
 
         panel.show(ctx, |ui| {
+            if let Some(c) = citadel {
+                let r = ui.max_rect();
+                paint_vertical_gradient(ui.painter(), r, c.sidebar_grad[0], c.sidebar_grad[1]);
+                ui.painter().rect_stroke(
+                    r,
+                    0.0,
+                    egui::Stroke::new(c.outer_border_px, c.line_control),
+                );
+            }
             egui::Frame::none()
                 .inner_margin(egui::Margin::symmetric(2.0, 6.0))
                 .show(ui, |ui| {
@@ -263,6 +331,9 @@ mod tests {
     #[test]
     fn folded_and_expanded_panels_never_overlap() {
         let ctx = egui::Context::default();
+        let citadel = crate::ui::theme::ResolvedCitadel::from_config(
+            &crate::config::CitadelTheme::gilded_bastion(),
+        );
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -314,6 +385,8 @@ mod tests {
                             active: false,
                         },
                     ],
+                    Some(&citadel),
+                    false,
                     |_| {},
                     |ui| {
                         ui.label("tree");
@@ -328,7 +401,7 @@ mod tests {
                     "",
                     &mut r_open,
                     &mut right_w,
-                    260.0,
+                    200.0,
                     &[
                         FoldStripButton {
                             icon: "🧠",
@@ -346,10 +419,12 @@ mod tests {
                             active: false,
                         },
                     ],
+                    Some(&citadel),
+                    false,
                     |ui| {
-                        ui.label("🧠 AI Index");
-                        ui.label("💻 Terminal");
-                        ui.label("📊 Monitor");
+                        for label in ["💬 Chat", "💻 Terminal", "📊 Monitor", "⚡ Perf"] {
+                            let _ = ui.add(egui::Button::new(label).frame(false));
+                        }
                     },
                     |ui| {
                         ui.label("right body");
@@ -370,6 +445,8 @@ mod tests {
                         tooltip: "PDF",
                         active: false,
                     }],
+                    Some(&citadel),
+                    true,
                     |_| {},
                     |ui| {
                         ui.label("pdf body");
@@ -399,8 +476,13 @@ mod tests {
             );
         }
 
-        // Expanded PDF width should still be preserved after folding/unfolding.
-        assert!(pdf_w >= 400.0, "pdf_w drifted to {pdf_w}");
+        // Configured widths must not drift upward under Citadel framing or fold/unfold.
+        assert!((left_w - 200.0).abs() < 1.0, "left_w drifted to {left_w}");
+        assert!((pdf_w - 420.0).abs() < 1.0, "pdf_w drifted to {pdf_w}");
+        assert!(
+            (right_w - 320.0).abs() < 1.0,
+            "right_w drifted to {right_w}"
+        );
     }
 
     #[test]

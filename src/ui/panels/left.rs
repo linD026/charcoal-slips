@@ -19,6 +19,7 @@ pub fn render_dir_tree(
     ui: &mut egui::Ui,
     path: &Path,
     current_file: &Option<PathBuf>,
+    citadel: Option<&crate::ui::theme::ResolvedCitadel>,
 ) -> Option<TreeAction> {
     let mut action = None;
     let listed = crate::fileops::list_sorted_dir_entries(path, None, false);
@@ -34,7 +35,7 @@ pub fn render_dir_tree(
 
             let response = header
                 .show(ui, |ui| {
-                    if let Some(res) = render_dir_tree(ui, d, current_file) {
+                    if let Some(res) = render_dir_tree(ui, d, current_file, citadel) {
                         action = Some(res);
                     }
                 })
@@ -67,7 +68,27 @@ pub fn render_dir_tree(
                 .to_string();
             let is_selected = current_file.as_ref() == Some(f);
 
-            let response = ui.selectable_label(is_selected, format!("📄 {}", name));
+            let response = if is_selected && let Some(c) = citadel {
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
+                let resp = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new(format!("📄 {}", name)).color(c.text_primary),
+                    )
+                    .frame(false),
+                );
+                let row_rect = egui::Rect::from_min_max(
+                    egui::pos2(resp.rect.left(), resp.rect.top() - 1.0),
+                    egui::pos2(
+                        resp.rect.right().max(ui.max_rect().right()),
+                        resp.rect.bottom() + 1.0,
+                    ),
+                );
+                ui.painter()
+                    .set(bg_idx, crate::ui::theme::active_file_row_shape(row_rect, c));
+                resp
+            } else {
+                ui.selectable_label(is_selected, format!("📄 {}", name))
+            };
             if response.clicked() {
                 action = Some(TreeAction::OpenFile(f.clone()));
             }
@@ -112,6 +133,7 @@ impl CCslipsApp {
             },
         ];
 
+        let palette = crate::ui::theme::UiPalette::from_app(self);
         let res = render_collapsible_side_panel(
             ctx,
             "left_panel",
@@ -121,6 +143,8 @@ impl CCslipsApp {
             &mut width,
             160.0,
             &strip,
+            palette.citadel.as_ref(),
+            false,
             |_ui| {},
             |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -128,6 +152,7 @@ impl CCslipsApp {
                         ui,
                         Path::new(&self.config.build.working_directory),
                         &self.current_file,
+                        palette.citadel.as_ref(),
                     ) {
                         match action {
                             TreeAction::OpenFile(path) => {

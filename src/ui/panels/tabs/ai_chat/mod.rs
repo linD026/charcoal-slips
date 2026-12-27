@@ -206,6 +206,19 @@ impl CCslipsApp {
             });
 
         // --- 2. Scrollable Chat Timeline ---
+        if let Some(c) = palette.citadel {
+            let canvas_rect = ui.available_rect_before_wrap();
+            crate::ui::theme::paint_constellation_field(
+                ui.painter(),
+                canvas_rect,
+                c.decor_blue_line,
+                c.decor_blue_accent,
+                c.constellation_opacity * 0.95,
+                0x4149_4348_4154_0002,
+                crate::ui::theme::ConstellationGradient::TopLeftToBottomRight,
+                28,
+            );
+        }
         let mut actions = CardActions::default();
         egui::ScrollArea::vertical()
             .id_source("ai_chat_timeline")
@@ -213,10 +226,8 @@ impl CCslipsApp {
             .show(ui, |ui| {
                 if self.chat.entries.is_empty() {
                     ui.add_space(20.0);
-                    egui::Frame::none()
-                        .fill(palette.assistant_bg)
-                        .stroke(egui::Stroke::new(1.0, palette.assistant_border))
-                        .rounding(8.0)
+                    let bg_idx = ui.painter().add(egui::Shape::Noop);
+                    let resp = egui::Frame::none()
                         .inner_margin(12.0)
                         .show(ui, |ui| {
                             ui.label(
@@ -227,7 +238,31 @@ impl CCslipsApp {
                                 .size(msg_font_size - 1.0)
                                 .color(palette.muted),
                             );
-                        });
+                        })
+                        .response;
+                    if let Some(c) = palette.citadel {
+                        ui.painter().set(
+                            bg_idx,
+                            crate::ui::theme::chamfered_gradient_shape(
+                                resp.rect,
+                                c.chamfer_chat_card_px,
+                                palette.assistant_bg,
+                                palette.assistant_bg,
+                                palette.assistant_bg,
+                                palette.assistant_bg,
+                                egui::Stroke::new(1.0, palette.assistant_border),
+                            ),
+                        );
+                    } else {
+                        ui.painter().set(
+                            bg_idx,
+                            egui::Shape::rect_stroke(
+                                resp.rect,
+                                8.0,
+                                egui::Stroke::new(1.0, palette.assistant_border),
+                            ),
+                        );
+                    }
                     return;
                 }
 
@@ -305,10 +340,18 @@ impl CCslipsApp {
             .show(ui, |ui| {
                 // Fill the full panel width (minus frame padding) so widening the AI Chat panel
                 // expands the status bar and model selector while keeping `Send` right-aligned.
-                let inner_w = (panel_max_w - 16.0).max(100.0);
+                let inner_w = (panel_max_w - 18.0).max(100.0);
                 ui.set_width(inner_w);
                 ui.set_max_width(inner_w);
-                let send_w = 52.0;
+                let send_btn_pad = ui.spacing().button_padding.x * 2.0;
+                let send_font = egui::TextStyle::Button.resolve(ui.style());
+                let send_text_w = ui.fonts(|f| {
+                    f.layout_no_wrap("Send".to_string(), send_font, palette.body)
+                        .size()
+                        .x
+                });
+                // Reserve the exact rendered width of `Send` so the row never overflows `inner_w`.
+                let send_w = 52.0_f32.max((send_text_w + send_btn_pad).ceil());
                 let left_w = (inner_w - send_w - ui.spacing().item_spacing.x).max(60.0);
 
                 ui.horizontal(|ui| {
@@ -598,12 +641,14 @@ impl CCslipsApp {
                         },
                     );
 
-                    if ui
-                        .add_enabled(
-                            can_send,
-                            egui::Button::new("Send").min_size(egui::vec2(send_w, 44.0)),
-                        )
-                        .clicked()
+                    if crate::ui::theme::chamfered_cta_button(
+                        ui,
+                        palette,
+                        "Send",
+                        egui::vec2(send_w, 44.0),
+                        can_send,
+                    )
+                    .clicked()
                     {
                         send_clicked = true;
                     }
@@ -782,5 +827,101 @@ impl CCslipsApp {
                 }
             });
         enter_send
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_chat_controls_width_stays_stable_under_citadel() {
+        let ctx = egui::Context::default();
+        let citadel = crate::ui::theme::ResolvedCitadel::from_config(
+            &crate::config::CitadelTheme::gilded_bastion(),
+        );
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+
+        let mut panel_w = 320.0_f32;
+        let mut widths = Vec::new();
+        for _ in 0..20 {
+            let mut is_open = true;
+            let _ = ctx.run(raw.clone(), |ctx| {
+                let _ = crate::ui::panels::render_collapsible_side_panel(
+                    ctx,
+                    "test_ai_chat_panel",
+                    crate::ui::panels::PanelSide::Right,
+                    "",
+                    &mut is_open,
+                    &mut panel_w,
+                    200.0,
+                    &[],
+                    Some(&citadel),
+                    false,
+                    |_| {},
+                    |ui| {
+                        let available = ui.available_width().max(120.0);
+                        egui::Frame::none()
+                            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                            .show(ui, |ui| {
+                                let inner_w = (available - 18.0).max(100.0);
+                                ui.set_width(inner_w);
+                                ui.set_max_width(inner_w);
+                                let palette = crate::ui::theme::UiPalette {
+                                    body: citadel.text_primary,
+                                    muted: citadel.text_secondary,
+                                    user_bubble_bg: citadel.chat_user_bg,
+                                    user_bubble_border: citadel.decor_blue_line,
+                                    assistant_bg: citadel.chat_assistant_bg,
+                                    assistant_border: citadel.line_inner_wall,
+                                    panel_bg: citadel.sidebar_grad[0],
+                                    subtle_bg: citadel.input_bg,
+                                    err: citadel.accent_crimson,
+                                    succ: citadel.accent_success,
+                                    info: citadel.decor_blue_accent,
+                                    warn: citadel.line_gold_bright,
+                                    citadel: Some(citadel),
+                                };
+                                let send_btn_pad = ui.spacing().button_padding.x * 2.0;
+                                let send_font = egui::TextStyle::Button.resolve(ui.style());
+                                let send_text_w = ui.fonts(|f| {
+                                    f.layout_no_wrap("Send".to_string(), send_font, palette.body)
+                                        .size()
+                                        .x
+                                });
+                                let send_w = 52.0_f32.max((send_text_w + send_btn_pad).ceil());
+                                let left_w =
+                                    (inner_w - send_w - ui.spacing().item_spacing.x).max(60.0);
+                                ui.horizontal(|ui| {
+                                    ui.allocate_ui(egui::vec2(left_w, 44.0), |ui| {
+                                        ui.label("controls");
+                                    });
+                                    let _ = crate::ui::theme::chamfered_cta_button(
+                                        ui,
+                                        &palette,
+                                        "Send",
+                                        egui::vec2(send_w, 44.0),
+                                        true,
+                                    );
+                                });
+                            });
+                    },
+                );
+            });
+            widths.push(panel_w);
+        }
+
+        let w2 = widths[2];
+        let w_last = *widths.last().unwrap();
+        assert!(
+            (w_last - w2).abs() < 0.5 && (w_last - 320.0).abs() < 1.0,
+            "AI chat panel width drifted under Citadel: w2={w2}, w_last={w_last}, all={widths:?}"
+        );
     }
 }

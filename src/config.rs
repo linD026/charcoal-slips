@@ -79,12 +79,104 @@ pub struct TerminalTheme {
     pub text: String,
 }
 
+/// Geometry and layered surface palette for the named Citadel / Gilded Bastion dark theme.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct CitadelTheme {
+    pub pane_gap_px: f32,
+    pub outer_border_px: f32,
+    pub moat_trench_px: f32,
+    pub inner_border_px: f32,
+    pub chamfer_pane_px: f32,
+    pub chamfer_modal_px: f32,
+    pub chamfer_button_primary_px: f32,
+    pub chamfer_tab_active_px: f32,
+    pub chamfer_chat_card_px: f32,
+    pub chamfer_input_px: f32,
+    pub modal_crest_width_px: f32,
+    pub modal_crest_height_px: f32,
+    pub constellation_opacity: f32,
+    pub moat_bg: String,
+    pub input_bg: String,
+    pub toolbar_gradient: [String; 3],
+    pub sidebar_gradient: [String; 2],
+    pub citadel_gradient: [String; 2],
+    pub keep_modal_gradient: [String; 2],
+    pub button_primary_gradient: [String; 2],
+    pub line_gold_primary: String,
+    pub line_gold_bright: String,
+    pub line_gold_dim: String,
+    pub line_inner_wall: String,
+    pub line_control: String,
+    pub decor_blue_line: String,
+    pub decor_blue_accent: String,
+    pub decor_blue_fill: String,
+    pub accent_crimson: String,
+    pub accent_success: String,
+    pub accent_success_bg: String,
+    pub accent_warm: String,
+    pub text_primary: String,
+    pub text_secondary: String,
+    pub text_muted: String,
+    pub chat_user_bg: String,
+    pub chat_assistant_bg: String,
+}
+
+impl CitadelTheme {
+    /// Built-in **Gilded Bastion Dark** (*trace italienne* obsidian, antique gold,
+    /// Venetian crimson CTAs, and decorative celestial-blue accents).
+    pub fn gilded_bastion() -> Self {
+        Self {
+            pane_gap_px: 6.0,
+            outer_border_px: 1.0,
+            moat_trench_px: 2.0,
+            inner_border_px: 1.0,
+            chamfer_pane_px: 8.0,
+            chamfer_modal_px: 8.0,
+            chamfer_button_primary_px: 5.0,
+            chamfer_tab_active_px: 5.0,
+            chamfer_chat_card_px: 6.0,
+            chamfer_input_px: 2.0,
+            modal_crest_width_px: 96.0,
+            modal_crest_height_px: 3.0,
+            constellation_opacity: 0.14,
+            moat_bg: "#0E0E14".into(),
+            input_bg: "#0D0C13".into(),
+            toolbar_gradient: ["#12111A".into(), "#1C1A26".into(), "#12111A".into()],
+            sidebar_gradient: ["#16151E".into(), "#111018".into()],
+            citadel_gradient: ["#181620".into(), "#121119".into()],
+            keep_modal_gradient: ["#1E1B26".into(), "#15131D".into()],
+            button_primary_gradient: ["#B0364C".into(), "#752032".into()],
+            line_gold_primary: "#C8A25A".into(),
+            line_gold_bright: "#DEC078".into(),
+            line_gold_dim: "#6E5B37".into(),
+            line_inner_wall: "#343140".into(),
+            line_control: "#3A3748".into(),
+            decor_blue_line: "#4D6A9E".into(),
+            decor_blue_accent: "#7FA3E0".into(),
+            decor_blue_fill: "#3B5585".into(),
+            accent_crimson: "#B0364C".into(),
+            accent_success: "#6EC4A7".into(),
+            accent_success_bg: "#1E3D36".into(),
+            accent_warm: "#DE7288".into(),
+            text_primary: "#EFEAE2".into(),
+            text_secondary: "#AAA5B8".into(),
+            text_muted: "#6B677A".into(),
+            chat_user_bg: "#171C2B".into(),
+            chat_assistant_bg: "#151520".into(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ThemeConfig {
+    #[serde(default)]
+    pub name: String,
     pub ui: UiTheme,
     pub syntax: SyntaxTheme,
     pub search: SearchTheme,
     pub terminal: TerminalTheme,
+    #[serde(default)]
+    pub citadel: Option<CitadelTheme>,
 }
 
 // --- Existing Configs ---
@@ -353,6 +445,19 @@ pub struct UiConfig {
 }
 
 impl UiConfig {
+    /// Returns the display name of the active theme, falling back cleanly for legacy JSON.
+    pub fn active_theme_name(&self) -> &str {
+        let name = self.active_theme().name.trim();
+        if !name.is_empty() {
+            return name;
+        }
+        if self.dark_mode {
+            "Gilded Bastion Dark"
+        } else {
+            "Light"
+        }
+    }
+
     /// Returns the active color palette (`dark_theme` or `light_theme`) based on `dark_mode`.
     pub fn active_theme(&self) -> &ThemeConfig {
         if self.dark_mode {
@@ -651,6 +756,7 @@ impl Default for CCslipsConfig {
         .collect();
 
         let default_light_theme = ThemeConfig {
+            name: "Light".into(),
             ui: UiTheme {
                 bg_color: "#F9F9F8".into(),
                 ui_selection_bg: "#CCE3FF".into(), // Light blue for file tree
@@ -685,43 +791,46 @@ impl Default for CCslipsConfig {
                 ai: "#8B008B".into(),
                 text: "#586069".into(),
             },
+            citadel: None,
         };
 
         let default_dark_theme = ThemeConfig {
+            name: "Gilded Bastion Dark".into(),
             ui: UiTheme {
-                bg_color: "#1E1E1E".into(),
-                ui_selection_bg: "#37373D".into(), // Distinct gray/blue for file tree
-                ui_selection_text: "#FFFFFF".into(), // White text for readability
-                editor_selection_bg: "#264F7878".into(), // Translucent for syntax highlighting
-                cursor: "#FFFFFF".into(),
-                gutter_text: "#858585".into(),
-                ai_button_bg: "#2EA043".into(),
-                ai_button_text: "#FFFFFF".into(),
-                popup_bg: "#303030".into(),
-                popup_selected_text: "#56B6C2".into(),
-                bracket_match_bg: "#555555".into(),
-                bracket_match_stroke: "#FFCC00".into(),
+                bg_color: "#0E0E14".into(),
+                ui_selection_bg: "#342E25".into(),
+                ui_selection_text: "#EFEAE2".into(),
+                editor_selection_bg: "#C8A25A3D".into(),
+                cursor: "#DEC078".into(),
+                gutter_text: "#6B677A".into(),
+                ai_button_bg: "#B0364C".into(),
+                ai_button_text: "#EFEAE2".into(),
+                popup_bg: "#1E1B26".into(),
+                popup_selected_text: "#DEC078".into(),
+                bracket_match_bg: "#262334".into(),
+                bracket_match_stroke: "#C8A25A".into(),
             },
             syntax: SyntaxTheme {
-                normal: "#D4D4D4".into(),
-                command: "#56B6C2".into(),
-                comment: "#98C379".into(),
-                bracket: "#E5C07B".into(),
-                math: "#C678DD".into(),
-                label: "#5C6370".into(),
+                normal: "#EFEAE2".into(),
+                command: "#DEC078".into(),
+                comment: "#73B8A0".into(),
+                bracket: "#DE7288".into(),
+                math: "#8BA9E6".into(),
+                label: "#DE7288".into(),
             },
             search: SearchTheme {
-                match_bg: "#FFFF0032".into(),
-                current_match_bg: "#FFA50096".into(),
+                match_bg: "#C8A25A3D".into(),
+                current_match_bg: "#B0364CA8".into(),
             },
             terminal: TerminalTheme {
-                success: "#A9DC76".into(),
-                error: "#FF7A85".into(),
-                info: "#7DC4FF".into(),
-                warning: "#FFD479".into(),
-                ai: "#D896FF".into(),
-                text: "#E2E6EC".into(),
+                success: "#6EC4A7".into(),
+                error: "#DE7288".into(),
+                info: "#7FA3E0".into(),
+                warning: "#DEC078".into(),
+                ai: "#8BA9E6".into(),
+                text: "#AAA5B8".into(),
             },
+            citadel: Some(CitadelTheme::gilded_bastion()),
         };
 
         Self {
@@ -833,6 +942,29 @@ impl CCslipsApp {
             &self.config.editor.autocomplete_scan_dirs,
         );
         if let Some(ctx) = ctx {
+            // Reset persisted `egui` panel state whenever config widths change explicitly
+            // (e.g. `Settings -> UI` Apply) so `.default_width(*width)` takes effect immediately.
+            for (changed, panel_id) in [
+                (
+                    (prev_cfg.ui.left_panel_width - self.config.ui.left_panel_width).abs() > 0.5,
+                    "left_panel",
+                ),
+                (
+                    (prev_cfg.ui.general_panel_width - self.config.ui.general_panel_width).abs()
+                        > 0.5,
+                    "general_panel",
+                ),
+                (
+                    (prev_cfg.ui.right_panel_width - self.config.ui.right_panel_width).abs() > 0.5,
+                    "right_panel",
+                ),
+            ] {
+                if changed {
+                    ctx.data_mut(|d| {
+                        d.remove::<egui::containers::panel::PanelState>(egui::Id::new(panel_id));
+                    });
+                }
+            }
             if wd_changed {
                 if let Err(err) = self
                     .workspace_intel

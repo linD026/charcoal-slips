@@ -299,7 +299,8 @@ impl eframe::App for CCslipsApp {
 
         {
             let _g_vis = crate::perf_scope!("frame.visuals");
-            let active_ui = &self.config.ui.active_theme().ui;
+            let active_theme = self.config.ui.active_theme();
+            let active_ui = &active_theme.ui;
             let bg_color = parse_hex(&active_ui.bg_color);
             let ui_selection_bg = parse_hex(&active_ui.ui_selection_bg);
             let ui_selection_text = parse_hex(&active_ui.ui_selection_text);
@@ -311,9 +312,46 @@ impl eframe::App for CCslipsApp {
                 egui::Visuals::light()
             };
 
-            visuals.panel_fill = bg_color;
-            visuals.window_fill = bg_color;
-            visuals.extreme_bg_color = bg_color;
+            if let Some(ref c_cfg) = active_theme.citadel {
+                let c = ui::theme::ResolvedCitadel::from_config(c_cfg);
+                let input_round = egui::Rounding::same(c.chamfer_input_px);
+                visuals.panel_fill = c.moat_bg;
+                visuals.window_fill = c.keep_modal_grad[0];
+                visuals.window_stroke = egui::Stroke::new(1.0, c.line_gold_primary);
+                visuals.window_rounding = egui::Rounding::same(c.chamfer_modal_px);
+                visuals.extreme_bg_color = c.input_bg;
+                visuals.faint_bg_color = c.sidebar_grad[0];
+                visuals.code_bg_color = c.input_bg;
+                visuals.override_text_color = Some(c.text_primary);
+                visuals.widgets.noninteractive.bg_fill = c.sidebar_grad[1];
+                visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, c.line_control);
+                visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, c.text_secondary);
+                visuals.widgets.noninteractive.rounding = input_round;
+                visuals.widgets.inactive.bg_fill = c.input_bg;
+                visuals.widgets.inactive.weak_bg_fill = c.citadel_grad[0];
+                visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, c.line_control);
+                visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, c.text_primary);
+                visuals.widgets.inactive.rounding = input_round;
+                visuals.widgets.hovered.bg_fill = c.keep_modal_grad[0];
+                visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, c.decor_blue_accent);
+                visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, c.text_primary);
+                visuals.widgets.hovered.rounding = input_round;
+                visuals.widgets.active.bg_fill = c.decor_blue_fill;
+                visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, c.line_gold_bright);
+                visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, c.text_primary);
+                visuals.widgets.active.rounding = input_round;
+                visuals.widgets.open.bg_fill = c.keep_modal_grad[0];
+                visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, c.line_gold_primary);
+                visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, c.text_primary);
+                visuals.widgets.open.rounding = input_round;
+                visuals.selection.bg_fill = c.decor_blue_fill;
+                visuals.popup_shadow.color = egui::Color32::from_black_alpha(150);
+                visuals.window_shadow.color = egui::Color32::from_black_alpha(180);
+            } else {
+                visuals.panel_fill = bg_color;
+                visuals.window_fill = bg_color;
+                visuals.extreme_bg_color = bg_color;
+            }
             visuals.selection.bg_fill = ui_selection_bg;
             visuals.selection.stroke.color = ui_selection_text;
             visuals.text_cursor.color = cursor_color;

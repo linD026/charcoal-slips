@@ -66,6 +66,7 @@ impl CCslipsApp {
             },
         ];
 
+        let palette = crate::ui::theme::UiPalette::from_app(self);
         let res = render_collapsible_side_panel(
             ctx,
             "right_panel",
@@ -75,6 +76,8 @@ impl CCslipsApp {
             &mut width,
             200.0,
             &strip,
+            palette.citadel.as_ref(),
+            false,
             |ui| {
                 let tabs = [
                     (RightTab::Chat, "💬 Chat"),
@@ -83,12 +86,31 @@ impl CCslipsApp {
                     (RightTab::Perf, "⚡ Perf"),
                 ];
                 for (tab, label) in tabs {
-                    let text = if active_tab.get() == tab {
+                    let is_sel = active_tab.get() == tab;
+                    let text = if let Some(c) = palette.citadel {
+                        if is_sel {
+                            egui::RichText::new(label).strong().color(c.text_primary)
+                        } else {
+                            egui::RichText::new(label).color(c.text_secondary)
+                        }
+                    } else if is_sel {
                         egui::RichText::new(label).strong()
                     } else {
                         egui::RichText::new(label).weak()
                     };
-                    if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                    let resp = ui.add(egui::Button::new(text).frame(false));
+                    if is_sel && let Some(c) = palette.citadel {
+                        // Paint the active tab accent without adding extra horizontal chip padding.
+                        let r = resp.rect.expand2(egui::vec2(2.0, 1.0));
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(r.left(), r.top()),
+                                egui::pos2(r.right(), r.top()),
+                            ],
+                            egui::Stroke::new(2.0, c.line_gold_bright),
+                        );
+                    }
+                    if resp.clicked() {
                         active_tab.set(tab);
                     }
                 }

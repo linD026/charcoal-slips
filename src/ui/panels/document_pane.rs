@@ -114,6 +114,54 @@ pub fn render_tab_chip_frame(
     fg_override: Option<egui::Color32>,
     add_contents: impl FnOnce(&mut egui::Ui, egui::Color32),
 ) {
+    let fg = fg_override.unwrap_or(if is_active {
+        palette.body
+    } else {
+        palette.muted
+    });
+
+    if let Some(c) = palette.citadel {
+        let fill = if is_active {
+            c.keep_modal_grad[0]
+        } else {
+            c.sidebar_grad[1]
+        };
+        let stroke_col = stroke_override.unwrap_or(if is_active {
+            c.line_gold_primary
+        } else {
+            c.line_control
+        });
+        let bg_idx = ui.painter().add(egui::Shape::Noop);
+        let resp = egui::Frame::none()
+            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    add_contents(ui, fg);
+                });
+            })
+            .response;
+        let rect = resp.rect;
+        if is_active {
+            let pts = crate::ui::theme::top_chamfered_points(rect, c.chamfer_tab_active_px);
+            ui.painter().set(
+                bg_idx,
+                egui::Shape::Vec(vec![
+                    egui::Shape::convex_polygon(pts.to_vec(), fill, egui::Stroke::NONE),
+                    egui::Shape::closed_line(pts.to_vec(), egui::Stroke::new(1.0, stroke_col)),
+                    egui::Shape::line_segment(
+                        [pts[0], pts[1]],
+                        egui::Stroke::new(2.0, stroke_override.unwrap_or(c.line_gold_bright)),
+                    ),
+                ]),
+            );
+        } else {
+            ui.painter()
+                .set(bg_idx, egui::Shape::rect_filled(rect, 0.0, fill));
+        }
+        return;
+    }
+
     let fill = if is_active {
         palette.assistant_bg
     } else {
@@ -123,11 +171,6 @@ pub fn render_tab_chip_frame(
         palette.info
     } else {
         palette.assistant_border
-    });
-    let fg = fg_override.unwrap_or(if is_active {
-        palette.body
-    } else {
-        palette.muted
     });
 
     egui::Frame::none()

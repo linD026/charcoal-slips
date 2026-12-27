@@ -136,6 +136,7 @@ impl CCslipsApp {
         }
 
         // Move draft state out temporarily so footer/file buttons can call `&mut self` config helpers.
+        let palette = crate::ui::theme::UiPalette::from_app(self);
         let mut st =
             std::mem::replace(&mut self.settings_state, SettingsState::empty_placeholder());
         let mut window_open = st.is_open;
@@ -148,6 +149,7 @@ impl CCslipsApp {
             .default_height(480.0)
             .min_width(440.0)
             .show(ctx, |ui| {
+                let bg_idx = ui.painter().add(egui::Shape::Noop);
                 // --- Config File Management Bar ---
                 if let Some(p) = render_config_bar(ui, &mut st, &self.config_path) {
                     load_requested = Some(p);
@@ -241,7 +243,15 @@ impl CCslipsApp {
                         }
                     }
 
-                    if ui.button("💾 Save & Apply").clicked() {
+                    if crate::ui::theme::chamfered_cta_button(
+                        ui,
+                        &palette,
+                        "Save & Apply",
+                        egui::vec2(96.0, 24.0),
+                        true,
+                    )
+                    .clicked()
+                    {
                         match st.sync_draft_from_raw_if_dirty() {
                             Ok(()) => {
                                 let target = PathBuf::from(st.path_input.trim());
@@ -299,6 +309,40 @@ impl CCslipsApp {
                         }
                     });
                 });
+                if let Some(c) = palette.citadel {
+                    // Paint the body gradient and inner hairline strictly within the clipped body rect.
+                    let body_rect = ui.max_rect();
+                    let mut shapes = Vec::with_capacity(2);
+                    let mut mesh = egui::Mesh::default();
+                    mesh.colored_vertex(body_rect.left_top(), c.keep_modal_grad[0]);
+                    mesh.colored_vertex(body_rect.right_top(), c.keep_modal_grad[0]);
+                    mesh.colored_vertex(body_rect.right_bottom(), c.keep_modal_grad[1]);
+                    mesh.colored_vertex(body_rect.left_bottom(), c.keep_modal_grad[1]);
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(0, 2, 3);
+                    shapes.push(egui::Shape::mesh(mesh));
+                    let inner_rect = body_rect.shrink(1.0);
+                    if inner_rect.is_positive() {
+                        shapes.push(egui::Shape::rect_stroke(
+                            inner_rect,
+                            0.0,
+                            egui::Stroke::new(c.inner_border_px, c.line_inner_wall),
+                        ));
+                    }
+                    // Centered Venetian crimson crest bar along the top edge of the modal body.
+                    if c.modal_crest_width_px > 0.0 && c.modal_crest_height_px > 0.0 {
+                        let cw = c.modal_crest_width_px.min(body_rect.width() * 0.6);
+                        let crest_rect = egui::Rect::from_center_size(
+                            egui::pos2(
+                                body_rect.center().x,
+                                body_rect.top() + c.modal_crest_height_px * 0.5,
+                            ),
+                            egui::vec2(cw, c.modal_crest_height_px),
+                        );
+                        shapes.push(egui::Shape::rect_filled(crest_rect, 0.0, c.accent_crimson));
+                    }
+                    ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
+                }
             });
 
         st.is_open = window_open && !close_clicked;
@@ -1113,9 +1157,20 @@ fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
-            ui.label("Dark Mode:");
-            ui.checkbox(&mut draft.ui.dark_mode, "Enabled")
-                .on_hover_text("Switch between dark_theme and light_theme palettes (edit colors in Raw JSON).");
+            ui.label("Theme:");
+            let theme_name = if draft.ui.dark_mode {
+                if draft.ui.dark_theme.name.trim().is_empty() {
+                    "Gilded Bastion Dark"
+                } else {
+                    draft.ui.dark_theme.name.trim()
+                }
+            } else if draft.ui.light_theme.name.trim().is_empty() {
+                "Light"
+            } else {
+                draft.ui.light_theme.name.trim()
+            };
+            ui.checkbox(&mut draft.ui.dark_mode, theme_name)
+                .on_hover_text("Toggle between Gilded Bastion Dark and Light themes (edit tokens in Raw JSON).");
             ui.end_row();
 
             ui.label("UI Zoom Factor:");
@@ -1238,11 +1293,13 @@ mod tests {
             let mut w = 0.0_f32;
             let _ = ctx.run(raw_input.clone(), |ctx| {
                 let mut open = true;
+                let win_frame = egui::Frame::window(&ctx.style());
                 if let Some(resp) = crate::ui::windows::floating_window(ctx, "⚙ Settings")
                     .open(&mut open)
                     .default_width(600.0)
                     .default_height(480.0)
                     .min_width(440.0)
+                    .frame(win_frame)
                     .show(ctx, |ui| {
                         let _ = render_config_bar(ui, &mut st, &active_cfg);
                         render_tab_body(ui, &mut st, 0, false);

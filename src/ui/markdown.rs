@@ -20,12 +20,18 @@ pub struct MarkdownStyle {
     pub font_size: f32,
     pub body: egui::Color32,
     pub muted: egui::Color32,
+    pub h1: egui::Color32,
     pub heading: egui::Color32,
     pub accent: egui::Color32,
+    pub nested_accent: egui::Color32,
+    pub quote_accent: egui::Color32,
+    pub quote_bg: egui::Color32,
     pub code_fg: egui::Color32,
     pub code_bg: egui::Color32,
     pub block_bg: egui::Color32,
     pub border: egui::Color32,
+    pub table_header_bg: egui::Color32,
+    pub table_stripe_bg: egui::Color32,
 }
 
 /// One inline formatting span extracted from a single line of Markdown text.
@@ -342,7 +348,12 @@ fn render_list_item_row(
         }
         match item.marker {
             ListMarker::Bullet => {
-                paint_list_bullet(ui, level, font_size, style.accent);
+                let bullet_color = if level == 0 {
+                    style.accent
+                } else {
+                    style.nested_accent
+                };
+                paint_list_bullet(ui, level, font_size, bullet_color);
             }
             ListMarker::Ordered(marker) => {
                 ui.label(
@@ -419,7 +430,23 @@ fn render_table_row(
 
     let stroke = egui::Stroke::new(1.0, style.border);
     let painter = ui.painter();
-    painter.line_segment([row_rect.left_bottom(), row_rect.right_bottom()], stroke);
+    let bottom_stroke = if is_header {
+        egui::Stroke::new(
+            1.0,
+            egui::Color32::from_rgba_unmultiplied(
+                style.accent.r(),
+                style.accent.g(),
+                style.accent.b(),
+                153,
+            ),
+        )
+    } else {
+        stroke
+    };
+    painter.line_segment(
+        [row_rect.left_bottom(), row_rect.right_bottom()],
+        bottom_stroke,
+    );
 
     // Internal vertical column separators.
     let mut div_x = row_rect.left();
@@ -466,12 +493,12 @@ fn render_table(ui: &mut egui::Ui, table: &ParsedTable<'_>, style: &MarkdownStyl
                     &table.headers,
                     &col_widths,
                     &table.alignments,
-                    Some(style.code_bg),
+                    Some(style.table_header_bg),
                     style,
                     cell_font_size,
                     true,
                 );
-                let stripe_bg = style.code_bg.linear_multiply(0.35);
+                let stripe_bg = style.table_stripe_bg;
                 for (r_idx, row) in table.rows.iter().enumerate() {
                     let bg = (r_idx % 2 == 1).then_some(stripe_bg);
                     render_table_row(
@@ -673,7 +700,7 @@ fn build_inline_text_format(
     let color = if strike {
         style.muted
     } else if bold {
-        style.heading
+        style.h1
     } else {
         style.body
     };
@@ -1012,7 +1039,7 @@ fn paint_task_checkbox(ui: &mut egui::Ui, checked: bool, font_size: f32, style: 
     );
     let painter = ui.painter();
     if checked {
-        painter.rect_filled(box_rect, 2.5, style.accent);
+        painter.rect_filled(box_rect, 2.5, style.quote_accent);
         let p1 = egui::pos2(box_rect.left() + box_sz * 0.22, box_rect.center().y);
         let p2 = egui::pos2(
             box_rect.left() + box_sz * 0.44,
@@ -1022,8 +1049,8 @@ fn paint_task_checkbox(ui: &mut egui::Ui, checked: bool, font_size: f32, style: 
             box_rect.right() - box_sz * 0.2,
             box_rect.top() + box_sz * 0.24,
         );
-        painter.line_segment([p1, p2], egui::Stroke::new(1.6, style.block_bg));
-        painter.line_segment([p2, p3], egui::Stroke::new(1.6, style.block_bg));
+        painter.line_segment([p1, p2], egui::Stroke::new(1.6, style.h1));
+        painter.line_segment([p2, p3], egui::Stroke::new(1.6, style.h1));
     } else {
         painter.rect(
             box_rect,
@@ -1066,11 +1093,16 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
             if i < lines.len() {
                 i += 1; // consume closing ```
             }
-            egui::Frame::none()
+            let frame_resp = egui::Frame::none()
                 .fill(style.block_bg)
                 .stroke(egui::Stroke::new(1.0, style.border))
-                .rounding(6.0)
-                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                .rounding(2.0)
+                .inner_margin(egui::Margin {
+                    left: 10.0,
+                    right: 8.0,
+                    top: 6.0,
+                    bottom: 6.0,
+                })
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if !lang.is_empty() {
@@ -1082,11 +1114,18 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                         egui::Label::new(
                             egui::RichText::new(code)
                                 .font(egui::FontId::monospace((style.font_size - 0.5).max(11.0)))
-                                .color(style.code_fg),
+                                .color(style.body),
                         )
                         .wrap(true),
                     );
                 });
+            // Draw the crisp 2px left accent bar after layout so it spans the full block height.
+            let r = frame_resp.response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 2.0, r.bottom())),
+                0.0,
+                style.accent,
+            );
             ui.add_space(4.0);
             continue;
         }
@@ -1113,9 +1152,30 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
             continue;
         }
 
-        // Horizontal rule.
+        // Horizontal rule: faint transparent -> accent -> transparent gradient line.
         if is_hr(trimmed) {
-            ui.separator();
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 9.0), egui::Sense::hover());
+            let y = rect.center().y;
+            let cx = rect.center().x;
+            let transparent = egui::Color32::from_rgba_unmultiplied(
+                style.accent.r(),
+                style.accent.g(),
+                style.accent.b(),
+                0,
+            );
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(egui::pos2(rect.left(), y - 0.5), transparent); // 0
+            mesh.colored_vertex(egui::pos2(cx, y - 0.5), style.accent); // 1
+            mesh.colored_vertex(egui::pos2(rect.right(), y - 0.5), transparent); // 2
+            mesh.colored_vertex(egui::pos2(rect.left(), y + 0.5), transparent); // 3
+            mesh.colored_vertex(egui::pos2(cx, y + 0.5), style.accent); // 4
+            mesh.colored_vertex(egui::pos2(rect.right(), y + 0.5), transparent); // 5
+            mesh.add_triangle(0, 1, 4);
+            mesh.add_triangle(0, 4, 3);
+            mesh.add_triangle(1, 2, 5);
+            mesh.add_triangle(1, 5, 4);
+            ui.painter().add(egui::Shape::mesh(mesh));
             i += 1;
             continue;
         }
@@ -1129,8 +1189,49 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                 4 => 0.8,
                 _ => 0.0,
             };
+            let heading_color = match level {
+                1 => style.h1,
+                2 => style.heading,
+                _ => {
+                    let mix = |a: u8, b: u8| ((a as f32) * 0.6 + (b as f32) * 0.4).round() as u8;
+                    egui::Color32::from_rgb(
+                        mix(style.h1.r(), style.heading.r()),
+                        mix(style.h1.g(), style.heading.g()),
+                        mix(style.h1.b(), style.heading.b()),
+                    )
+                }
+            };
+            let h_style = MarkdownStyle {
+                body: heading_color,
+                h1: heading_color,
+                ..*style
+            };
             ui.add_space(if level <= 2 { 5.0 } else { 3.0 });
-            render_inline_markdown(ui, rest, style, style.font_size + bump);
+            render_inline_markdown_styled(ui, rest, &h_style, style.font_size + bump, true);
+            if level == 1 || level == 2 {
+                let (rule_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 3.0),
+                    egui::Sense::hover(),
+                );
+                let rule_col = if level == 1 {
+                    egui::Color32::from_rgba_unmultiplied(
+                        style.accent.r(),
+                        style.accent.g(),
+                        style.accent.b(),
+                        140,
+                    )
+                } else {
+                    style.border
+                };
+                let y = rule_rect.top() + 1.0;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(rule_rect.left(), y),
+                        egui::pos2(rule_rect.right(), y),
+                    ],
+                    egui::Stroke::new(1.0, rule_col),
+                );
+            }
             ui.add_space(2.0);
             i += 1;
             continue;
@@ -1147,17 +1248,17 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
             }
             let joined = quote_lines.join("\n");
             let bar_color = if quote_depth == 0 {
-                style.accent
+                style.quote_accent
             } else {
-                style.muted
+                style.nested_accent
             };
             let frame_resp = egui::Frame::none()
-                .fill(style.block_bg)
+                .fill(style.quote_bg)
                 .rounding(egui::Rounding {
                     nw: 0.0,
-                    ne: 4.0,
+                    ne: 2.0,
                     sw: 0.0,
-                    se: 4.0,
+                    se: 2.0,
                 })
                 .inner_margin(egui::Margin {
                     left: 12.0,
@@ -1180,8 +1281,8 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
             // Draw the left accent bar *after* layout so height always matches wrapped content.
             let r = frame_resp.response.rect;
             ui.painter().rect_filled(
-                egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 3.0, r.bottom())),
-                1.0,
+                egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 2.0, r.bottom())),
+                0.0,
                 bar_color,
             );
             ui.add_space(4.0);
@@ -1341,12 +1442,18 @@ mod tests {
             font_size: 14.0,
             body: egui::Color32::WHITE,
             muted: egui::Color32::GRAY,
+            h1: egui::Color32::WHITE,
             heading: egui::Color32::WHITE,
             accent: egui::Color32::LIGHT_BLUE,
+            nested_accent: egui::Color32::GRAY,
+            quote_accent: egui::Color32::LIGHT_BLUE,
+            quote_bg: egui::Color32::BLACK,
             code_fg: egui::Color32::YELLOW,
             code_bg: egui::Color32::DARK_GRAY,
             block_bg: egui::Color32::BLACK,
             border: egui::Color32::GRAY,
+            table_header_bg: egui::Color32::DARK_GRAY,
+            table_stripe_bg: egui::Color32::BLACK,
         };
         let md = "\
 > Outer quote
@@ -1440,12 +1547,18 @@ $$
             font_size: 14.0,
             body: egui::Color32::WHITE,
             muted: egui::Color32::GRAY,
+            h1: egui::Color32::WHITE,
             heading: egui::Color32::WHITE,
             accent: egui::Color32::LIGHT_BLUE,
+            nested_accent: egui::Color32::GRAY,
+            quote_accent: egui::Color32::LIGHT_BLUE,
+            quote_bg: egui::Color32::BLACK,
             code_fg: egui::Color32::YELLOW,
             code_bg: egui::Color32::DARK_GRAY,
             block_bg: egui::Color32::BLACK,
             border: egui::Color32::GRAY,
+            table_header_bg: egui::Color32::DARK_GRAY,
+            table_stripe_bg: egui::Color32::BLACK,
         };
         let md = "\
 | Aspect | Notes |
@@ -1474,12 +1587,18 @@ $$
             font_size: 14.0,
             body: egui::Color32::WHITE,
             muted: egui::Color32::GRAY,
+            h1: egui::Color32::WHITE,
             heading: egui::Color32::WHITE,
             accent: egui::Color32::LIGHT_BLUE,
+            nested_accent: egui::Color32::GRAY,
+            quote_accent: egui::Color32::LIGHT_BLUE,
+            quote_bg: egui::Color32::BLACK,
             code_fg: egui::Color32::YELLOW,
             code_bg: egui::Color32::DARK_GRAY,
             block_bg: egui::Color32::BLACK,
             border: egui::Color32::GRAY,
+            table_header_bg: egui::Color32::DARK_GRAY,
+            table_stripe_bg: egui::Color32::BLACK,
         };
         let md = "\
 The Two Prongs and Why They're Coherent

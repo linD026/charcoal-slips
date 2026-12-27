@@ -4,9 +4,110 @@
 //! dark/light contrast, badge geometry, and duration formatting stay consistent.
 
 use crate::CCslipsApp;
-use crate::config::parse_hex;
+use crate::config::{CitadelTheme, parse_hex};
 use crate::ui::markdown::MarkdownStyle;
 use eframe::egui;
+
+/// Pre-parsed colors and geometry metrics for the **Gilded Bastion Dark** theme.
+#[derive(Clone, Copy, Debug)]
+pub struct ResolvedCitadel {
+    pub pane_gap_px: f32,
+    pub outer_border_px: f32,
+    pub moat_trench_px: f32,
+    pub inner_border_px: f32,
+    pub chamfer_pane_px: f32,
+    pub chamfer_modal_px: f32,
+    pub chamfer_button_primary_px: f32,
+    pub chamfer_tab_active_px: f32,
+    pub chamfer_chat_card_px: f32,
+    pub chamfer_input_px: f32,
+    pub modal_crest_width_px: f32,
+    pub modal_crest_height_px: f32,
+    pub constellation_opacity: f32,
+    pub moat_bg: egui::Color32,
+    pub input_bg: egui::Color32,
+    pub toolbar_grad: [egui::Color32; 3],
+    pub sidebar_grad: [egui::Color32; 2],
+    pub citadel_grad: [egui::Color32; 2],
+    pub keep_modal_grad: [egui::Color32; 2],
+    pub button_primary_grad: [egui::Color32; 2],
+    pub line_gold_primary: egui::Color32,
+    pub line_gold_bright: egui::Color32,
+    pub line_gold_dim: egui::Color32,
+    pub line_inner_wall: egui::Color32,
+    pub line_control: egui::Color32,
+    pub decor_blue_line: egui::Color32,
+    pub decor_blue_accent: egui::Color32,
+    pub decor_blue_fill: egui::Color32,
+    pub accent_crimson: egui::Color32,
+    pub accent_success: egui::Color32,
+    pub accent_success_bg: egui::Color32,
+    pub text_primary: egui::Color32,
+    pub text_secondary: egui::Color32,
+    pub text_muted: egui::Color32,
+    pub chat_user_bg: egui::Color32,
+    pub chat_assistant_bg: egui::Color32,
+}
+
+impl ResolvedCitadel {
+    /// Parses a [`CitadelTheme`] into GPU-ready `Color32` values once per frame/palette build.
+    pub fn from_config(cfg: &CitadelTheme) -> Self {
+        Self {
+            pane_gap_px: cfg.pane_gap_px.max(0.0),
+            outer_border_px: cfg.outer_border_px.max(0.5),
+            moat_trench_px: cfg.moat_trench_px.max(0.0),
+            inner_border_px: cfg.inner_border_px.max(0.5),
+            chamfer_pane_px: cfg.chamfer_pane_px.max(0.0),
+            chamfer_modal_px: cfg.chamfer_modal_px.max(0.0),
+            chamfer_button_primary_px: cfg.chamfer_button_primary_px.max(0.0),
+            chamfer_tab_active_px: cfg.chamfer_tab_active_px.max(0.0),
+            chamfer_chat_card_px: cfg.chamfer_chat_card_px.max(0.0),
+            chamfer_input_px: cfg.chamfer_input_px.max(0.0),
+            modal_crest_width_px: cfg.modal_crest_width_px.max(0.0),
+            modal_crest_height_px: cfg.modal_crest_height_px.max(0.0),
+            constellation_opacity: cfg.constellation_opacity.clamp(0.0, 0.5),
+            moat_bg: parse_hex(&cfg.moat_bg),
+            input_bg: parse_hex(&cfg.input_bg),
+            toolbar_grad: [
+                parse_hex(&cfg.toolbar_gradient[0]),
+                parse_hex(&cfg.toolbar_gradient[1]),
+                parse_hex(&cfg.toolbar_gradient[2]),
+            ],
+            sidebar_grad: [
+                parse_hex(&cfg.sidebar_gradient[0]),
+                parse_hex(&cfg.sidebar_gradient[1]),
+            ],
+            citadel_grad: [
+                parse_hex(&cfg.citadel_gradient[0]),
+                parse_hex(&cfg.citadel_gradient[1]),
+            ],
+            keep_modal_grad: [
+                parse_hex(&cfg.keep_modal_gradient[0]),
+                parse_hex(&cfg.keep_modal_gradient[1]),
+            ],
+            button_primary_grad: [
+                parse_hex(&cfg.button_primary_gradient[0]),
+                parse_hex(&cfg.button_primary_gradient[1]),
+            ],
+            line_gold_primary: parse_hex(&cfg.line_gold_primary),
+            line_gold_bright: parse_hex(&cfg.line_gold_bright),
+            line_gold_dim: parse_hex(&cfg.line_gold_dim),
+            line_inner_wall: parse_hex(&cfg.line_inner_wall),
+            line_control: parse_hex(&cfg.line_control),
+            decor_blue_line: parse_hex(&cfg.decor_blue_line),
+            decor_blue_accent: parse_hex(&cfg.decor_blue_accent),
+            decor_blue_fill: parse_hex(&cfg.decor_blue_fill),
+            accent_crimson: parse_hex(&cfg.accent_crimson),
+            accent_success: parse_hex(&cfg.accent_success),
+            accent_success_bg: parse_hex(&cfg.accent_success_bg),
+            text_primary: parse_hex(&cfg.text_primary),
+            text_secondary: parse_hex(&cfg.text_secondary),
+            text_muted: parse_hex(&cfg.text_muted),
+            chat_user_bg: parse_hex(&cfg.chat_user_bg),
+            chat_assistant_bg: parse_hex(&cfg.chat_assistant_bg),
+        }
+    }
+}
 
 /// High-contrast surface and semantic color palette derived from the active theme.
 #[derive(Clone, Copy, Debug)]
@@ -23,32 +124,45 @@ pub struct UiPalette {
     pub succ: egui::Color32,
     pub info: egui::Color32,
     pub warn: egui::Color32,
+    pub citadel: Option<ResolvedCitadel>,
 }
 
 impl UiPalette {
     /// Builds a [`UiPalette`] from the app's active theme and dark/light mode setting.
     pub fn from_app(app: &CCslipsApp) -> Self {
-        let term = &app.config.ui.active_theme().terminal;
+        let theme = app.config.ui.active_theme();
+        let term = &theme.terminal;
         let (err, succ, info, warn) = (
             parse_hex(&term.error),
             parse_hex(&term.success),
             parse_hex(&term.info),
             parse_hex(&term.warning),
         );
-        if app.config.ui.dark_mode {
+        let citadel_opt = theme
+            .citadel
+            .as_ref()
+            .map(ResolvedCitadel::from_config)
+            .or_else(|| {
+                app.config
+                    .ui
+                    .dark_mode
+                    .then(|| ResolvedCitadel::from_config(&CitadelTheme::gilded_bastion()))
+            });
+        if let Some(c) = citadel_opt {
             Self {
-                body: egui::Color32::from_rgb(240, 243, 248),
-                muted: egui::Color32::from_rgb(190, 198, 210),
-                user_bubble_bg: egui::Color32::from_rgb(38, 56, 78),
-                user_bubble_border: egui::Color32::from_rgb(72, 110, 152),
-                assistant_bg: egui::Color32::from_rgb(34, 37, 43),
-                assistant_border: egui::Color32::from_rgb(58, 63, 72),
-                panel_bg: egui::Color32::from_rgb(30, 33, 39),
-                subtle_bg: egui::Color32::from_rgb(25, 28, 33),
+                body: c.text_primary,
+                muted: c.text_secondary,
+                user_bubble_bg: c.chat_user_bg,
+                user_bubble_border: c.decor_blue_line,
+                assistant_bg: c.chat_assistant_bg,
+                assistant_border: c.line_inner_wall,
+                panel_bg: c.sidebar_grad[0],
+                subtle_bg: c.input_bg,
                 err,
-                succ,
-                info,
-                warn,
+                succ: c.accent_success,
+                info: c.decor_blue_accent,
+                warn: c.line_gold_bright,
+                citadel: Some(c),
             }
         } else {
             Self {
@@ -64,34 +178,501 @@ impl UiPalette {
                 succ,
                 info,
                 warn,
+                citadel: None,
             }
         }
     }
 
     /// Derives a [`MarkdownStyle`] matching this palette at the requested font size.
     pub fn markdown_style(&self, font_size: f32) -> MarkdownStyle {
-        MarkdownStyle {
-            font_size,
-            body: self.body,
-            muted: self.muted,
-            heading: self.info,
-            accent: self.succ,
-            code_fg: self.warn,
-            code_bg: self.subtle_bg,
-            block_bg: self.subtle_bg,
-            border: self.assistant_border,
+        if let Some(c) = self.citadel {
+            // Exact Section 3 Markdown preview tokens for **Gilded Bastion Dark**.
+            MarkdownStyle {
+                font_size,
+                body: egui::Color32::from_rgb(0xE6, 0xE1, 0xD9),
+                muted: c.text_secondary,
+                h1: egui::Color32::from_rgb(0xF5, 0xEF, 0xE6),
+                heading: c.line_gold_bright,
+                accent: c.line_gold_primary,
+                nested_accent: c.decor_blue_line,
+                quote_accent: egui::Color32::from_rgb(0x5B, 0x7D, 0xB8),
+                quote_bg: egui::Color32::from_rgba_unmultiplied(0x4D, 0x6A, 0x9E, 20),
+                code_fg: c.line_gold_bright,
+                code_bg: egui::Color32::from_rgb(0x1E, 0x1D, 0x28),
+                block_bg: egui::Color32::from_rgb(0x10, 0x0F, 0x17),
+                border: egui::Color32::from_rgb(0x2C, 0x29, 0x3A),
+                table_header_bg: egui::Color32::from_rgb(0x1D, 0x1B, 0x28),
+                table_stripe_bg: egui::Color32::from_rgb(0x13, 0x12, 0x1B),
+            }
+        } else {
+            MarkdownStyle {
+                font_size,
+                body: self.body,
+                muted: self.muted,
+                h1: self.body,
+                heading: self.info,
+                accent: self.succ,
+                nested_accent: self.muted,
+                quote_accent: self.succ,
+                quote_bg: self.subtle_bg,
+                code_fg: self.warn,
+                code_bg: self.subtle_bg,
+                block_bg: self.subtle_bg,
+                border: self.assistant_border,
+                table_header_bg: self.subtle_bg,
+                table_stripe_bg: self.subtle_bg.linear_multiply(0.35),
+            }
         }
     }
 }
 
-/// Renders a compact rounded pill badge with tinted fill and crisp label text.
-pub fn pill_badge(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool) -> egui::Response {
-    let fill = egui::Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 36);
-    let border = egui::Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 110);
+/// Returns the 8 vertices of a clockwise 45-degree chamfered rectangle clamped to fit `rect`.
+pub fn chamfered_points(rect: egui::Rect, cut: f32) -> [egui::Pos2; 8] {
+    let max_cut = (rect.width().min(rect.height()) * 0.45).max(0.0);
+    let c = cut.clamp(0.0, max_cut);
+    let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
+    [
+        egui::pos2(l + c, t),
+        egui::pos2(r - c, t),
+        egui::pos2(r, t + c),
+        egui::pos2(r, b - c),
+        egui::pos2(r - c, b),
+        egui::pos2(l + c, b),
+        egui::pos2(l, b - c),
+        egui::pos2(l, t + c),
+    ]
+}
+
+/// Returns the 6 vertices of a clockwise rectangle with 45-degree chamfered top corners and flat bottom.
+pub fn top_chamfered_points(rect: egui::Rect, cut: f32) -> [egui::Pos2; 6] {
+    let max_cut = (rect.width() * 0.45).min(rect.height() * 0.85).max(0.0);
+    let c = cut.clamp(0.0, max_cut);
+    let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
+    [
+        egui::pos2(l + c, t),
+        egui::pos2(r - c, t),
+        egui::pos2(r, t + c),
+        egui::pos2(r, b),
+        egui::pos2(l, b),
+        egui::pos2(l, t + c),
+    ]
+}
+
+fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| ((x as f32) + ((y as f32) - (x as f32)) * t).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+fn bilinear_color(
+    tl: egui::Color32,
+    tr: egui::Color32,
+    bl: egui::Color32,
+    br: egui::Color32,
+    u: f32,
+    v: f32,
+) -> egui::Color32 {
+    lerp_color(lerp_color(tl, tr, u), lerp_color(bl, br, u), v)
+}
+
+/// Builds a filled chamfered polygon `egui::Shape` with smooth bilinear gradient vertex colors
+/// and an optional perimeter stroke.
+#[allow(clippy::too_many_arguments)]
+pub fn chamfered_gradient_shape(
+    rect: egui::Rect,
+    cut: f32,
+    tl: egui::Color32,
+    tr: egui::Color32,
+    bl: egui::Color32,
+    br: egui::Color32,
+    stroke: egui::Stroke,
+) -> egui::Shape {
+    let pts = chamfered_points(rect, cut);
+    let w = rect.width().max(1.0);
+    let h = rect.height().max(1.0);
+    let mut mesh = egui::Mesh::default();
+    let center = rect.center();
+    mesh.colored_vertex(center, bilinear_color(tl, tr, bl, br, 0.5, 0.5));
+    for p in pts {
+        let u = (p.x - rect.left()) / w;
+        let v = (p.y - rect.top()) / h;
+        mesh.colored_vertex(p, bilinear_color(tl, tr, bl, br, u, v));
+    }
+    for i in 0u32..8 {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % 8);
+    }
+    let mut shapes = vec![egui::Shape::mesh(mesh)];
+    if stroke.width > 0.0 && stroke.color.a() > 0 {
+        shapes.push(egui::Shape::closed_line(pts.to_vec(), stroke));
+    }
+    egui::Shape::Vec(shapes)
+}
+
+/// Paints a vertical linear gradient inside a rectangle using a single `egui::Mesh`.
+pub fn paint_vertical_gradient(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    top: egui::Color32,
+    bot: egui::Color32,
+) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bot);
+    mesh.colored_vertex(rect.left_bottom(), bot);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Paints a symmetrical 3-stop horizontal gradient across `rect` (used for the top ribbon bar).
+pub fn paint_horizontal_3stop_gradient(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    left: egui::Color32,
+    mid: egui::Color32,
+    right: egui::Color32,
+) {
+    let cx = rect.center().x;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), left); // 0
+    mesh.colored_vertex(egui::pos2(cx, rect.top()), mid); // 1
+    mesh.colored_vertex(rect.right_top(), right); // 2
+    mesh.colored_vertex(rect.left_bottom(), left); // 3
+    mesh.colored_vertex(egui::pos2(cx, rect.bottom()), mid); // 4
+    mesh.colored_vertex(rect.right_bottom(), right); // 5
+    mesh.add_triangle(0, 1, 4);
+    mesh.add_triangle(0, 4, 3);
+    mesh.add_triangle(1, 2, 5);
+    mesh.add_triangle(1, 5, 4);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Builds the selected file row wash (`rgba(200,162,90,0.18) -> rgba(200,162,90,0.04)`)
+/// with an antique-gold border and crisp bright-gold left edge matching **Gilded Bastion Dark**.
+pub fn active_file_row_shape(rect: egui::Rect, c: &ResolvedCitadel) -> egui::Shape {
+    let gold = c.line_gold_primary;
+    let left_col = egui::Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 46);
+    let right_col = egui::Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 10);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), left_col);
+    mesh.colored_vertex(rect.right_top(), right_col);
+    mesh.colored_vertex(rect.right_bottom(), right_col);
+    mesh.colored_vertex(rect.left_bottom(), left_col);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    egui::Shape::Vec(vec![
+        egui::Shape::mesh(mesh),
+        egui::Shape::rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 145),
+            ),
+        ),
+        egui::Shape::line_segment(
+            [rect.left_top(), rect.left_bottom()],
+            egui::Stroke::new(2.0, c.line_gold_bright),
+        ),
+    ])
+}
+
+/// Paints the concentric double-line moat frame (`line_gold_primary` -> `moat_bg` gap -> `line_inner_wall`)
+/// around a core pane using crisp 45-degree corner miters.
+pub fn paint_concentric_moat_frame(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    c: &ResolvedCitadel,
+    outer_cut: f32,
+) {
+    let outer_rect = rect.shrink(0.5);
+    let inner_inset = c.outer_border_px + c.moat_trench_px;
+    let inner_rect = outer_rect.shrink(inner_inset);
+    let inner_cut = (outer_cut - 1.5).max(0.0);
+
+    // Fill the thin trench channel around the perimeter with `moat_bg` if inset > 0.
+    if c.moat_trench_px > 0.0 && inner_rect.is_positive() {
+        let trench_stroke = egui::Stroke::new(c.moat_trench_px + 1.0, c.moat_bg);
+        painter.add(egui::Shape::closed_line(
+            chamfered_points(outer_rect.shrink(c.moat_trench_px * 0.5), outer_cut).to_vec(),
+            trench_stroke,
+        ));
+    }
+    painter.add(egui::Shape::closed_line(
+        chamfered_points(outer_rect, outer_cut).to_vec(),
+        egui::Stroke::new(c.outer_border_px, c.line_gold_primary),
+    ));
+    if inner_rect.is_positive() {
+        painter.add(egui::Shape::closed_line(
+            chamfered_points(inner_rect, inner_cut).to_vec(),
+            egui::Stroke::new(c.inner_border_px, c.line_inner_wall),
+        ));
+    }
+}
+
+/// Spatial density gradient direction for decorative geometric constellation linework.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstellationGradient {
+    /// Sparse on the left edge, denser toward the right edge (e.g. top toolbar).
+    LeftToRight,
+    /// Sparse near top-left, denser toward bottom-right (e.g. AI Chat canvas).
+    TopLeftToBottomRight,
+    /// Sparse near the top edge, gently denser toward the bottom (e.g. flanking sidebars).
+    TopToBottom,
+    /// Faintest through the center writing zone, clustering softly toward outer corners.
+    OuterCorners,
+}
+
+#[inline]
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+#[inline]
+fn rand_unit(state: &mut u64) -> f32 {
+    ((splitmix64(state) >> 40) as f32) / ((1u32 << 24) as f32)
+}
+
+#[inline]
+fn constellation_density(u: f32, v: f32, direction: ConstellationGradient) -> f32 {
+    match direction {
+        ConstellationGradient::LeftToRight => u,
+        ConstellationGradient::TopLeftToBottomRight => (0.55 * u + 0.55 * v).clamp(0.0, 1.0),
+        ConstellationGradient::TopToBottom => v,
+        ConstellationGradient::OuterCorners => {
+            let ex = ((u - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+            let ey = ((v - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+            let edge = ex.max(ey);
+            edge * edge
+        }
+    }
+}
+
+/// Paints faint, deterministic geometric constellation lines and tiny nodes clipped to `rect`,
+/// biased from sparse to dense along `direction`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_constellation_field(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    line_color: egui::Color32,
+    node_color: egui::Color32,
+    max_opacity: f32,
+    seed: u64,
+    direction: ConstellationGradient,
+    node_count: usize,
+) {
+    if !rect.is_positive()
+        || rect.width() < 24.0
+        || rect.height() < 16.0
+        || node_count < 2
+        || max_opacity <= 0.0
+    {
+        return;
+    }
+
+    let max_opacity = max_opacity.clamp(0.0, 0.5);
+    let pad_x = 4.0_f32.min(rect.width() * 0.1);
+    let pad_y = 3.0_f32.min(rect.height() * 0.1);
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + pad_x, rect.top() + pad_y),
+        egui::pos2(rect.right() - pad_x, rect.bottom() - pad_y),
+    );
+    if !inner.is_positive() {
+        return;
+    }
+
+    let mut rng = seed;
+    let mut nodes: Vec<(egui::Pos2, f32)> = Vec::with_capacity(node_count);
+    let max_attempts = node_count * 16;
+    for _ in 0..max_attempts {
+        if nodes.len() >= node_count {
+            break;
+        }
+        let u = rand_unit(&mut rng);
+        let v = rand_unit(&mut rng);
+        let d = constellation_density(u, v, direction);
+        // Quadratic rejection probability produces a visible sparse-to-dense gradient.
+        let accept = 0.06 + 0.94 * d * d;
+        if rand_unit(&mut rng) <= accept {
+            let p = egui::pos2(
+                inner.left() + u * inner.width(),
+                inner.top() + v * inner.height(),
+            );
+            nodes.push((p, d));
+        }
+    }
+    if nodes.len() < 2 {
+        return;
+    }
+
+    let clip_painter = painter.with_clip_rect(rect);
+    let max_dist = inner.height().max(inner.width() * 0.16).clamp(44.0, 155.0);
+    let max_dist_sq = max_dist * max_dist;
+    let mut edges: Vec<(usize, usize, f32)> = Vec::new();
+    for i in 0..nodes.len() {
+        for j in (i + 1)..nodes.len() {
+            let dx = nodes[i].0.x - nodes[j].0.x;
+            let dy = nodes[i].0.y - nodes[j].0.y;
+            let d2 = dx * dx + dy * dy;
+            if d2 > 36.0 && d2 <= max_dist_sq {
+                edges.push((i, j, d2.sqrt()));
+            }
+        }
+    }
+    edges.sort_by(|a, b| a.2.total_cmp(&b.2));
+
+    let mut deg = vec![0u8; nodes.len()];
+    for (i, j, dist) in edges {
+        if deg[i] >= 3 || deg[j] >= 3 {
+            continue;
+        }
+        deg[i] += 1;
+        deg[j] += 1;
+        let mid_d = 0.5 * (nodes[i].1 + nodes[j].1);
+        let fade = (1.0 - dist / max_dist).clamp(0.0, 1.0);
+        let alpha = (max_opacity * (0.20 + 0.80 * mid_d) * (0.35 + 0.65 * fade) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if alpha > 0 {
+            let col = egui::Color32::from_rgba_unmultiplied(
+                line_color.r(),
+                line_color.g(),
+                line_color.b(),
+                alpha,
+            );
+            clip_painter.line_segment([nodes[i].0, nodes[j].0], egui::Stroke::new(0.75, col));
+        }
+    }
+
+    for (idx, (pos, d)) in nodes.into_iter().enumerate() {
+        let alpha = (max_opacity * 1.45 * (0.28 + 0.72 * d) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if alpha == 0 {
+            continue;
+        }
+        let dot_col = egui::Color32::from_rgba_unmultiplied(
+            node_color.r(),
+            node_color.g(),
+            node_color.b(),
+            alpha,
+        );
+        let radius = 1.0 + 0.65 * d;
+        clip_painter.circle_filled(pos, radius, dot_col);
+        if idx % 6 == 0 && d > 0.72 {
+            let halo = egui::Color32::from_rgba_unmultiplied(
+                node_color.r(),
+                node_color.g(),
+                node_color.b(),
+                alpha / 2,
+            );
+            clip_painter.circle_stroke(pos, radius + 1.8, egui::Stroke::new(0.6, halo));
+        }
+    }
+}
+
+/// Renders a chamfered Venetian-crimson gradient primary CTA button (`Build`, `Save & Apply`, `Send`)
+/// when **Gilded Bastion Dark** is active, falling back cleanly to a standard `egui::Button` in Light mode.
+pub fn chamfered_cta_button(
+    ui: &mut egui::Ui,
+    palette: &UiPalette,
+    text: &str,
+    min_size: egui::Vec2,
+    enabled: bool,
+) -> egui::Response {
+    let Some(c) = palette.citadel else {
+        return ui.add_enabled(enabled, egui::Button::new(text).min_size(min_size));
+    };
+
+    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(
+        text.to_string(),
+        font_id,
+        if enabled {
+            c.text_primary
+        } else {
+            c.text_muted
+        },
+    );
+    // Reuse `ui.spacing().button_padding` so CTA buttons match `egui::Button` width invariants.
+    let pad = ui.spacing().button_padding;
+    let desired = (galley.size() + pad * 2.0).max(min_size);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+
+    if ui.is_rect_visible(rect) {
+        let (tl, br) = if !enabled {
+            (c.sidebar_grad[0], c.sidebar_grad[1])
+        } else if resp.is_pointer_button_down_on() {
+            (c.button_primary_grad[1], c.button_primary_grad[1])
+        } else if resp.hovered() {
+            (
+                lerp_color(c.button_primary_grad[0], egui::Color32::WHITE, 0.12),
+                c.button_primary_grad[0],
+            )
+        } else {
+            (c.button_primary_grad[0], c.button_primary_grad[1])
+        };
+        let mid = lerp_color(tl, br, 0.5);
+        let stroke = if enabled {
+            egui::Stroke::new(
+                1.0,
+                if resp.hovered() {
+                    c.line_gold_bright
+                } else {
+                    c.line_gold_primary
+                },
+            )
+        } else {
+            egui::Stroke::new(1.0, c.line_control)
+        };
+        ui.painter().add(chamfered_gradient_shape(
+            rect,
+            c.chamfer_button_primary_px,
+            tl,
+            mid,
+            mid,
+            br,
+            stroke,
+        ));
+        let text_pos = rect.center() - galley.size() * 0.5;
+        ui.painter().galley(text_pos, galley, c.text_primary);
+    }
+    resp
+}
+
+/// Renders a compact badge pill with explicit fill and border colors.
+pub fn pill_badge_filled(
+    ui: &mut egui::Ui,
+    text: &str,
+    fg: egui::Color32,
+    fill: egui::Color32,
+    border: egui::Color32,
+    mono: bool,
+) -> egui::Response {
     egui::Frame::none()
         .fill(fill)
         .stroke(egui::Stroke::new(1.0, border))
-        .rounding(6.0)
+        .rounding(2.0)
         .inner_margin(egui::Margin::symmetric(6.0, 1.5))
         .show(ui, |ui| {
             let mut rt = egui::RichText::new(text).color(fg).strong();
@@ -101,6 +682,13 @@ pub fn pill_badge(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool) 
             ui.label(rt);
         })
         .response
+}
+
+/// Renders a compact badge pill with tinted fill and crisp label text.
+pub fn pill_badge(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool) -> egui::Response {
+    let fill = egui::Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 36);
+    let border = egui::Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 110);
+    pill_badge_filled(ui, text, fg, fill, border, mono)
 }
 
 /// Renders a rounded pill badge with an explanatory hover tooltip.
@@ -288,5 +876,69 @@ mod tests {
         let empty = tmp.path().join("empty.ttf");
         std::fs::write(&empty, []).unwrap();
         assert!(read_candidate_font(&empty).is_none());
+    }
+
+    #[test]
+    fn gilded_bastion_palette_parses_without_fallback_and_clamps_chamfers() {
+        let resolved = ResolvedCitadel::from_config(&CitadelTheme::gilded_bastion());
+        let magenta = egui::Color32::from_rgb(255, 0, 255);
+        for col in [
+            resolved.moat_bg,
+            resolved.input_bg,
+            resolved.toolbar_grad[0],
+            resolved.toolbar_grad[1],
+            resolved.toolbar_grad[2],
+            resolved.sidebar_grad[0],
+            resolved.sidebar_grad[1],
+            resolved.citadel_grad[0],
+            resolved.citadel_grad[1],
+            resolved.keep_modal_grad[0],
+            resolved.keep_modal_grad[1],
+            resolved.button_primary_grad[0],
+            resolved.button_primary_grad[1],
+            resolved.line_gold_primary,
+            resolved.line_gold_bright,
+            resolved.line_gold_dim,
+            resolved.line_inner_wall,
+            resolved.line_control,
+            resolved.decor_blue_line,
+            resolved.decor_blue_accent,
+            resolved.decor_blue_fill,
+            resolved.accent_crimson,
+            resolved.accent_success,
+            resolved.accent_success_bg,
+            resolved.text_primary,
+            resolved.text_secondary,
+            resolved.text_muted,
+            resolved.chat_user_bg,
+            resolved.chat_assistant_bg,
+        ] {
+            assert_ne!(col, magenta, "unexpected invalid hex fallback");
+        }
+        assert!(resolved.constellation_opacity > 0.0 && resolved.constellation_opacity <= 0.25);
+
+        // Density gradient increases strictly from sparse end to dense end.
+        assert!(
+            constellation_density(0.1, 0.5, ConstellationGradient::LeftToRight)
+                < constellation_density(0.9, 0.5, ConstellationGradient::LeftToRight)
+        );
+        assert!(
+            constellation_density(0.1, 0.1, ConstellationGradient::TopLeftToBottomRight)
+                < constellation_density(0.9, 0.9, ConstellationGradient::TopLeftToBottomRight)
+        );
+        assert!(
+            constellation_density(0.5, 0.5, ConstellationGradient::OuterCorners)
+                < constellation_density(0.95, 0.95, ConstellationGradient::OuterCorners)
+        );
+
+        let tiny = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(10.0, 8.0));
+        let pts = chamfered_points(tiny, 20.0);
+        assert!(pts[0].x <= pts[1].x);
+        assert!(pts[2].y <= pts[3].y);
+
+        let top_pts = top_chamfered_points(tiny, 20.0);
+        assert!(top_pts[0].x <= top_pts[1].x);
+        assert_eq!(top_pts[3].y, tiny.bottom());
+        assert_eq!(top_pts[4].y, tiny.bottom());
     }
 }

@@ -11,6 +11,10 @@ use crate::fileops::FileOperation;
 use crate::pdf::BuildStatus;
 use crate::shortcuts::AppAction;
 use crate::ui::panels::active_target_dir;
+use crate::ui::theme::{
+    ConstellationGradient, UiPalette, chamfered_cta_button, paint_constellation_field,
+    paint_horizontal_3stop_gradient,
+};
 use crate::{CCslipsApp, RightTab};
 use eframe::egui;
 use std::collections::HashSet;
@@ -21,47 +25,80 @@ impl CCslipsApp {
     /// Renders the full-width global toolbar across the top of the window.
     pub fn render_global_toolbar(&mut self, ctx: &egui::Context) {
         let editor_id = egui::Id::new("latex_editor");
+        let palette = UiPalette::from_app(self);
 
-        egui::TopBottomPanel::top("global_toolbar").show(ctx, |ui| {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(self.settings_state.is_open, "⚙ Settings")
-                    .on_hover_text("Open Settings to load or edit configuration")
-                    .clicked()
-                {
-                    if self.settings_state.is_open {
-                        self.settings_state.is_open = false;
-                    } else {
-                        self.settings_state
-                            .open_from(&self.config, &self.config_path);
-                    }
+        let bar_frame = if palette.citadel.is_some() {
+            egui::Frame::none().inner_margin(egui::Margin::symmetric(8.0, 4.0))
+        } else {
+            egui::Frame::side_top_panel(&ctx.style())
+        };
+
+        egui::TopBottomPanel::top("global_toolbar")
+            .frame(bar_frame)
+            .show(ctx, |ui| {
+                if let Some(c) = palette.citadel {
+                    let rect = ui.max_rect().expand2(egui::vec2(8.0, 4.0));
+                    paint_horizontal_3stop_gradient(
+                        ui.painter(),
+                        rect,
+                        c.toolbar_grad[0],
+                        c.toolbar_grad[1],
+                        c.toolbar_grad[2],
+                    );
+                    ui.painter().line_segment(
+                        [rect.left_bottom(), rect.right_bottom()],
+                        egui::Stroke::new(1.0, c.line_gold_dim),
+                    );
+                    paint_constellation_field(
+                        ui.painter(),
+                        rect,
+                        c.decor_blue_line,
+                        c.decor_blue_accent,
+                        c.constellation_opacity,
+                        0x544F_4F4C_4241_5201,
+                        ConstellationGradient::LeftToRight,
+                        28,
+                    );
                 }
-                ui.separator();
-
-                self.render_toolbar_file_actions(ui);
-                ui.separator();
-
-                self.render_toolbar_build_controls(ui);
-                ui.separator();
-
-                self.render_toolbar_appearance_controls(ui);
-                ui.separator();
-
-                self.render_toolbar_ai_action(ui, editor_id);
-                ui.separator();
-
-                self.render_toolbar_pdf_controls(ui);
-
-                // Always keep `❓ Help` as the final, right-aligned item on the toolbar.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("❓ Help").clicked() {
-                        self.show_help_window = !self.show_help_window;
+                ui.add_space(1.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(self.settings_state.is_open, "⚙ Settings")
+                        .on_hover_text("Open Settings to load or edit configuration")
+                        .clicked()
+                    {
+                        if self.settings_state.is_open {
+                            self.settings_state.is_open = false;
+                        } else {
+                            self.settings_state
+                                .open_from(&self.config, &self.config_path);
+                        }
                     }
+                    ui.separator();
+
+                    self.render_toolbar_file_actions(ui);
+                    ui.separator();
+
+                    self.render_toolbar_build_controls(ui, &palette);
+                    ui.separator();
+
+                    self.render_toolbar_appearance_controls(ui);
+                    ui.separator();
+
+                    self.render_toolbar_ai_action(ui, editor_id);
+                    ui.separator();
+
+                    self.render_toolbar_pdf_controls(ui);
+
+                    // Always keep `❓ Help` as the final, right-aligned item on the toolbar.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("❓ Help").clicked() {
+                            self.show_help_window = !self.show_help_window;
+                        }
+                    });
                 });
+                ui.add_space(1.0);
             });
-            ui.add_space(2.0);
-        });
     }
 
     fn render_toolbar_file_actions(&mut self, ui: &mut egui::Ui) {
@@ -91,10 +128,9 @@ impl CCslipsApp {
         }
     }
 
-    fn render_toolbar_build_controls(&mut self, ui: &mut egui::Ui) {
+    fn render_toolbar_build_controls(&mut self, ui: &mut egui::Ui, palette: &UiPalette) {
         let compiling = self.pdf_state.build_status == BuildStatus::Compiling;
-        if ui
-            .add_enabled(!compiling, egui::Button::new("🚀 Build"))
+        if chamfered_cta_button(ui, palette, "Build", egui::vec2(64.0, 22.0), !compiling)
             .on_hover_text("Auto-save and run build command")
             .clicked()
         {
@@ -108,16 +144,11 @@ impl CCslipsApp {
                 ui.label("Compiling...");
             }
             BuildStatus::Success => {
-                ui.label(
-                    egui::RichText::new("✅ Built").color(egui::Color32::from_rgb(100, 200, 120)),
-                );
+                ui.label(egui::RichText::new("✅ Built").color(palette.succ));
             }
             BuildStatus::Failed(_) => {
                 if ui
-                    .button(
-                        egui::RichText::new("❌ Failed")
-                            .color(egui::Color32::from_rgb(240, 100, 100)),
-                    )
+                    .button(egui::RichText::new("❌ Failed").color(palette.err))
                     .on_hover_text("Open Terminal logs")
                     .clicked()
                 {
@@ -129,12 +160,21 @@ impl CCslipsApp {
     }
 
     fn render_toolbar_appearance_controls(&mut self, ui: &mut egui::Ui) {
-        let theme_icon = if self.config.ui.dark_mode {
-            "🌙 Dark"
+        let active_name = self.config.ui.active_theme_name().to_string();
+        let theme_label = if self.config.ui.dark_mode {
+            if active_name.contains("Gilded Bastion") {
+                "🌙 Bastion".to_string()
+            } else {
+                format!("🌙 {}", active_name)
+            }
         } else {
-            "☀️ Light"
+            format!("☀ {}", active_name)
         };
-        if ui.button(theme_icon).clicked() {
+        if ui
+            .button(theme_label)
+            .on_hover_text(format!("Active theme: {} (click to switch)", active_name))
+            .clicked()
+        {
             self.config.ui.dark_mode = !self.config.ui.dark_mode;
             self.save_config();
         }

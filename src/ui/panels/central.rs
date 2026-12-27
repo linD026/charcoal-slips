@@ -76,19 +76,23 @@ impl CCslipsApp {
         }
     }
 
-    /// Renders a slim VS Code-style active-file tab bar at the top of the editor panel.
-    fn render_editor_tab_bar(&mut self, ui: &mut egui::Ui) {
-        let palette = crate::ui::theme::UiPalette::from_app(self);
+    /// Renders a slim active-file tab bar at the top of the editor panel.
+    fn render_editor_tab_bar(&mut self, ui: &mut egui::Ui, palette: &crate::ui::theme::UiPalette) {
         let mut request_close = false;
+        let (bar_fill, bar_stroke) = if let Some(c) = palette.citadel {
+            (c.input_bg, c.line_inner_wall)
+        } else {
+            (palette.panel_bg, palette.assistant_border)
+        };
 
         egui::TopBottomPanel::top("editor_file_tab_bar")
             .resizable(false)
             .exact_height(28.0)
             .frame(
                 egui::Frame::none()
-                    .fill(palette.panel_bg)
+                    .fill(bar_fill)
                     .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-                    .stroke(egui::Stroke::new(1.0, palette.assistant_border)),
+                    .stroke(egui::Stroke::new(1.0, bar_stroke)),
             )
             .show_inside(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -103,7 +107,7 @@ impl CCslipsApp {
                         .is_buffer_dirty(self.editor.text_generation());
                     if render_file_tab_chip(
                         ui,
-                        &palette,
+                        palette,
                         wd,
                         path,
                         is_dirty,
@@ -123,10 +127,46 @@ impl CCslipsApp {
     }
 
     pub fn render_central_panel(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let palette = crate::ui::theme::UiPalette::from_app(self);
+        let frame = if let Some(c) = palette.citadel {
+            let inset = c.outer_border_px + c.moat_trench_px + c.inner_border_px;
+            egui::Frame::none()
+                .fill(c.moat_bg)
+                .inner_margin(egui::Margin::same(c.pane_gap_px * 0.5 + inset))
+        } else {
+            egui::Frame::central_panel(&ctx.style())
+        };
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            if let Some(c) = palette.citadel {
+                let outer_rect = ui
+                    .max_rect()
+                    .expand(c.outer_border_px + c.moat_trench_px + c.inner_border_px);
+                crate::ui::theme::paint_vertical_gradient(
+                    ui.painter(),
+                    ui.max_rect(),
+                    c.citadel_grad[0],
+                    c.citadel_grad[1],
+                );
+                crate::ui::theme::paint_constellation_field(
+                    ui.painter(),
+                    ui.max_rect(),
+                    c.decor_blue_line,
+                    c.decor_blue_accent,
+                    c.constellation_opacity * 0.30,
+                    0x4345_4E54_5241_0006,
+                    crate::ui::theme::ConstellationGradient::OuterCorners,
+                    18,
+                );
+                crate::ui::theme::paint_concentric_moat_frame(
+                    ui.painter(),
+                    outer_rect,
+                    &c,
+                    c.chamfer_pane_px,
+                );
+            }
             let editor_id = egui::Id::new("latex_editor");
 
-            self.render_editor_tab_bar(ui);
+            self.render_editor_tab_bar(ui, &palette);
             self.render_deleted_file_notice(ui);
             self.render_conflict_bottom_banner(ui);
 

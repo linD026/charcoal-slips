@@ -629,6 +629,8 @@ impl CCslipsApp {
             &mut width,
             240.0,
             &strip,
+            palette.citadel.as_ref(),
+            true,
             |ui| {
                 let wd = wd_buf.as_path();
 
