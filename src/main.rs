@@ -324,16 +324,18 @@ impl eframe::App for CCslipsApp {
                 visuals.code_bg_color = c.input_bg;
                 visuals.override_text_color = Some(c.text_primary);
                 visuals.widgets.noninteractive.bg_fill = c.sidebar_grad[1];
-                visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, c.line_control);
+                visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, c.line_gold_dim);
                 visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, c.text_secondary);
                 visuals.widgets.noninteractive.rounding = input_round;
                 visuals.widgets.inactive.bg_fill = c.input_bg;
-                visuals.widgets.inactive.weak_bg_fill = c.citadel_grad[0];
-                visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, c.line_control);
+                // Elevated secondary button surface + dark-gold outline (`dark_details/`).
+                visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(0x23, 0x21, 0x2D);
+                visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, c.line_gold_dim);
                 visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, c.text_primary);
                 visuals.widgets.inactive.rounding = input_round;
                 visuals.widgets.hovered.bg_fill = c.keep_modal_grad[0];
-                visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, c.decor_blue_accent);
+                visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(0x2C, 0x29, 0x38);
+                visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, c.line_gold_primary);
                 visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, c.text_primary);
                 visuals.widgets.hovered.rounding = input_round;
                 visuals.widgets.active.bg_fill = c.decor_blue_fill;

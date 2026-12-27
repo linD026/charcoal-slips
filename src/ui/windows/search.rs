@@ -148,9 +148,13 @@ impl CCslipsApp {
                                 self.jump_to_current_match();
                             }
 
-                            if ui
-                                .checkbox(&mut self.search_state.search_all_files, "All Files")
-                                .changed()
+                            if crate::ui::theme::themed_checkbox(
+                                ui,
+                                &mut self.search_state.search_all_files,
+                                "All Files",
+                                citadel.as_ref(),
+                            )
+                            .changed()
                                 && !self.search_state.query_modified
                                 && !self.search_state.find_query.is_empty()
                             {

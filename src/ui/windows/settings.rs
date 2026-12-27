@@ -149,11 +149,17 @@ impl CCslipsApp {
             .default_height(480.0)
             .min_width(440.0)
             .show(ctx, |ui| {
-                let bg_idx = ui.painter().add(egui::Shape::Noop);
-                // --- Config File Management Bar ---
-                if let Some(p) = render_config_bar(ui, &mut st, &self.config_path) {
-                    load_requested = Some(p);
-                }
+                crate::ui::windows::with_window_constellation(
+                    ui,
+                    palette.citadel.as_ref(),
+                    0x5345_5454_494E_0007,
+                    |ui| {
+                        // --- Config File Management Bar ---
+                        if let Some(p) =
+                            render_config_bar(ui, &mut st, &self.config_path, palette.citadel.as_ref())
+                        {
+                            load_requested = Some(p);
+                        }
 
                 if let Some(path) = load_requested.take() {
                     match self.load_config_from_path(path, Some(ctx)) {
@@ -171,10 +177,14 @@ impl CCslipsApp {
                     }
                 }
 
-                ui.add_space(4.0);
+                ui.add_space(6.0);
 
-                // --- Section Tabs ---
+                // --- Section Tabs (top-chamfered chips flush onto a dark-gold baseline) ---
+                let tab_baseline_slot = palette
+                    .citadel
+                    .map(|_| ui.painter().add(egui::Shape::Noop));
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     let tabs = [
                         (SettingsTab::Build, "🚀 Build & PDF"),
                         (SettingsTab::Editor, "📝 Editor"),
@@ -183,7 +193,26 @@ impl CCslipsApp {
                         (SettingsTab::RawJson, "{ } Raw JSON"),
                     ];
                     for (tab, label) in tabs {
-                        if ui.selectable_label(st.active_tab == tab, label).clicked() {
+                        let is_sel = st.active_tab == tab;
+                        let mut clicked = false;
+                        crate::ui::panels::document_pane::render_tab_chip_frame(
+                            ui,
+                            &palette,
+                            is_sel,
+                            None,
+                            None,
+                            |ui, fg| {
+                                let text = if is_sel {
+                                    egui::RichText::new(label).color(fg).strong()
+                                } else {
+                                    egui::RichText::new(label).color(fg)
+                                };
+                                if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                                    clicked = true;
+                                }
+                            },
+                        );
+                        if clicked {
                             if st.active_tab == SettingsTab::RawJson && tab != SettingsTab::RawJson
                             {
                                 if let Err(err) = st.sync_draft_from_raw_if_dirty() {
@@ -197,12 +226,32 @@ impl CCslipsApp {
                         }
                     }
                 });
-                ui.separator();
+                if let (Some(c), Some(slot)) = (palette.citadel, tab_baseline_slot) {
+                    // Draw behind the active tab so its open bottom flows directly into the pane.
+                    let prev_y = ui.cursor().top() - ui.spacing().item_spacing.y;
+                    let r = ui.max_rect();
+                    ui.painter().set(
+                        slot,
+                        egui::Shape::line_segment(
+                            [egui::pos2(r.left(), prev_y), egui::pos2(r.right(), prev_y)],
+                            egui::Stroke::new(1.0, c.line_gold_dim),
+                        ),
+                    );
+                    ui.add_space(4.0);
+                } else {
+                    ui.separator();
+                }
 
                 // --- Tab Body ---
                 let auto_count = self.workspace_intel.auto_scan.by_trigger.len();
                 let auto_scanning = self.workspace_intel.auto_scan.is_scanning;
-                if render_tab_body(ui, &mut st, auto_count, auto_scanning) {
+                if render_tab_body(
+                    ui,
+                    &mut st,
+                    auto_count,
+                    auto_scanning,
+                    palette.citadel.as_ref(),
+                ) {
                     // Use the active saved config so an unapplied draft cannot corrupt `auto_scan`.
                     let wd = PathBuf::from(&self.config.build.working_directory);
                     self.workspace_intel.auto_scan.start_background_scan(
@@ -309,49 +358,8 @@ impl CCslipsApp {
                         }
                     });
                 });
-                if let Some(c) = palette.citadel {
-                    // Paint the body gradient and inner hairline strictly within the clipped body rect.
-                    let body_rect = ui.max_rect();
-                    let mut shapes = Vec::with_capacity(2);
-                    let mut mesh = egui::Mesh::default();
-                    mesh.colored_vertex(body_rect.left_top(), c.keep_modal_grad[0]);
-                    mesh.colored_vertex(body_rect.right_top(), c.keep_modal_grad[0]);
-                    mesh.colored_vertex(body_rect.right_bottom(), c.keep_modal_grad[1]);
-                    mesh.colored_vertex(body_rect.left_bottom(), c.keep_modal_grad[1]);
-                    mesh.add_triangle(0, 1, 2);
-                    mesh.add_triangle(0, 2, 3);
-                    shapes.push(egui::Shape::mesh(mesh));
-                    shapes.extend(crate::ui::theme::constellation_shapes(
-                        body_rect,
-                        c.decor_blue_line,
-                        c.decor_blue_accent,
-                        c.constellation_opacity * 0.45,
-                        0x5345_5454_494E_0007,
-                        crate::ui::theme::ConstellationGradient::TopLeftToBottomRight,
-                        24,
-                    ));
-                    let inner_rect = body_rect.shrink(1.0);
-                    if inner_rect.is_positive() {
-                        shapes.push(egui::Shape::rect_stroke(
-                            inner_rect,
-                            0.0,
-                            egui::Stroke::new(c.inner_border_px, c.line_inner_wall),
-                        ));
-                    }
-                    // Centered Venetian crimson crest bar along the top edge of the modal body.
-                    if c.modal_crest_width_px > 0.0 && c.modal_crest_height_px > 0.0 {
-                        let cw = c.modal_crest_width_px.min(body_rect.width() * 0.6);
-                        let crest_rect = egui::Rect::from_center_size(
-                            egui::pos2(
-                                body_rect.center().x,
-                                body_rect.top() + c.modal_crest_height_px * 0.5,
-                            ),
-                            egui::vec2(cw, c.modal_crest_height_px),
-                        );
-                        shapes.push(egui::Shape::rect_filled(crest_rect, 0.0, c.accent_crimson));
-                    }
-                    ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
-                }
+                    },
+                );
             });
 
         st.is_open = window_open && !close_clicked;
@@ -367,9 +375,10 @@ fn render_config_bar(
     ui: &mut egui::Ui,
     st: &mut SettingsState,
     active_config_path: &Path,
+    citadel: Option<&crate::ui::theme::ResolvedCitadel>,
 ) -> Option<PathBuf> {
     let mut load_requested = None;
-    ui.group(|ui| {
+    ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.label("Config:");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -387,8 +396,18 @@ fn render_config_bar(
                 {
                     load_requested = Some(PathBuf::from(st.path_input.trim()));
                 }
+                let mut browse_btn = egui::Button::new("📂 Browse");
+                if st.show_browser
+                    && let Some(c) = citadel
+                {
+                    browse_btn = browse_btn
+                        .fill(c.keep_modal_grad[0])
+                        .stroke(egui::Stroke::new(1.0, c.line_gold_primary));
+                } else if st.show_browser {
+                    browse_btn = browse_btn.selected(true);
+                }
                 if ui
-                    .selectable_label(st.show_browser, "📂 Browse")
+                    .add(browse_btn)
                     .on_hover_text("Browse .json config files in workspace")
                     .clicked()
                 {
@@ -442,6 +461,7 @@ fn render_tab_body(
     st: &mut SettingsState,
     auto_macro_count: usize,
     auto_scanning: bool,
+    citadel: Option<&crate::ui::theme::ResolvedCitadel>,
 ) -> bool {
     let mut rescan_macros = false;
     let body_height = (ui.available_height() - 62.0).max(160.0);
@@ -462,6 +482,7 @@ fn render_tab_body(
                 &mut st.pdf_path_buf,
                 &mut st.pdfium_lib_buf,
                 body_w,
+                citadel,
             ),
             SettingsTab::Editor => {
                 rescan_macros = render_editor_tab(
@@ -474,8 +495,10 @@ fn render_tab_body(
                     body_w,
                 );
             }
-            SettingsTab::Ai => render_ai_tab(ui, &mut st.draft, &mut st.api_key_buf, body_w),
-            SettingsTab::Ui => render_ui_tab(ui, &mut st.draft),
+            SettingsTab::Ai => {
+                render_ai_tab(ui, &mut st.draft, &mut st.api_key_buf, body_w, citadel)
+            }
+            SettingsTab::Ui => render_ui_tab(ui, &mut st.draft, citadel),
             SettingsTab::RawJson => {
                 let resp = ui.add(
                     egui::TextEdit::multiline(&mut st.raw_json)
@@ -521,6 +544,7 @@ fn render_build_tab(
     pdf_buf: &mut String,
     lib_buf: &mut String,
     body_w: f32,
+    citadel: Option<&crate::ui::theme::ResolvedCitadel>,
 ) {
     let col_spacing = 12.0;
     let field_w = grid_field_width(
@@ -595,8 +619,13 @@ fn render_build_tab(
             ui.end_row();
 
             ui.label("Auto-save Before Build:");
-            ui.checkbox(&mut draft.build.auto_save_before_build, "Enabled")
-                .on_hover_text("Saves dirty Central changes before running the build command (skipped if conflicted/deleted).");
+            crate::ui::theme::themed_checkbox(
+                ui,
+                &mut draft.build.auto_save_before_build,
+                "Enabled",
+                citadel,
+            )
+            .on_hover_text("Saves dirty Central changes before running the build command (skipped if conflicted/deleted).");
             ui.end_row();
         });
 }
@@ -728,7 +757,13 @@ fn setting_section_header(ui: &mut egui::Ui, title: &str, note: &str) {
     ui.add_space(2.0);
 }
 
-fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut String, body_w: f32) {
+fn render_ai_tab(
+    ui: &mut egui::Ui,
+    draft: &mut CCslipsConfig,
+    key_buf: &mut String,
+    body_w: f32,
+    citadel: Option<&crate::ui::theme::ResolvedCitadel>,
+) {
     let col_spacing = 12.0;
     let conn_field_w = grid_field_width(
         ui,
@@ -878,8 +913,7 @@ fn render_ai_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig, key_buf: &mut Str
             ui.label("Temperature:");
             let mut use_temp = draft.ai.temperature.is_some();
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(&mut use_temp, "Override")
+                if crate::ui::theme::themed_checkbox(ui, &mut use_temp, "Override", citadel)
                     .on_hover_text("Uncheck to use the model's default temperature.")
                     .changed()
                 {
@@ -1149,7 +1183,11 @@ fn render_ai_system_prompts(ui: &mut egui::Ui, draft: &mut CCslipsConfig, body_w
         });
 }
 
-fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
+fn render_ui_tab(
+    ui: &mut egui::Ui,
+    draft: &mut CCslipsConfig,
+    citadel: Option<&crate::ui::theme::ResolvedCitadel>,
+) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(
@@ -1178,7 +1216,7 @@ fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
             } else {
                 draft.ui.light_theme.name.trim()
             };
-            ui.checkbox(&mut draft.ui.dark_mode, theme_name)
+            crate::ui::theme::themed_checkbox(ui, &mut draft.ui.dark_mode, theme_name, citadel)
                 .on_hover_text("Toggle between Gilded Bastion Dark and Light themes (edit tokens in Raw JSON).");
             ui.end_row();
 
@@ -1189,12 +1227,27 @@ fn render_ui_tab(ui: &mut egui::Ui, draft: &mut CCslipsConfig) {
 
             ui.label("Panels Open:");
             ui.horizontal(|ui| {
-                ui.checkbox(&mut draft.ui.show_left_panel, "Workspace")
-                    .on_hover_text("Left directory tree and search shortcut strip.");
-                ui.checkbox(&mut draft.ui.show_general_panel, "General")
-                    .on_hover_text("Middle-right tabbed panel (PDF, Markdown previews, secondary Editors).");
-                ui.checkbox(&mut draft.ui.show_right_panel, "Tools")
-                    .on_hover_text("Right utility panel (Chat, Terminal, Monitor, Perf).");
+                crate::ui::theme::themed_checkbox(
+                    ui,
+                    &mut draft.ui.show_left_panel,
+                    "Workspace",
+                    citadel,
+                )
+                .on_hover_text("Left directory tree and search shortcut strip.");
+                crate::ui::theme::themed_checkbox(
+                    ui,
+                    &mut draft.ui.show_general_panel,
+                    "General",
+                    citadel,
+                )
+                .on_hover_text("Middle-right tabbed panel (PDF, Markdown previews, secondary Editors).");
+                crate::ui::theme::themed_checkbox(
+                    ui,
+                    &mut draft.ui.show_right_panel,
+                    "Tools",
+                    citadel,
+                )
+                .on_hover_text("Right utility panel (Chat, Terminal, Monitor, Perf).");
             });
             ui.end_row();
 
@@ -1297,6 +1350,9 @@ mod tests {
             ..Default::default()
         };
 
+        let citadel = crate::ui::theme::ResolvedCitadel::from_config(
+            &crate::config::CitadelTheme::gilded_bastion(),
+        );
         let mut widths = Vec::new();
         for _ in 0..20 {
             let mut w = 0.0_f32;
@@ -1310,8 +1366,8 @@ mod tests {
                     .min_width(440.0)
                     .frame(win_frame)
                     .show(ctx, |ui| {
-                        let _ = render_config_bar(ui, &mut st, &active_cfg);
-                        render_tab_body(ui, &mut st, 0, false);
+                        let _ = render_config_bar(ui, &mut st, &active_cfg, Some(&citadel));
+                        render_tab_body(ui, &mut st, 0, false, Some(&citadel));
                     })
                 {
                     w = resp.response.rect.width();

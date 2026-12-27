@@ -726,6 +726,40 @@ pub fn chamfered_cta_button(
     resp
 }
 
+/// Renders a checkbox styled with the muted steel-blue checked fill (`#3B5585`) under
+/// **Gilded Bastion Dark**, delegating unchanged to `ui.checkbox` in Light mode.
+pub fn themed_checkbox(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    text: impl Into<egui::WidgetText>,
+    citadel: Option<&ResolvedCitadel>,
+) -> egui::Response {
+    if let Some(c) = citadel
+        && *checked
+    {
+        let visuals = ui.visuals_mut();
+        let prev_fill = visuals.widgets.inactive.bg_fill;
+        let prev_stroke = visuals.widgets.inactive.bg_stroke;
+        let prev_fg = visuals.widgets.inactive.fg_stroke;
+        let prev_h_fill = visuals.widgets.hovered.bg_fill;
+        let prev_h_stroke = visuals.widgets.hovered.bg_stroke;
+        visuals.widgets.inactive.bg_fill = c.decor_blue_fill;
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, c.decor_blue_accent);
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.6, c.text_primary);
+        visuals.widgets.hovered.bg_fill = c.decor_blue_fill;
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, c.text_primary);
+        let resp = ui.checkbox(checked, text);
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.bg_fill = prev_fill;
+        visuals.widgets.inactive.bg_stroke = prev_stroke;
+        visuals.widgets.inactive.fg_stroke = prev_fg;
+        visuals.widgets.hovered.bg_fill = prev_h_fill;
+        visuals.widgets.hovered.bg_stroke = prev_h_stroke;
+        return resp;
+    }
+    ui.checkbox(checked, text)
+}
+
 /// Renders a compact badge pill with explicit fill and border colors.
 pub fn pill_badge_filled(
     ui: &mut egui::Ui,

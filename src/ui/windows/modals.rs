@@ -5,7 +5,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 // Renders a checkbox tree for the delete modal
-pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet<PathBuf>) {
+pub fn render_delete_tree(
+    ui: &mut egui::Ui,
+    path: &Path,
+    selected: &mut HashSet<PathBuf>,
+    citadel: Option<&crate::ui::theme::ResolvedCitadel>,
+) {
     let listed = list_sorted_dir_entries(path, None, false);
     let (dirs, files) = &*listed;
     if !dirs.is_empty() || !files.is_empty() {
@@ -17,7 +22,7 @@ pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet
                 .to_string();
             ui.horizontal(|ui| {
                 let mut is_checked = selected.contains(d);
-                if ui.checkbox(&mut is_checked, "").clicked() {
+                if crate::ui::theme::themed_checkbox(ui, &mut is_checked, "", citadel).clicked() {
                     if is_checked {
                         selected.insert(d.clone());
                     } else {
@@ -27,7 +32,7 @@ pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet
                 egui::CollapsingHeader::new(format!("📁 {}", name))
                     .default_open(false)
                     .show(ui, |ui| {
-                        render_delete_tree(ui, d, selected);
+                        render_delete_tree(ui, d, selected, citadel);
                     });
             });
         }
@@ -39,9 +44,13 @@ pub fn render_delete_tree(ui: &mut egui::Ui, path: &Path, selected: &mut HashSet
                 .to_string();
             ui.horizontal(|ui| {
                 let mut is_checked = selected.contains(f);
-                if ui
-                    .checkbox(&mut is_checked, format!("📄 {}", name))
-                    .clicked()
+                if crate::ui::theme::themed_checkbox(
+                    ui,
+                    &mut is_checked,
+                    format!("📄 {}", name),
+                    citadel,
+                )
+                .clicked()
                 {
                     if is_checked {
                         selected.insert(f.clone());
@@ -605,7 +614,12 @@ impl CCslipsApp {
                                     egui::ScrollArea::vertical()
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
-                                            render_delete_tree(ui, &working_dir, selected);
+                                            render_delete_tree(
+                                                ui,
+                                                &working_dir,
+                                                selected,
+                                                citadel.as_ref(),
+                                            );
                                         });
                                 });
                         }

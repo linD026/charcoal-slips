@@ -91,11 +91,17 @@ impl CCslipsApp {
             .frame(
                 egui::Frame::none()
                     .fill(bar_fill)
-                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                    .inner_margin(egui::Margin {
+                        left: 6.0,
+                        right: 6.0,
+                        top: 4.0,
+                        bottom: 0.0,
+                    })
                     .stroke(egui::Stroke::new(1.0, bar_stroke)),
             )
             .show_inside(ui, |ui| {
-                ui.horizontal_centered(|ui| {
+                let baseline_slot = palette.citadel.map(|_| ui.painter().add(egui::Shape::Noop));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::BOTTOM), |ui| {
                     let Some(ref path) = self.current_file else {
                         ui.label(egui::RichText::new("No file open").color(palette.muted));
                         return;
@@ -119,6 +125,22 @@ impl CCslipsApp {
                         request_close = true;
                     }
                 });
+                if let (Some(c), Some(slot)) = (palette.citadel, baseline_slot) {
+                    // Draw behind the active tab so its open bottom flows seamlessly into the pane.
+                    let base_col =
+                        crate::ui::theme::lerp_color(c.citadel_grad[0], c.line_gold_primary, 0.30);
+                    let r = ui.max_rect().expand2(egui::vec2(6.0, 0.0));
+                    ui.painter().set(
+                        slot,
+                        egui::Shape::line_segment(
+                            [
+                                egui::pos2(r.left(), r.bottom() - 0.5),
+                                egui::pos2(r.right(), r.bottom() - 0.5),
+                            ],
+                            egui::Stroke::new(1.0, base_col),
+                        ),
+                    );
+                }
             });
 
         if request_close {

@@ -46,6 +46,10 @@ impl CCslipsApp {
                         c.toolbar_grad[2],
                     );
                     ui.painter().line_segment(
+                        [rect.left_top(), rect.right_top()],
+                        egui::Stroke::new(1.0, c.line_gold_dim),
+                    );
+                    ui.painter().line_segment(
                         [rect.left_bottom(), rect.right_bottom()],
                         egui::Stroke::new(1.0, c.line_gold_dim),
                     );
@@ -62,8 +66,18 @@ impl CCslipsApp {
                 }
                 ui.add_space(1.0);
                 ui.horizontal(|ui| {
+                    let mut settings_btn = egui::Button::new("⚙ Settings");
+                    if self.settings_state.is_open
+                        && let Some(c) = palette.citadel
+                    {
+                        settings_btn = settings_btn
+                            .fill(c.keep_modal_grad[0])
+                            .stroke(egui::Stroke::new(1.0, c.line_gold_primary));
+                    } else if self.settings_state.is_open {
+                        settings_btn = settings_btn.selected(true);
+                    }
                     if ui
-                        .selectable_label(self.settings_state.is_open, "⚙ Settings")
+                        .add(settings_btn)
                         .on_hover_text("Open Settings to load or edit configuration")
                         .clicked()
                     {

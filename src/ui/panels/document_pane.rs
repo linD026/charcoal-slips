@@ -147,13 +147,14 @@ pub fn render_tab_chip_frame(
             })
             .response;
         let rect = resp.rect;
+        let pts = crate::ui::theme::top_chamfered_points(rect, c.chamfer_tab_active_px);
+        let open_bottom = vec![pts[4], pts[5], pts[0], pts[1], pts[2], pts[3]];
         if is_active {
-            let pts = crate::ui::theme::top_chamfered_points(rect, c.chamfer_tab_active_px);
             ui.painter().set(
                 bg_idx,
                 egui::Shape::Vec(vec![
                     egui::Shape::convex_polygon(pts.to_vec(), fill, egui::Stroke::NONE),
-                    egui::Shape::closed_line(pts.to_vec(), egui::Stroke::new(1.0, stroke_col)),
+                    egui::Shape::line(open_bottom, egui::Stroke::new(1.0, stroke_col)),
                     egui::Shape::line_segment(
                         [pts[0], pts[1]],
                         egui::Stroke::new(2.0, stroke_override.unwrap_or(tab_top_edge)),
@@ -161,8 +162,13 @@ pub fn render_tab_chip_frame(
                 ]),
             );
         } else {
-            ui.painter()
-                .set(bg_idx, egui::Shape::rect_filled(rect, 0.0, fill));
+            ui.painter().set(
+                bg_idx,
+                egui::Shape::Vec(vec![
+                    egui::Shape::convex_polygon(pts.to_vec(), fill, egui::Stroke::NONE),
+                    egui::Shape::line(open_bottom, egui::Stroke::new(1.0, c.line_control)),
+                ]),
+            );
         }
         return;
     }
