@@ -17,34 +17,17 @@ pub fn concentric_inner_inset(c: &ResolvedCitadel) -> f32 {
 /// active interlocking tab contour, and horizontal tab baseline.
 #[inline]
 pub fn bastion_inner_gold(c: &ResolvedCitadel) -> egui::Color32 {
-    if c.is_dark {
-        let slate_blue = lerp_color(c.line_inner_wall, c.decor_blue_line, 0.70);
-        lerp_color(slate_blue, c.line_gold_primary, 0.26)
-    } else {
-        c.line_inner_wall
-    }
+    let slate_blue = lerp_color(c.line_inner_wall, c.decor_blue_line, 0.70);
+    lerp_color(slate_blue, c.line_gold_primary, 0.26)
 }
 
-/// Builds the selected file row wash with an antique-gold border (Dark) or ice-cyan wash
-/// with tech amber-gold edge (Light / **Alabaster Citadel**).
+/// Builds the selected file row wash with an antique-gold border and bright gold left edge.
 pub fn active_file_row_shape(rect: egui::Rect, c: &ResolvedCitadel) -> egui::Shape {
-    let (left_col, right_col, border_col, edge_col) = if c.is_dark {
-        let gold = c.line_gold_primary;
-        (
-            egui::Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 46),
-            egui::Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 10),
-            egui::Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 145),
-            c.line_gold_bright,
-        )
-    } else {
-        let fill = c.decor_blue_fill;
-        (
-            egui::Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 230),
-            egui::Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 90),
-            c.line_gold_primary,
-            c.accent_warm,
-        )
-    };
+    let gold = c.line_gold_primary;
+    let left_col = egui::Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 46);
+    let right_col = egui::Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 10);
+    let border_col = egui::Color32::from_rgba_unmultiplied(gold.r(), gold.g(), gold.b(), 145);
+    let edge_col = c.line_gold_bright;
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), left_col);
     mesh.colored_vertex(rect.right_top(), right_col);
@@ -153,11 +136,7 @@ pub fn paint_concentric_moat_frame(
 
     if inner_rect.is_positive() {
         let mid_col = bastion_inner_gold(c);
-        let corner_gold = if c.is_dark {
-            lerp_color(c.line_gold_primary, c.line_gold_bright, 0.45)
-        } else {
-            c.accent_warm
-        };
+        let corner_gold = lerp_color(c.line_gold_primary, c.line_gold_bright, 0.45);
         let corner_len = (inner_rect.width().min(inner_rect.height()) * 0.12).clamp(24.0, 56.0);
         paint_corner_gradient_rect(
             painter,
@@ -229,38 +208,22 @@ pub fn paint_panel_tab_baseline(
     );
 }
 
-/// Background fill for the code editor section below the tab baseline:
-/// - **Gilded Bastion Dark:** recessed `input_bg` (`#0D0C13`).
-/// - **Alabaster Citadel:** recessed subtle blush-white (`#FCF6F9`).
+/// Recessed background fill for the code editor section below the tab baseline (`#0D0C13`).
 #[inline]
 pub fn editor_surface_bg(c: &ResolvedCitadel) -> egui::Color32 {
-    if c.is_dark {
-        c.input_bg
-    } else {
-        egui::Color32::from_rgb(0xFC, 0xF6, 0xF9)
-    }
+    c.input_bg
 }
 
-/// Active cursor-line band inside code editors:
-/// - **Gilded Bastion Dark:** soft lifted slate (`lerp_color(input_bg, line_inner_wall, 0.42)`).
-/// - **Alabaster Citadel:** soft blush-pink (`#F4E3EC`), clearly distinct from `#FCF6F9` and blue selection.
+/// Active cursor-line band inside code editors (`lerp_color(input_bg, line_inner_wall, 0.42)`).
 #[inline]
 pub fn editor_active_line_bg(c: &ResolvedCitadel) -> egui::Color32 {
-    if c.is_dark {
-        lerp_color(c.input_bg, c.line_inner_wall, 0.42)
-    } else {
-        egui::Color32::from_rgb(0xF4, 0xE3, 0xEC)
-    }
+    lerp_color(c.input_bg, c.line_inner_wall, 0.42)
 }
 
-/// Brightened (Dark) or darkened (Light) line-number color for the active cursor line.
+/// Brightened line-number color for the active cursor line.
 #[inline]
 pub fn editor_active_gutter_color(c: &ResolvedCitadel) -> egui::Color32 {
-    if c.is_dark {
-        lerp_color(c.text_muted, c.text_primary, 0.55)
-    } else {
-        lerp_color(c.text_secondary, c.text_primary, 0.55)
-    }
+    lerp_color(c.text_muted, c.text_primary, 0.55)
 }
 
 /// Paints the central pane vertical gradient (`citadel_grad`) across the whole pane,
@@ -326,11 +289,7 @@ pub fn paint_interlocking_tab(
         c.sidebar_grad[1]
     };
     let inner_gold = bastion_inner_gold(c);
-    let tab_top_edge = if c.is_dark {
-        lerp_color(inner_gold, c.line_gold_primary, 0.45)
-    } else {
-        c.line_gold_bright
-    };
+    let tab_top_edge = lerp_color(inner_gold, c.line_gold_primary, 0.45);
     let stroke_col = stroke_override.unwrap_or(if is_active {
         inner_gold
     } else {
@@ -409,15 +368,10 @@ pub fn paint_interlocking_tab(
     }
 }
 
-/// Paints the blended antique-gold (Dark) or electric-cyan (Light) top accent bar above the
-/// active frameless right-panel tab.
+/// Paints the blended antique-gold top accent bar above the active frameless right-panel tab.
 pub fn paint_right_tab_accent(painter: &egui::Painter, btn_rect: egui::Rect, c: &ResolvedCitadel) {
     let r = btn_rect.expand2(egui::vec2(2.0, 1.0));
-    let tab_top_edge = if c.is_dark {
-        lerp_color(c.sidebar_grad[0], c.line_gold_primary, 0.45)
-    } else {
-        c.line_gold_bright
-    };
+    let tab_top_edge = lerp_color(c.sidebar_grad[0], c.line_gold_primary, 0.45);
     painter.line_segment(
         [
             egui::pos2(r.left(), r.top()),

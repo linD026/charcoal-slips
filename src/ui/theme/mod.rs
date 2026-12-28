@@ -17,11 +17,276 @@
 //! `theme::popups`, `theme::apply_visuals`, `theme::DecorSlot`) rather than directly
 //! referencing a specific theme module such as [`bastion`].
 
+pub mod alabaster;
 pub mod bastion;
 
-// Generic theme facade re-exports backed by the active dark theme pack (`bastion`).
+// Generic theme facade re-exports shared across dark (`bastion`) and light (`alabaster`) packs.
 pub use bastion::{DecorSlot, ResolvedCitadel, apply_visuals, paint_vertical_gradient};
-pub use bastion::{chat, controls, panels, popups, toolbar, windows};
+pub use bastion::{controls, popups, toolbar, windows};
+
+/// Unified panel boundary, interlocking tab, and editor surface interface.
+///
+/// Dispatches cleanly between **Gilded Bastion Dark** (`bastion::panels`) and
+/// **Alabaster Citadel** (`alabaster::panels`) based on `ResolvedCitadel::is_dark`.
+pub mod panels {
+    use super::{ResolvedCitadel, alabaster, bastion};
+    use eframe::egui;
+
+    pub fn active_file_row_shape(rect: egui::Rect, c: &ResolvedCitadel) -> egui::Shape {
+        if c.is_dark {
+            bastion::panels::active_file_row_shape(rect, c)
+        } else {
+            alabaster::panels::active_file_row_shape(rect, c)
+        }
+    }
+
+    pub fn paint_concentric_moat_frame(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+        outer_cut: f32,
+    ) {
+        if c.is_dark {
+            bastion::panels::paint_concentric_moat_frame(painter, rect, c, outer_cut);
+        } else {
+            alabaster::panels::paint_concentric_moat_frame(painter, rect, c, outer_cut);
+        }
+    }
+
+    pub fn paint_panel_backdrop(
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+        concentric_frame: bool,
+    ) {
+        if c.is_dark {
+            bastion::panels::paint_panel_backdrop(ctx, painter, rect, c, concentric_frame);
+        } else {
+            alabaster::panels::paint_panel_backdrop(ctx, painter, rect, c, concentric_frame);
+        }
+    }
+
+    pub fn paint_panel_tab_baseline(
+        painter: &egui::Painter,
+        slot: egui::layers::ShapeIdx,
+        visual_rect: egui::Rect,
+        y: f32,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::panels::paint_panel_tab_baseline(painter, slot, visual_rect, y, c);
+        } else {
+            alabaster::panels::paint_panel_tab_baseline(painter, slot, visual_rect, y, c);
+        }
+    }
+
+    #[inline]
+    pub fn editor_active_line_bg(c: &ResolvedCitadel) -> egui::Color32 {
+        if c.is_dark {
+            bastion::panels::editor_active_line_bg(c)
+        } else {
+            alabaster::panels::editor_active_line_bg()
+        }
+    }
+
+    #[inline]
+    pub fn editor_active_gutter_color(c: &ResolvedCitadel) -> egui::Color32 {
+        if c.is_dark {
+            bastion::panels::editor_active_gutter_color(c)
+        } else {
+            alabaster::panels::editor_active_gutter_color(c)
+        }
+    }
+
+    pub fn paint_central_backdrop(
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::panels::paint_central_backdrop(ctx, painter, rect, c);
+        } else {
+            alabaster::panels::paint_central_backdrop(ctx, painter, rect, c);
+        }
+    }
+
+    pub fn paint_editor_surface_backdrop(
+        ctx: &egui::Context,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::panels::paint_editor_surface_backdrop(ctx, painter, rect, c);
+        } else {
+            alabaster::panels::paint_editor_surface_backdrop(ctx, painter, rect, c);
+        }
+    }
+
+    pub fn paint_central_tab_bar_baseline(
+        painter: &egui::Painter,
+        slot: egui::layers::ShapeIdx,
+        bar_rect: egui::Rect,
+        y: f32,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::panels::paint_central_tab_bar_baseline(painter, slot, bar_rect, y, c);
+        } else {
+            alabaster::panels::paint_central_tab_bar_baseline(painter, slot, bar_rect, y, c);
+        }
+    }
+
+    pub fn paint_interlocking_tab(
+        painter: &egui::Painter,
+        bg_idx: egui::layers::ShapeIdx,
+        rect: egui::Rect,
+        is_active: bool,
+        stroke_override: Option<egui::Color32>,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::panels::paint_interlocking_tab(
+                painter,
+                bg_idx,
+                rect,
+                is_active,
+                stroke_override,
+                c,
+            );
+        } else {
+            alabaster::panels::paint_interlocking_tab(
+                painter,
+                bg_idx,
+                rect,
+                is_active,
+                stroke_override,
+                c,
+            );
+        }
+    }
+
+    pub fn paint_right_tab_accent(
+        painter: &egui::Painter,
+        btn_rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::panels::paint_right_tab_accent(painter, btn_rect, c);
+        } else {
+            alabaster::panels::paint_right_tab_accent(painter, btn_rect, c);
+        }
+    }
+}
+
+/// Unified AI Chat backdrop, cards, dividers, quick-action chips, and composer chrome.
+///
+/// Dispatches cleanly between **Gilded Bastion Dark** (`bastion::chat`) and
+/// **Alabaster Citadel** (`alabaster::chat`) based on `ResolvedCitadel::is_dark`.
+pub mod chat {
+    use super::{ResolvedCitadel, alabaster, bastion};
+    use eframe::egui;
+
+    pub fn paint_chat_backdrop(ui: &egui::Ui, rect: egui::Rect, c: &ResolvedCitadel) {
+        if c.is_dark {
+            bastion::chat::paint_chat_backdrop(ui, rect, c);
+        } else {
+            alabaster::chat::paint_chat_backdrop(ui, rect, c);
+        }
+    }
+
+    pub fn chat_card_shape(
+        rect: egui::Rect,
+        fill: egui::Color32,
+        border: egui::Color32,
+        c: &ResolvedCitadel,
+    ) -> egui::Shape {
+        if c.is_dark {
+            bastion::chat::chat_card_shape(rect, fill, border, c)
+        } else {
+            alabaster::chat::chat_card_shape(rect, fill, border, c)
+        }
+    }
+
+    pub fn paint_filigree_divider(ui: &mut egui::Ui, label: &str, c: &ResolvedCitadel) {
+        if c.is_dark {
+            bastion::chat::paint_filigree_divider(ui, label, c);
+        } else {
+            alabaster::chat::paint_filigree_divider(ui, label, c);
+        }
+    }
+
+    pub fn paint_chat_section_boundary(ui: &mut egui::Ui, c: &ResolvedCitadel) {
+        if c.is_dark {
+            bastion::chat::paint_chat_section_boundary(ui, c);
+        } else {
+            alabaster::chat::paint_chat_section_boundary(ui, c);
+        }
+    }
+
+    /// Paints the composer status trace on the quick-action row for themes that place status
+    /// above the composer box (**Alabaster Citadel**). No-op under **Gilded Bastion Dark**,
+    /// which renders status on the centered top filigree plaque inside `paint_composer_frame()`.
+    pub fn paint_composer_status_trace(
+        ui: &mut egui::Ui,
+        badge_text: &str,
+        badge_color: egui::Color32,
+        c: &ResolvedCitadel,
+    ) {
+        if !c.is_dark {
+            alabaster::chat::paint_composer_status_trace(ui, badge_text, badge_color);
+        }
+    }
+
+    pub fn paint_composer_frame(
+        painter: &egui::Painter,
+        slot: egui::layers::ShapeIdx,
+        rect: egui::Rect,
+        badge_text: &str,
+        badge_color: egui::Color32,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::chat::paint_composer_frame(painter, slot, rect, badge_text, badge_color, c);
+        } else {
+            alabaster::chat::paint_composer_frame(painter, slot, rect, c);
+        }
+    }
+
+    pub fn crimson_chip_button(
+        ui: &mut egui::Ui,
+        text: &str,
+        enabled: bool,
+        citadel: Option<&ResolvedCitadel>,
+    ) -> egui::Response {
+        match citadel {
+            Some(c) if !c.is_dark => alabaster::chat::quick_action_chip(ui, text, enabled, c),
+            other => bastion::chat::crimson_chip_button(ui, text, enabled, other),
+        }
+    }
+
+    pub fn paint_footer_strip_divider(ui: &mut egui::Ui, c: &ResolvedCitadel) {
+        if c.is_dark {
+            bastion::chat::paint_footer_strip_divider(ui, c);
+        } else {
+            alabaster::chat::paint_footer_strip_divider(ui, c);
+        }
+    }
+
+    pub fn paint_right_tab_flourish(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::chat::paint_right_tab_flourish(painter, rect, c);
+        } else {
+            alabaster::chat::paint_right_tab_flourish(painter, rect, c);
+        }
+    }
+}
 
 use crate::CCslipsApp;
 use crate::config::{CitadelTheme, parse_hex};

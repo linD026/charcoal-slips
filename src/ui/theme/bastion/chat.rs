@@ -137,16 +137,12 @@ pub fn chat_card_shape(
         ));
     }
 
-    let corner_col = if c.is_dark {
-        egui::Color32::from_rgba_unmultiplied(
-            c.line_gold_bright.r(),
-            c.line_gold_bright.g(),
-            c.line_gold_bright.b(),
-            180,
-        )
-    } else {
-        c.accent_warm
-    };
+    let corner_col = egui::Color32::from_rgba_unmultiplied(
+        c.line_gold_bright.r(),
+        c.line_gold_bright.g(),
+        c.line_gold_bright.b(),
+        180,
+    );
     push_corner_brackets(
         &mut shapes,
         rect,
@@ -188,11 +184,7 @@ fn push_filigree_plaque(
     ));
 
     let pip_r = 3.2;
-    let pip_col = if c.is_dark {
-        c.line_gold_bright
-    } else {
-        c.accent_warm
-    };
+    let pip_col = c.line_gold_bright;
     push_diamond_pip(
         shapes,
         egui::pos2(plaque_rect.left() + 9.0, center.y),
@@ -228,11 +220,7 @@ pub fn paint_filigree_divider(ui: &mut egui::Ui, label: &str, c: &ResolvedCitade
 
     // Measure plaque first via a temporary Vec so horizontal hairlines stop flush at its edges.
     let mut plaque_shapes = Vec::new();
-    let divider_text_col = if c.is_dark {
-        c.line_gold_bright
-    } else {
-        c.text_secondary
-    };
+    let divider_text_col = c.line_gold_bright;
     let plaque_w = push_filigree_plaque(
         &mut plaque_shapes,
         ui.painter(),
@@ -388,17 +376,12 @@ pub fn paint_composer_frame(
         ));
     }
 
-    let composer_corner = if c.is_dark {
-        c.line_gold_bright
-    } else {
-        c.accent_warm
-    };
     push_corner_brackets(
         &mut shapes,
         box_rect,
         cut,
         8.0,
-        egui::Stroke::new(1.25, composer_corner),
+        egui::Stroke::new(1.25, c.line_gold_bright),
     );
 
     let ribbon_center = egui::pos2(box_rect.center().x, box_rect.top());
@@ -462,7 +445,7 @@ pub fn crimson_chip_button(
                 c.line_control,
                 c.text_muted,
             )
-        } else if c.is_dark {
+        } else {
             let (t, b) = if resp.is_pointer_button_down_on() {
                 (c.button_primary_grad[1], c.button_primary_grad[1])
             } else if resp.hovered() {
@@ -479,21 +462,6 @@ pub fn crimson_chip_button(
                 lerp_color(c.line_gold_dim, c.line_gold_primary, 0.72)
             };
             (t, b, s, c.line_gold_bright)
-        } else {
-            // Alabaster Citadel: pale ice-cyan bordered quick-action chips with cyan diamond pip.
-            let fill = if resp.is_pointer_button_down_on() {
-                c.decor_blue_fill
-            } else if resp.hovered() {
-                egui::Color32::from_rgb(0xE0, 0xF1, 0xFF)
-            } else {
-                egui::Color32::from_rgb(0xEE, 0xF6, 0xFF)
-            };
-            let s = if resp.hovered() {
-                c.line_gold_bright
-            } else {
-                c.line_gold_primary
-            };
-            (fill, fill, s, c.line_gold_bright)
         };
         ui.painter().add(chamfered_gradient_shape(
             rect,

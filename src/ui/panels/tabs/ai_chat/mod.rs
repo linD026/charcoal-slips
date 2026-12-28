@@ -724,35 +724,53 @@ impl CCslipsApp {
     ) -> bool {
         ui.add_space(4.0);
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            if let Some(sel) = attached_sel {
-                let char_count = sel.text.chars().count();
-                egui::Frame::none()
-                    .fill(ui.visuals().faint_bg_color)
-                    .rounding(4.0)
-                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "📎 {} ({} chars)",
-                                    sel.line_label(),
-                                    char_count
-                                ))
-                                .color(palette.info),
-                            );
-                            if ui
-                                .small_button("×")
-                                .on_hover_text("Detach selection from next Chat message")
-                                .clicked()
-                            {
-                                self.chat.dismissed_selection = Some((sel.start_idx, sel.end_idx));
-                            }
-                        });
-                    });
+        let badge = palette.citadel.map(|c| {
+            if self.chat.is_generating {
+                ("STREAMING...", c.decor_blue_accent)
+            } else if attached_sel.is_some() {
+                (
+                    "SELECTION ATTACHED",
+                    if c.is_dark {
+                        c.line_gold_bright
+                    } else {
+                        c.accent_warm
+                    },
+                )
+            } else {
+                ("READY", c.accent_success)
             }
+        });
 
+        if let Some(sel) = attached_sel {
+            let char_count = sel.text.chars().count();
+            egui::Frame::none()
+                .fill(ui.visuals().faint_bg_color)
+                .rounding(4.0)
+                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "📎 {} ({} chars)",
+                                sel.line_label(),
+                                char_count
+                            ))
+                            .color(palette.info),
+                        );
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Detach selection from next Chat message")
+                            .clicked()
+                        {
+                            self.chat.dismissed_selection = Some((sel.start_idx, sel.end_idx));
+                        }
+                    });
+                });
+            ui.add_space(2.0);
+        }
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             for tool in chip_tools() {
                 let has_focused_file = self.focused_editor_refs().0.is_some();
                 let can_run =
@@ -810,22 +828,30 @@ impl CCslipsApp {
                     ui.ctx().clone(),
                 );
             }
+
+            if let (Some(c), Some((badge_text, badge_color))) = (palette.citadel, badge) {
+                crate::ui::theme::chat::paint_composer_status_trace(
+                    ui,
+                    badge_text,
+                    badge_color,
+                    &c,
+                );
+            }
         });
 
         ui.add_space(4.0);
 
         let mut enter_send = false;
         let bg_slot = palette.citadel.map(|_| ui.painter().add(egui::Shape::Noop));
-        let box_margin = if palette.citadel.is_some() {
-            // Extra top inset leaves clean room for the centered top filigree status ribbon.
-            egui::Margin {
+        let box_margin = match palette.citadel {
+            Some(c) if c.is_dark => egui::Margin {
                 left: 8.0,
                 right: 8.0,
                 top: 15.0,
                 bottom: 8.0,
-            }
-        } else {
-            egui::Margin::ZERO
+            },
+            Some(_) => egui::Margin::same(8.0),
+            None => egui::Margin::ZERO,
         };
         let box_resp = egui::Frame::none()
             .inner_margin(box_margin)
@@ -852,21 +878,9 @@ impl CCslipsApp {
                     });
             })
             .response;
-        if let (Some(c), Some(slot)) = (palette.citadel, bg_slot) {
-            let (badge_text, badge_color) = if self.chat.is_generating {
-                ("STREAMING...", c.decor_blue_accent)
-            } else if attached_sel.is_some() {
-                (
-                    "SELECTION ATTACHED",
-                    if c.is_dark {
-                        c.line_gold_bright
-                    } else {
-                        c.accent_warm
-                    },
-                )
-            } else {
-                ("READY", c.accent_success)
-            };
+        if let (Some(c), Some(slot), Some((badge_text, badge_color))) =
+            (palette.citadel, bg_slot, badge)
+        {
             crate::ui::theme::chat::paint_composer_frame(
                 ui.painter(),
                 slot,

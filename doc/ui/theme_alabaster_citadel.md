@@ -1,6 +1,6 @@
 # Alabaster Citadel Light Theme (`src/ui/theme/alabaster/`, `src/config.rs`)
 
-**Alabaster Citadel** is the built-in cyber-geometric light theme for **Charcoal Slips (`ccslips`)**, sharing the standardized 8-slot `figs/*.png` contract and procedural painter engine with **Gilded Bastion Dark** (`src/ui/theme/bastion/`) via `ResolvedCitadel::is_dark`.
+**Alabaster Citadel** is the built-in cyber-geometric light theme for **Charcoal Slips (`ccslips`)**. Its panel boundaries, interlocking cyan tabs, and AI Chat chrome live separately under `src/ui/theme/alabaster/{mod,panels,chat}.rs`, dispatched through the unified `crate::ui::theme::{panels,chat}` facade in `src/ui/theme/mod.rs` while sharing `ResolvedCitadel`, `ThemeAssets`, the 8-slot `figs/*.png` contract, and unchanged `controls`/`toolbar`/`windows`/`popups` painters with **Gilded Bastion Dark** (`src/ui/theme/bastion/`).
 
 When `ui.dark_mode` is `false` (including legacy configs where `light_theme.citadel` is `null`), `UiPalette::from_app()` and `src/main.rs` automatically apply `CitadelTheme::alabaster_citadel()`.
 
@@ -35,11 +35,16 @@ When `ui.dark_mode` is `false` (including legacy configs where `light_theme.cita
 - **Search:** `match_bg: #C68B2C33`, `current_match_bg: #3B8BB852`.
 - **Markdown Preview:** `#1A2433` body, `#1F4E79` headings/math/table headers, `#233E63` bold, `#8C6A3A` bullets/H1 rule, `#5A7A9A` nested bullets, `#3D6085` quote accents, `#1C6E58` inline code, `#F1F6FC` code blocks, `#E6EFFA` table headers, and scoped translucent drag-selection `rgba(0x3D, 0x60, 0x85, 0x70)` (keeping dark ink crisp under `egui::Label`'s on-top `linear_multiply(0.5)`).
 
-## 3. Shared Chrome & AI Chat Parity
+## 3. Decoupled Light Chrome & AI Chat Layout
 
-- Reuses `src/ui/theme/bastion/{controls,panels,chat,toolbar,windows,popups}.rs` with zero duplicated geometry code (`is_dark == false`).
-- **Interlocking 45° chamfered tabs** with slate-cerulean `#3B8BB8` top edge.
-- **AI Chat:** drops all placeholder HUD text & fake chips; mirrors Bastion's decoupled layout (`Grammar` / `Compress` rendered as pale ice-cyan `#EEF6FF` bordered chips with `#3B8BB8` `✦` diamond pips, fortified prompt box with live top status ribbon, Row 1 `[Ollama/OpenAI | Model | Refresh | Think: | Send]`, Row 2 `[PMM | Clear | Tools | Memory]`).
+- Panel walls, tabs, and AI Chat chrome live in `src/ui/theme/alabaster/{mod,panels,chat}.rs` (no shared drawing code with `bastion/{panels,chat}.rs`); `controls`, `toolbar`, `windows`, and `popups` remain shared via `src/ui/theme/mod.rs`.
+- **Editor & General Panel Boundaries:** lighter ice-blue (`#9BD7F0`) 45°-chamfered outer rim + solid vivid cyan (`#00B8F5`) inner 90° wall, solid cyan interlocking active tab contour, and solid cyan horizontal tab baseline (no amber corners on the editor baseline, no extra tab-bar ticks). Keeps `#FCF6F9` interior and blush-pink `#F4E3EC` active cursor line. Sidebars and floating modals keep their existing framing.
+- **AI Chat Chrome:**
+  - Straight steel-cyan (`#86BBD8`) horizontal boundary above the composer, subtle left/right stepped vertical tech-rail accents, and nested cyan/amber lower-corner canvas brackets.
+  - Quick-action row: clean slightly rounded white `Grammar` / `Compress` buttons (`#9BBAD1` border, no diamond pips) + right-aligned stepped cyan/amber circuit trace showing real live status (`READY` / `STREAMING...` / `SELECTION ATTACHED`) in dark slate-blue `#2E4A66` with semantic-colored leading pip/ticks (shrinks/hides trace tail first on narrow widths).
+  - Composer box & message cards: sharp 90° rectangles with `#86BBD8` perimeter and nested 90° cyan corner brackets (composer uses `#FFFFFF` fill and symmetric `8px` padding with no top plaque).
+  - Dividers (`TURN X · N token`, `CONVERSATION`, footer strip): clean `#86BBD8` rules with sharp rectangular label tags (`#F4F8FD`) and tiny cyan/amber micro-ticks.
+  - Bottom controls keep Row 1 `[Ollama/OpenAI | Model | Refresh | Think: | Send]` and Row 2 `[PMM | Clear | Tools | Memory]`.
 - **Toolbar Toggle:** displays `☀ Alabaster` / `🌙 Bastion`.
 
 ## 4. Standardized Decorative PNG Assets (`src/ui/theme/alabaster/figs/`)
