@@ -135,19 +135,19 @@ impl UiPalette {
                     table_stripe_bg: egui::Color32::from_rgb(0x13, 0x12, 0x1B),
                 }
             } else {
-                // Crisp high-contrast Markdown preview tokens for **Alabaster Citadel**.
+                // Calm, low-glare editorial Markdown tokens for **Alabaster Citadel**.
                 MarkdownStyle {
                     font_size,
                     body: c.text_primary,
                     muted: c.text_secondary,
                     h1: c.text_primary,
-                    heading: egui::Color32::from_rgb(0x00, 0x77, 0xCC),
-                    bold: egui::Color32::from_rgb(0x1B, 0x66, 0xE0),
-                    accent: c.accent_warm,
-                    nested_accent: c.decor_blue_line,
-                    quote_accent: c.decor_blue_accent,
-                    quote_bg: egui::Color32::from_rgba_unmultiplied(0x00, 0xB8, 0xF5, 18),
-                    code_fg: c.accent_success,
+                    heading: egui::Color32::from_rgb(0x1F, 0x4E, 0x79),
+                    bold: egui::Color32::from_rgb(0x23, 0x3E, 0x63),
+                    accent: egui::Color32::from_rgb(0x8C, 0x6A, 0x3A),
+                    nested_accent: egui::Color32::from_rgb(0x5A, 0x7A, 0x9A),
+                    quote_accent: egui::Color32::from_rgb(0x3D, 0x60, 0x85),
+                    quote_bg: egui::Color32::from_rgba_unmultiplied(0x5A, 0x7A, 0x9A, 16),
+                    code_fg: egui::Color32::from_rgb(0x1C, 0x6E, 0x58),
                     code_bg: c.input_bg,
                     block_bg: c.input_bg,
                     border: c.line_inner_wall,

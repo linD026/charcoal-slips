@@ -15,15 +15,15 @@ When `ui.dark_mode` is `false` (including legacy configs where `light_theme.cita
 | Surfaces | `citadel_gradient` | `["#FFFFFF", "#F7FAFE"]` | Core pane headers, PDF & Markdown tabs |
 | Surfaces | `keep_modal_gradient` | `["#FFFFFF", "#F2F7FD"]` | Elevated floating modals (`Settings`, `Tools`, etc.) |
 | Editor | `editor_surface_bg()` | `#FCF6F9` | Subtle blush-white recessed code editor section below tab baseline |
-| Editor | `editor_active_line_bg()` | `#EAF2FF` | Cool blue-white full-width wrapped cursor line |
+| Editor | `editor_active_line_bg()` | `#F4E3EC` | Soft blush-pink full-width wrapped cursor line |
 | Borders | `line_gold_primary` | `#7FA6D6` | Steel-blue outer concentric wall & secondary accents |
 | Borders | `line_inner_wall` | `#C5D8EE` | Pale-blue inner concentric wall & baselines |
-| Borders | `line_gold_bright` | `#00B8F5` | Electric cyan active tab top ridge & highlights |
+| Borders | `line_gold_bright` | `#3B8BB8` | Slate-cerulean active tab top ridge & highlights |
 | Borders | `line_gold_dim` | `#9BB8DA` | Soft steel-blue button & divider hairlines |
 | Borders | `line_control` | `#C0D3E8` | Inactive controls & tab outlines |
-| Accents | `button_primary_gradient` | `["#00B8F5", "#1B66E0"]` | Cyan-to-cobalt CTAs (`Build`, `Save & Apply`, `Send`) with white text & `#F5A623` rim |
-| Accents | `accent_warm` | `#F5A623` | Tech amber-gold corner joins, active file left edge, diamond pips |
-| Accents | `decor_blue_accent` / `decor_blue_fill` | `#1B66E0` / `#D2E6FF` | Deep cobalt text accents, selection fill, active file wash |
+| Accents | `button_primary_gradient` | `["#00B8F5", "#1B66E0"]` | Cyan-to-cobalt CTAs (`Build`, `Save & Apply`, `Send`) with white text & `#C68B2C` rim |
+| Accents | `accent_warm` | `#C68B2C` | Muted brass corner joins, active file left edge, diamond pips |
+| Accents | `decor_blue_accent` / `decor_blue_fill` | `#2D68B8` / `#D2E6FF` | Soft cobalt text accents, selection fill, active file wash |
 | Accents | `accent_success` / `accent_success_bg` | `#14A875` / `#DFF7F0` | Verdigris mint `Done` badge and LaTeX comments |
 | Accents | `accent_crimson` | `#B0364C` | Centered Venetian crimson trapezoid modal crest |
 | Text | `text_primary` / `text_secondary` / `text_muted` | `#1A2433` / `#50657E` / `#8497B0` | Carbon navy prose, steel-blue labels, slate line numbers |
@@ -31,15 +31,15 @@ When `ui.dark_mode` is `false` (including legacy configs where `light_theme.cita
 
 ## 2. Syntax, Search, Terminal & Markdown
 
-- **LaTeX Syntax:** `normal: #1A2433`, `command: #0077CC`, `comment: #14A875`, `bracket: #B0364C`, `math: #D97706`, `label: #4A5BD1`, `editor_selection_bg: #00B8F529`.
-- **Search:** `match_bg: #F5A62340`, `current_match_bg: #00B8F566`.
-- **Markdown Preview:** `#1A2433` body, `#0077CC` headings, `#1B66E0` bold & quotes, `#F5A623` H1 rule, `#14A875` inline code, `#F1F6FC` code blocks, `#E6EFFA` table headers.
+- **LaTeX Syntax:** `normal: #1A2433`, `command: #0077CC`, `comment: #14A875`, `bracket: #B0364C`, `math: #D97706`, `label: #4A5BD1`, `editor_selection_bg: #3B8BB82E`.
+- **Search:** `match_bg: #C68B2C33`, `current_match_bg: #3B8BB852`.
+- **Markdown Preview:** `#1A2433` body, `#1F4E79` headings/math/table headers, `#233E63` bold, `#8C6A3A` bullets/H1 rule, `#5A7A9A` nested bullets, `#3D6085` quote accents, `#1C6E58` inline code, `#F1F6FC` code blocks, `#E6EFFA` table headers, and scoped translucent drag-selection `rgba(0x3D, 0x60, 0x85, 0x70)` (keeping dark ink crisp under `egui::Label`'s on-top `linear_multiply(0.5)`).
 
 ## 3. Shared Chrome & AI Chat Parity
 
 - Reuses `src/ui/theme/bastion/{controls,panels,chat,toolbar,windows,popups}.rs` with zero duplicated geometry code (`is_dark == false`).
-- **Interlocking 45° chamfered tabs** with electric cyan `#00B8F5` top edge.
-- **AI Chat:** drops all placeholder HUD text & fake chips; mirrors Bastion's decoupled layout (`Grammar` / `Compress` rendered as pale ice-cyan `#EEF6FF` bordered chips with `#00B8F5` `✦` diamond pips, fortified prompt box with live top status ribbon, Row 1 `[Ollama/OpenAI | Model | Refresh | Think: | Send]`, Row 2 `[PMM | Clear | Tools | Memory]`).
+- **Interlocking 45° chamfered tabs** with slate-cerulean `#3B8BB8` top edge.
+- **AI Chat:** drops all placeholder HUD text & fake chips; mirrors Bastion's decoupled layout (`Grammar` / `Compress` rendered as pale ice-cyan `#EEF6FF` bordered chips with `#3B8BB8` `✦` diamond pips, fortified prompt box with live top status ribbon, Row 1 `[Ollama/OpenAI | Model | Refresh | Think: | Send]`, Row 2 `[PMM | Clear | Tools | Memory]`).
 - **Toolbar Toggle:** displays `☀ Alabaster` / `🌙 Bastion`.
 
 ## 4. Standardized Decorative PNG Assets (`src/ui/theme/alabaster/figs/`)

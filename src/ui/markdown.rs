@@ -1065,7 +1065,18 @@ fn paint_task_checkbox(ui: &mut egui::Ui, checked: bool, font_size: f32, style: 
 
 /// Renders Markdown blocks into `ui` using theme colors and proper word wrapping.
 pub fn render_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle) {
+    let prev_sel = ui.visuals().selection.bg_fill;
+    let is_light_surface =
+        (style.code_bg.r() as u16 + style.code_bg.g() as u16 + style.code_bg.b() as u16) > 384;
+    if is_light_surface {
+        // `egui::Label` paints `selection.bg_fill.linear_multiply(0.5)` on top of text;
+        // scope a lower-alpha muted slate-blue tint locally so light-mode drags stay
+        // crisp and legible instead of milky, leaving menus and dark mode untouched.
+        ui.visuals_mut().selection.bg_fill =
+            egui::Color32::from_rgba_unmultiplied(0x3D, 0x60, 0x85, 0x70);
+    }
     render_markdown_inner(ui, text, style, 0);
+    ui.visuals_mut().selection.bg_fill = prev_sel;
 }
 
 fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, quote_depth: usize) {

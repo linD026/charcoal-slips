@@ -243,13 +243,13 @@ pub fn editor_surface_bg(c: &ResolvedCitadel) -> egui::Color32 {
 
 /// Active cursor-line band inside code editors:
 /// - **Gilded Bastion Dark:** soft lifted slate (`lerp_color(input_bg, line_inner_wall, 0.42)`).
-/// - **Alabaster Citadel:** soft cool blue-white (`#EAF2FF`).
+/// - **Alabaster Citadel:** soft blush-pink (`#F4E3EC`), clearly distinct from `#FCF6F9` and blue selection.
 #[inline]
 pub fn editor_active_line_bg(c: &ResolvedCitadel) -> egui::Color32 {
     if c.is_dark {
         lerp_color(c.input_bg, c.line_inner_wall, 0.42)
     } else {
-        egui::Color32::from_rgb(0xEA, 0xF2, 0xFF)
+        egui::Color32::from_rgb(0xF4, 0xE3, 0xEC)
     }
 }
 
