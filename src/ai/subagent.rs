@@ -69,6 +69,11 @@ pub fn run_subagents_fork(
             steps: Vec::new(),
             usage: TokenUsage::from_config(ctx.config),
             raw_messages: Vec::new(),
+            task_id: None,
+            subagent_note_id: None,
+            note_file: None,
+            note_lines: 0,
+            note_bytes: 0,
         };
         let _ = ctx.tx.send(AiEvent::SubagentStarted {
             job_id: ctx.job_id,
@@ -142,6 +147,7 @@ pub fn run_subagents_fork(
 }
 
 /// Formats joined sub-agent outcomes for injection as `[Tool Output: fork_subagents]`.
+#[cfg(test)]
 pub fn format_joined_results(outcomes: &[SubagentOutcome]) -> String {
     let mut blocks = Vec::with_capacity(outcomes.len());
     for out in outcomes {
@@ -156,6 +162,62 @@ pub fn format_joined_results(outcomes: &[SubagentOutcome]) -> String {
             out.output.trim().to_string()
         };
         blocks.push(format!("{}\n{}", header, body));
+    }
+    blocks.join("\n\n")
+}
+
+/// Formats joined sub-agent outcomes using persisted note manifests.
+///
+/// When `force_notes` is `false` and a worker's full output is `<= inline_max_bytes`,
+/// includes the full output inline to avoid an extra round-trip (the note file is still
+/// persisted on disk). Otherwise emits a compact summary manifest directing the main
+/// agent to call `read_subagent_note` selectively.
+pub fn format_joined_results_manifest(
+    task_id: &str,
+    persisted: &[crate::ai::subagent_notes::PersistedSubagentNote],
+    outcomes: &[SubagentOutcome],
+    inline_max_bytes: usize,
+    force_notes: bool,
+) -> String {
+    let mut blocks = Vec::with_capacity(outcomes.len() + 1);
+    blocks.push(format!("[Subagent Wave task_id={}]", task_id));
+    for (idx, out) in outcomes.iter().enumerate() {
+        let note = persisted.get(idx);
+        let sid = note.map(|n| n.subagent_id.as_str()).unwrap_or("S?");
+        let status_label = match out.status {
+            AiStatus::Done => "Done",
+            AiStatus::Failed => "FAILED",
+            AiStatus::Running => "Incomplete",
+        };
+        let raw_body = if out.status == AiStatus::Failed && !out.output.starts_with("[FAILED:") {
+            format!("[FAILED: {}]", out.output.trim())
+        } else {
+            out.output.trim().to_string()
+        };
+        let inline = !force_notes && raw_body.len() <= inline_max_bytes;
+        if inline {
+            if let Some(n) = note {
+                blocks.push(format!(
+                    "[Subagent: {} ({}) | Status: {} | {} lines | {} bytes | saved]\n{}",
+                    sid, out.name, status_label, n.lines, n.bytes, raw_body
+                ));
+            } else {
+                blocks.push(format!(
+                    "[Subagent: {} ({}) | Status: {}]\n{}",
+                    sid, out.name, status_label, raw_body
+                ));
+            }
+        } else if let Some(n) = note {
+            blocks.push(format!(
+                "[Subagent: {} ({}) | Status: {} | {} lines | {} bytes | Summary Only]\nSummary: {}\nCall `read_subagent_note(task_id=\"{}\", subagent_id=\"{}\")` to read full details.",
+                sid, out.name, status_label, n.lines, n.bytes, n.summary, task_id, sid
+            ));
+        } else {
+            blocks.push(format!(
+                "[Subagent: {} ({}) | Status: {}]\n{}",
+                sid, out.name, status_label, raw_body
+            ));
+        }
     }
     blocks.join("\n\n")
 }

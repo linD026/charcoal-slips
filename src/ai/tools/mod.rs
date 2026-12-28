@@ -13,6 +13,7 @@ pub mod list_paras;
 pub mod memory;
 pub mod read_file;
 pub mod report_status;
+pub mod subagent_notes;
 
 use serde_json::Value;
 
@@ -95,6 +96,8 @@ pub fn all_tools() -> &'static [ToolSpec] {
         grammar::GRAMMAR_TOOL,
         fork_subagents::FORK_SUBAGENTS_TOOL,
         report_status::REPORT_STATUS_TOOL,
+        subagent_notes::LIST_SUBAGENT_NOTES_TOOL,
+        subagent_notes::READ_SUBAGENT_NOTE_TOOL,
     ]
 }
 
@@ -115,7 +118,13 @@ pub fn push_unavailable_tools(out: &mut Vec<&str>, has_document: bool, has_works
         out.extend(["list_paras", "grep_para", "grammar"]);
     }
     if !has_workspace {
-        out.extend(["read_file", "list_dir", "memory"]);
+        out.extend([
+            "read_file",
+            "list_dir",
+            "memory",
+            "list_subagent_notes",
+            "read_subagent_note",
+        ]);
     }
 }
 

@@ -18,6 +18,7 @@ pub mod pmm;
 pub mod response;
 pub mod runtime;
 pub mod subagent;
+pub mod subagent_notes;
 pub mod tools;
 
 use crate::ai::endpoints::types::{OllamaMessage, OllamaResponse, ThinkMode};
@@ -320,6 +321,12 @@ pub struct SubagentState {
     pub usage: TokenUsage,
     /// Retained strictly for in-card inspection (`Raw Messages`); never merged into PMM.
     pub raw_messages: Vec<OllamaMessage>,
+    /// Opaque task ID and host-managed note file metadata (for `Open Note` UI button).
+    pub task_id: Option<String>,
+    pub subagent_note_id: Option<String>,
+    pub note_file: Option<PathBuf>,
+    pub note_lines: usize,
+    pub note_bytes: usize,
 }
 
 impl SubagentState {
@@ -393,6 +400,12 @@ pub enum AiEvent {
         output: String,
         usage: Box<TokenUsage>,
         raw_messages: Vec<OllamaMessage>,
+    },
+    /// Emitted after the host persists a wave's note files and updates `META_AGENT_NOTE.md`.
+    SubagentNotesSaved {
+        job_id: u64,
+        task_id: String,
+        notes: Vec<(usize, String, PathBuf, usize, usize)>,
     },
     Finished {
         job_id: u64,

@@ -30,6 +30,7 @@ pub const PLAN_PHASE_WORKFLOW: &str = "Workflow Rules (Plan Phase):\n\
 - For simple direct questions or single-paragraph requests, skip `fork_subagents` and execute directly.\n\
 - Execute one distinct action per step (e.g., first list paragraphs or directory entries, then fetch target IDs/files or call `fork_subagents`).\n\
 - Invoke tools using structured tool/function calls only—never write tool calls as plain text.\n\
+- When a `[Subagent Notes Index]` is attached, you may selectively call `read_subagent_note` (or `list_subagent_notes`) by opaque `task_id` and `subagent_id` to inspect prior sub-agent findings.\n\
 - Do not repeat greetings, summaries, or outputs you already sent in earlier steps; emit only new progress or results.\n\
 - Always finish with a non-empty, user-facing final output/result after all tool calls complete.";
 
@@ -38,7 +39,7 @@ pub const JOIN_PHASE_WORKFLOW: &str = "Workflow Rules (Join & Summary Phase):\n\
 - All forked sub-agents have finished and their outputs are attached under `[Tool Output: fork_subagents]`.\n\
 - Synthesize the sub-agent outputs into one coherent, concise, user-facing final answer.\n\
 - If any sub-agent reports `[FAILED: ...]`, explicitly mention what failed and cover any unaffected results accurately.\n\
-- You may still call read-only follow-up tools across multiple turns if needed to verify cross-paragraph consistency or fill small gaps, but do not call `fork_subagents` again.\n\
+- You may still call read-only follow-up tools (including `read_subagent_note` and `list_subagent_notes` to inspect full sub-agent note files selectively by opaque `task_id` / `subagent_id`) across multiple turns if needed to verify cross-paragraph consistency or fill small gaps, but do not call `fork_subagents` again.\n\
 - Do not repeat raw greetings or duplicate entire sub-agent logs verbatim; merge insights cleanly and preserve LaTeX commands.";
 
 /// Built-in rules governing each isolated stateless worker sub-agent.
@@ -46,7 +47,7 @@ pub const SUBAGENT_RULES: &str = "Sub-Agent Rules:\n\
 - Focus strictly on your assigned task below. Do not greet the user or discuss unrelated parts of the paper.\n\
 - Call `report_status` briefly when starting a major step so the user sees live progress (under 10 words).\n\
 - Invoke tools using structured tool/function calls only—never print pseudo tool calls as text.\n\
-- Finish with a concise, factual, self-contained result that the main agent can merge directly during the Join phase.\n\
+- Finish with a concise, factual, self-contained result that the main agent can merge directly during the Join phase. For non-trivial answers, start with a short `## Summary` section (2-4 lines) before detailed findings.\n\
 - You are a worker sub-agent and cannot spawn further sub-agents.";
 
 /// System prompt for the main agent's `Plan` phase (may execute directly or call `fork_subagents`).

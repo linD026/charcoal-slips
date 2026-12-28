@@ -13,6 +13,7 @@ use crate::ai::tools::grep_para::{
 use crate::ai::tools::list_dir::execute_list_dir;
 use crate::ai::tools::memory::execute_memory;
 use crate::ai::tools::read_file::execute_read_file;
+use crate::ai::tools::subagent_notes::{execute_list_subagent_notes, execute_read_subagent_note};
 use crate::ai::tools::{ToolCaller, find_tool, push_unavailable_tools};
 use crate::ai::{AgentStep, AgentStepKind, RetryNotice, TokenUsage};
 use crate::config::AiConfig;
@@ -100,6 +101,8 @@ pub(crate) struct WorkspaceToolLimits {
     pub read_file_max_bytes: usize,
     pub list_dir_max_entries: usize,
     pub memory_max_bytes: usize,
+    pub subagent_note_read_max_lines: usize,
+    pub subagent_note_read_max_bytes: usize,
 }
 
 impl WorkspaceToolLimits {
@@ -109,6 +112,8 @@ impl WorkspaceToolLimits {
             read_file_max_bytes: config.read_file_max_bytes,
             list_dir_max_entries: config.list_dir_max_entries,
             memory_max_bytes: config.memory_max_bytes,
+            subagent_note_read_max_lines: config.subagent_note_read_max_lines,
+            subagent_note_read_max_bytes: config.subagent_note_read_max_bytes,
         }
     }
 }
@@ -460,6 +465,24 @@ pub(crate) fn execute_common_tool(
         let follow = out.starts_with("[Project Memory")
             && !out.contains("Refused")
             && !out.ends_with("\n(already read above; unchanged)");
+        return (out, follow.then_some(spec.followup_prompt), Vec::new());
+    }
+
+    if spec.name == "list_subagent_notes" {
+        let out = execute_list_subagent_notes(args, workspace.canon_root(), agent_ctx);
+        let follow = !out.contains("(already listed above");
+        return (out, follow.then_some(spec.followup_prompt), Vec::new());
+    }
+
+    if spec.name == "read_subagent_note" {
+        let out = execute_read_subagent_note(
+            args,
+            workspace.canon_root(),
+            ws_limits.subagent_note_read_max_lines,
+            ws_limits.subagent_note_read_max_bytes,
+            agent_ctx,
+        );
+        let follow = out.starts_with("[Subagent Note |") && !out.contains("(already read;");
         return (out, follow.then_some(spec.followup_prompt), Vec::new());
     }
 

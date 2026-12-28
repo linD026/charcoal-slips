@@ -311,6 +311,11 @@ impl eframe::App for CCslipsApp {
                     eprintln!("[AUTO] Failed to save autocomplete DB: {}", err);
                     self.append_log(&format!("[AUTO] Failed to save autocomplete DB: {}", err));
                 }
+                if let Ok(canon_root) = fs::canonicalize(&self.config.build.working_directory)
+                    && let Err(err) = ai::subagent_notes::prune_session_tasks(&canon_root)
+                {
+                    eprintln!("[AI] Failed to prune session sub-agent notes: {}", err);
+                }
             }
         }
 
@@ -534,6 +539,7 @@ impl eframe::App for CCslipsApp {
         // Render Floating Overlays (Always Last!)
         self.render_help_window(ctx);
         self.render_tools_window(ctx);
+        self.render_subagent_notes_window(ctx);
         self.render_context_window(ctx);
         self.render_settings_window(ctx);
         self.render_search_window(ctx);

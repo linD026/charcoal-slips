@@ -168,6 +168,10 @@ pub struct ChatState {
     /// Shared per-`(endpoint, model)` retry cooldown gate across concurrent jobs and sub-agents.
     pub shared_cooldown: Arc<EndpointCooldown>,
     pub show_context_window: bool,
+    /// Opens the Subagent Notes status window (`Notes` button beside `Memory`).
+    pub show_notes_window: bool,
+    /// Toggled by the `Subagent Note` button beside `Compress`; forces summary-only note manifests.
+    pub force_subagent_notes: bool,
     /// Cached estimated token usage so per-frame UI bars avoid re-scanning PMM every frame.
     usage_cache: RefCell<Option<(ContextUsageKey, ContextUsageBreakdown)>>,
     /// Cached `(workspace_root, byte_len, checked_at)` for `.ccslips/AGENT_MEMORY.md`.
@@ -380,6 +384,24 @@ impl ChatState {
                     sub.output = output;
                     sub.usage = *usage;
                     sub.raw_messages = raw_messages;
+                }
+                None
+            }
+            AiEvent::SubagentNotesSaved {
+                job_id,
+                task_id,
+                notes,
+            } => {
+                if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
+                    for (sub_id, sid_label, file_path, lines, bytes) in notes {
+                        if let Some(sub) = entry.subagents.iter_mut().find(|s| s.id == sub_id) {
+                            sub.task_id = Some(task_id.clone());
+                            sub.subagent_note_id = Some(sid_label);
+                            sub.note_file = Some(file_path);
+                            sub.note_lines = lines;
+                            sub.note_bytes = bytes;
+                        }
+                    }
                 }
                 None
             }
@@ -760,6 +782,7 @@ fn spawn_agent_job(
     document_context: Option<(String, usize, usize, bool)>,
     workspace_context: Option<WorkspaceContext>,
     direct_tool_name: Option<String>,
+    force_subagent_notes: bool,
     cooldown: Arc<EndpointCooldown>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
@@ -773,6 +796,7 @@ fn spawn_agent_job(
             document_context,
             workspace_context,
             direct_tool_name,
+            force_subagent_notes,
             cooldown,
             tx,
             egui_ctx,
@@ -805,6 +829,7 @@ pub fn send_chat_message(
         selection,
         document_context,
         workspace_context,
+        chat.force_subagent_notes,
         Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
@@ -846,6 +871,7 @@ pub fn run_tool(
         selection,
         document_context,
         workspace_context,
+        chat.force_subagent_notes,
         Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
@@ -921,6 +947,7 @@ pub fn rerun_entry(
         document_context,
         workspace_context,
         old.tool_name,
+        chat.force_subagent_notes,
         Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
@@ -938,6 +965,7 @@ fn dispatch_request(
     selection: Option<SelectionContext>,
     document_context: Option<(String, usize, usize, bool)>,
     workspace_context: Option<WorkspaceContext>,
+    force_subagent_notes: bool,
     cooldown: Arc<EndpointCooldown>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
@@ -969,6 +997,7 @@ fn dispatch_request(
         document_context,
         workspace_context,
         tool_name,
+        force_subagent_notes,
         cooldown,
         tx,
         egui_ctx,

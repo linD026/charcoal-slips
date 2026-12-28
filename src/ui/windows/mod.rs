@@ -2,6 +2,7 @@ pub mod context;
 pub mod modals;
 pub mod search;
 pub mod settings;
+pub mod subagent_notes;
 pub mod tools;
 
 use eframe::egui;

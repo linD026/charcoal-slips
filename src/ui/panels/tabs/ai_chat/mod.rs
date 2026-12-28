@@ -663,9 +663,29 @@ impl CCslipsApp {
                 if mem_resp.clicked() {
                     open_memory_path = mem_path;
                 }
+                let notes_label = if self.chat.show_notes_window {
+                    "Notes*"
+                } else {
+                    "Notes"
+                };
+                if ui
+                    .add(egui::Button::new(notes_label).small())
+                    .on_hover_text(
+                        "Open Subagent Notes status window (Persistent & Session tasks, #files, size, Pin/Remove).",
+                    )
+                    .clicked()
+                {
+                    self.chat.show_notes_window = !self.chat.show_notes_window;
+                }
             });
             if let Some(path) = open_memory_path {
                 self.open_markdown_in_general(path);
+            }
+            if let Some(note_path) = ui
+                .ctx()
+                .data_mut(|d| d.remove_temp::<std::path::PathBuf>(egui::Id::new("ccslips_open_subagent_note")))
+            {
+                self.open_markdown_in_general(note_path);
             }
         });
 
@@ -678,10 +698,16 @@ impl CCslipsApp {
         send_clicked
     }
 
-    /// Clears chat timeline, PMM memory, and temporary `egui::Context` expand-toggle flags.
+    /// Clears chat timeline, PMM memory, ephemeral session sub-agent notes, and UI toggle flags.
     fn clear_chat_with_ui_flags(&mut self, ctx: &egui::Context) {
         let ids = self.chat.collect_ui_toggle_ids();
         self.chat.clear_all();
+        let wd = self.config.build.working_directory.trim();
+        if !wd.is_empty()
+            && let Ok(canon_root) = std::fs::canonicalize(wd)
+        {
+            let _ = crate::ai::subagent_notes::prune_session_tasks(&canon_root);
+        }
         ctx.data_mut(|d| {
             for id in ids {
                 d.remove_temp::<bool>(id);
@@ -827,6 +853,24 @@ impl CCslipsApp {
                     self.tx_ai.clone(),
                     ui.ctx().clone(),
                 );
+            }
+
+            let note_toggle_label = if self.chat.force_subagent_notes {
+                "Subagent Note: ON"
+            } else {
+                "Subagent Note"
+            };
+            let note_resp = crate::ui::theme::chat::crimson_chip_button(
+                ui,
+                note_toggle_label,
+                true,
+                palette.citadel.as_ref(),
+            )
+            .on_hover_text(
+                "Force sub-agent outputs into summary-only note manifests regardless of size (main agent calls read_subagent_note for details). When off, small outputs <= ai.subagent_note_inline_max_bytes pass inline.",
+            );
+            if note_resp.clicked() {
+                self.chat.force_subagent_notes = !self.chat.force_subagent_notes;
             }
 
             if let (Some(c), Some((badge_text, badge_color))) = (palette.citadel, badge) {

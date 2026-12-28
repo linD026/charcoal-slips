@@ -295,6 +295,26 @@ fn default_ai_memory_max_bytes() -> usize {
     16_384
 }
 
+fn default_ai_subagent_notes_max_tasks() -> usize {
+    5
+}
+
+fn default_ai_subagent_note_inline_max_bytes() -> usize {
+    1200
+}
+
+fn default_ai_subagent_note_read_max_lines() -> usize {
+    120
+}
+
+fn default_ai_subagent_note_read_max_bytes() -> usize {
+    16_384
+}
+
+fn default_ai_subagent_meta_max_bytes() -> usize {
+    4_096
+}
+
 /// Wire protocol used by the configured generative chat endpoint.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -412,6 +432,21 @@ pub struct AiConfig {
     /// Maximum UTF-8 bytes allowed in persistent agent memory (`.ccslips/AGENT_MEMORY.md`).
     #[serde(default = "default_ai_memory_max_bytes")]
     pub memory_max_bytes: usize,
+    /// Maximum number of ephemeral (non-persistent) sub-agent note tasks kept in the session.
+    #[serde(default = "default_ai_subagent_notes_max_tasks")]
+    pub subagent_notes_max_tasks: usize,
+    /// Maximum worker output byte length included inline at Join when `Subagent Note` toggle is off.
+    #[serde(default = "default_ai_subagent_note_inline_max_bytes")]
+    pub subagent_note_inline_max_bytes: usize,
+    /// Maximum lines returned by one `read_subagent_note` call.
+    #[serde(default = "default_ai_subagent_note_read_max_lines")]
+    pub subagent_note_read_max_lines: usize,
+    /// Maximum UTF-8 bytes returned by one `read_subagent_note` call.
+    #[serde(default = "default_ai_subagent_note_read_max_bytes")]
+    pub subagent_note_read_max_bytes: usize,
+    /// Maximum UTF-8 bytes auto-fetched from the sub-agent note meta index into prompts.
+    #[serde(default = "default_ai_subagent_meta_max_bytes")]
+    pub subagent_meta_max_bytes: usize,
 }
 
 /// Default built PDF filename used when `build.pdf_path` is omitted from config JSON.
@@ -939,6 +974,11 @@ impl Default for CCslipsConfig {
                 read_file_max_bytes: default_ai_read_file_max_bytes(),
                 list_dir_max_entries: default_ai_list_dir_max_entries(),
                 memory_max_bytes: default_ai_memory_max_bytes(),
+                subagent_notes_max_tasks: default_ai_subagent_notes_max_tasks(),
+                subagent_note_inline_max_bytes: default_ai_subagent_note_inline_max_bytes(),
+                subagent_note_read_max_lines: default_ai_subagent_note_read_max_lines(),
+                subagent_note_read_max_bytes: default_ai_subagent_note_read_max_bytes(),
+                subagent_meta_max_bytes: default_ai_subagent_meta_max_bytes(),
             },
             build: BuildConfig {
                 command: "make".into(),

@@ -14,7 +14,7 @@ use crate::ai::runtime::{
     SharedDocIndex, SharedWorkspace, WorkspaceContext, WorkspaceToolLimits, agent_char_budget,
     assign_tool_call_ids, execute_common_tool, format_tool_detail, run_inference_turn,
 };
-use crate::ai::subagent::{SubagentForkCtx, format_joined_results, run_subagents_fork};
+use crate::ai::subagent::{SubagentForkCtx, format_joined_results_manifest, run_subagents_fork};
 use crate::ai::tools::fork_subagents::{FORK_SUBAGENTS_TOOL, parse_fork_subagents_arg};
 use crate::ai::tools::{ToolCaller, push_unavailable_tools, tool_schemas_for};
 use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, TokenUsage};
@@ -49,6 +49,8 @@ pub struct AgentRequest {
     /// Name of a tool invoked directly by the user (e.g., `Ctrl+I` / `Grammar` chip),
     /// excluded from the `tools` array to avoid redundant self-calls during reasoning.
     pub direct_tool_name: Option<String>,
+    /// When `true`, forces sub-agent outputs into summary-only note manifests regardless of size.
+    pub force_subagent_notes: bool,
     /// Shared per-`(endpoint, model)` cooldown gate across concurrent jobs and sub-agents.
     pub cooldown: Arc<EndpointCooldown>,
     pub tx: Sender<AiEvent>,
@@ -65,6 +67,7 @@ pub fn run_agent_request(req: AgentRequest) {
         document_context,
         workspace_context,
         direct_tool_name,
+        force_subagent_notes,
         cooldown,
         tx,
         egui_ctx,
@@ -112,6 +115,18 @@ pub fn run_agent_request(req: AgentRequest) {
     };
 
     let max_chars = agent_char_budget(&config);
+    // Auto-fetch compact `[Subagent Notes Index]` from META_AGENT_NOTE.md when available.
+    let effective_user_prompt = if let Some(root) = workspace.canon_root()
+        && let Some(meta_idx) = crate::ai::subagent_notes::render_meta_index_compact(
+            root,
+            config.subagent_meta_max_bytes,
+            config.subagent_notes_max_tasks.max(5),
+        ) {
+        format!("{}\n\n{}", meta_idx, user_prompt)
+    } else {
+        user_prompt
+    };
+    let req_snippet = effective_user_prompt.clone();
     let mut agent_ctx = AgentContext::with_history(
         plan_phase_prompt(
             &config.system_prompt,
@@ -120,7 +135,7 @@ pub fn run_agent_request(req: AgentRequest) {
             has_workspace,
         ),
         &history,
-        user_prompt,
+        effective_user_prompt,
         max_chars,
     );
 
@@ -234,6 +249,8 @@ pub fn run_agent_request(req: AgentRequest) {
                 } else {
                     match parse_fork_subagents_arg(&call.function.arguments, config.max_subagents) {
                         Ok(tasks) => {
+                            let task_roles: Vec<Option<String>> =
+                                tasks.iter().map(|t| t.role.clone()).collect();
                             let outcomes = run_subagents_fork(
                                 tasks,
                                 SubagentForkCtx {
@@ -256,7 +273,53 @@ pub fn run_agent_request(req: AgentRequest) {
                                     .subagent_completion_tokens
                                     .saturating_add(out.usage.completion_tokens);
                             }
-                            let joined = format_joined_results(&outcomes);
+                            let task_id = crate::ai::subagent_notes::generate_task_id(job_id);
+                            let persisted = if let Some(root) = workspace.canon_root() {
+                                let clean_req = req_snippet
+                                    .split_once("\n\n")
+                                    .filter(|(h, _)| h.starts_with("[Subagent Notes Index]"))
+                                    .map_or(req_snippet.as_str(), |(_, rest)| rest);
+                                match crate::ai::subagent_notes::persist_wave_notes(
+                                    root,
+                                    &task_id,
+                                    clean_req,
+                                    &outcomes,
+                                    &task_roles,
+                                    config.subagent_notes_max_tasks,
+                                ) {
+                                    Ok(notes) => {
+                                        let event_notes = notes
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(i, n)| {
+                                                (
+                                                    i,
+                                                    n.subagent_id.clone(),
+                                                    n.file_path.clone(),
+                                                    n.lines,
+                                                    n.bytes,
+                                                )
+                                            })
+                                            .collect();
+                                        let _ = tx.send(AiEvent::SubagentNotesSaved {
+                                            job_id,
+                                            task_id: task_id.clone(),
+                                            notes: event_notes,
+                                        });
+                                        notes
+                                    }
+                                    Err(_) => Vec::new(),
+                                }
+                            } else {
+                                Vec::new()
+                            };
+                            let joined = format_joined_results_manifest(
+                                &task_id,
+                                &persisted,
+                                &outcomes,
+                                config.subagent_note_inline_max_bytes,
+                                force_subagent_notes,
+                            );
                             transitioned_to_join = true;
                             (
                                 joined,
@@ -349,6 +412,8 @@ mod tests {
             read_file_max_bytes: 24_576,
             list_dir_max_entries: 200,
             memory_max_bytes: 16_384,
+            subagent_note_read_max_lines: 120,
+            subagent_note_read_max_bytes: 16_384,
         };
 
         let (bad, bad_guide, _) = execute_common_tool(

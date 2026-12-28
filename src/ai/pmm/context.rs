@@ -16,6 +16,8 @@ pub struct AgentContext {
     listed_dir_keys: HashSet<(PathBuf, usize)>,
     memory_read: bool,
     memory_read_unchanged: bool,
+    listed_subagent_note_keys: HashSet<(String, usize)>,
+    fetched_subagent_note_keys: HashSet<(String, String, usize, usize)>,
 }
 
 impl AgentContext {
@@ -59,6 +61,8 @@ impl AgentContext {
             listed_dir_keys: HashSet::new(),
             memory_read: false,
             memory_read_unchanged: false,
+            listed_subagent_note_keys: HashSet::new(),
+            fetched_subagent_note_keys: HashSet::new(),
         };
         ctx.trim_to_budget();
         ctx
@@ -108,6 +112,14 @@ impl AgentContext {
             self.memory_read = true;
         }
         self.memory_read_unchanged = false;
+    }
+
+    pub fn mark_listed_subagent_notes(&mut self, key: (String, usize)) -> bool {
+        self.listed_subagent_note_keys.insert(key)
+    }
+
+    pub fn mark_fetched_subagent_note(&mut self, key: (String, String, usize, usize)) -> bool {
+        self.fetched_subagent_note_keys.insert(key)
     }
 
     pub fn push_assistant(&mut self, msg: OllamaMessage) {

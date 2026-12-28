@@ -84,6 +84,7 @@ fn filter_message_text(raw: &str) -> String {
             || trimmed.starts_with("Available Tools & Guidelines:")
             || trimmed.starts_with("[Active Tool:")
             || trimmed.starts_with("[Next Step Guideline]")
+            || trimmed.starts_with("[Subagent Notes Index]")
         {
             // Skip contiguous bullet/guidance lines belonging to dropped sections.
             let is_guideline_block = trimmed.starts_with("[Active Tool:")

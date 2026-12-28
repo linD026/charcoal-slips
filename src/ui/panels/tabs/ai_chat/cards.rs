@@ -239,6 +239,29 @@ fn render_subagents_panel(
                                         .color(palette.muted),
                                 );
                             }
+                            if let Some(ref note_path) = sub.note_file {
+                                ui.horizontal(|ui| {
+                                    let id_lbl = sub.subagent_note_id.as_deref().unwrap_or("note");
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Note {}: {} lines · {}",
+                                            id_lbl,
+                                            sub.note_lines,
+                                            crate::utils::format_bytes(sub.note_bytes)
+                                        ))
+                                        .small()
+                                        .color(palette.muted),
+                                    );
+                                    if ui.small_button("Open Note").clicked() {
+                                        ui.ctx().data_mut(|d| {
+                                            d.insert_temp(
+                                                egui::Id::new("ccslips_open_subagent_note"),
+                                                note_path.clone(),
+                                            );
+                                        });
+                                    }
+                                });
+                            }
                             ui.label(
                                 egui::RichText::new("Task Prompt:")
                                     .strong()

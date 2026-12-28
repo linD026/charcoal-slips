@@ -1060,6 +1060,54 @@ fn render_ai_tab(
                 );
             });
             ui.end_row();
+
+            ui.label("Subagent Notes:");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Max Tasks:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.subagent_notes_max_tasks)
+                        .clamp_range(1..=50)
+                        .speed(1.0),
+                )
+                .on_hover_text(
+                    "Maximum ephemeral session sub-agent note tasks kept before oldest are pruned (pinned persistent tasks are exempt).",
+                );
+                ui.add_space(8.0);
+                ui.label("Inline Bytes:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.subagent_note_inline_max_bytes)
+                        .clamp_range(0..=16_384)
+                        .speed(128.0),
+                )
+                .on_hover_text(
+                    "When the 'Subagent Note' toggle is off, worker outputs <= this byte count pass inline at Join (still saved as note files).",
+                );
+                ui.add_space(8.0);
+                ui.label("Read Lines:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.subagent_note_read_max_lines)
+                        .clamp_range(20..=1000)
+                        .speed(10.0),
+                );
+                ui.add_space(8.0);
+                ui.label("Read Bytes:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.subagent_note_read_max_bytes)
+                        .clamp_range(1024..=131_072)
+                        .speed(512.0),
+                );
+                ui.add_space(8.0);
+                ui.label("Meta Bytes:");
+                ui.add(
+                    egui::DragValue::new(&mut draft.ai.subagent_meta_max_bytes)
+                        .clamp_range(512..=32_768)
+                        .speed(256.0),
+                )
+                .on_hover_text(
+                    "Maximum UTF-8 bytes auto-fetched from .ccslips/META_AGENT_NOTE.md into main-agent prompts.",
+                );
+            });
+            ui.end_row();
         });
 
     // 4. Conversation Memory (PMM)
