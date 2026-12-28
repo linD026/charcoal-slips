@@ -1010,8 +1010,15 @@ fn pdf_settings_changed(a: &CCslipsConfig, b: &CCslipsConfig) -> bool {
 }
 
 impl CCslipsApp {
-    fn finish_config_update(&mut self, prev_cfg: &CCslipsConfig, ctx: Option<&egui::Context>) {
-        self.config_parse_error = false;
+    fn finish_config_update(
+        &mut self,
+        prev_cfg: &CCslipsConfig,
+        ctx: Option<&egui::Context>,
+        clear_parse_error: bool,
+    ) {
+        if clear_parse_error {
+            self.config_parse_error = false;
+        }
         if pdf_settings_changed(prev_cfg, &self.config) {
             self.schedule_pdf_reload(ctx);
         }
@@ -1089,7 +1096,7 @@ impl CCslipsApp {
         self.config_path = path.clone();
         self.config_mtime = file_mtime(&path);
         self.append_log(&format!("[CONFIG] 📂 Loaded: {}", path.display()));
-        self.finish_config_update(&prev_cfg, ctx);
+        self.finish_config_update(&prev_cfg, ctx, true);
         Ok(())
     }
 
@@ -1110,7 +1117,9 @@ impl CCslipsApp {
             ));
         }
         let prev_cfg = std::mem::replace(&mut self.config, new_cfg);
-        self.finish_config_update(&prev_cfg, ctx);
+        // Only clear `config_parse_error` when we actually overwrote the file on disk;
+        // in-memory `Apply` must not let subsequent `save_config()` clobber malformed JSON.
+        self.finish_config_update(&prev_cfg, ctx, save_to_disk);
         Ok(())
     }
 
@@ -1129,7 +1138,7 @@ impl CCslipsApp {
             "[CONFIG] 💾 Saved: {}",
             self.config_path.display()
         ));
-        self.finish_config_update(&prev_cfg, ctx);
+        self.finish_config_update(&prev_cfg, ctx, true);
         Ok(())
     }
 
@@ -1144,7 +1153,7 @@ impl CCslipsApp {
         match parse_config_from_path(&self.config_path) {
             Ok(disk_cfg) => {
                 let prev_cfg = std::mem::replace(&mut self.config, disk_cfg);
-                self.finish_config_update(&prev_cfg, ctx);
+                self.finish_config_update(&prev_cfg, ctx, true);
             }
             Err(err) => {
                 self.config_parse_error = true;

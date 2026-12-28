@@ -567,14 +567,13 @@ impl CCslipsApp {
             .inner;
         self.pdf_state.last_scroll_offset = scroll_out.state.offset;
 
-        // Copy selected PDF text on Ctrl+C when hovering PDF panel or when PDF selection is active without editor focus.
+        // Copy selected PDF text on Ctrl+C only when hovering PDF or when no text input is focused
+        // (prevents hijacking copy from AI Chat input, Find & Replace, Settings, or modals).
         let copy_shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::C);
-        let editor_has_focus = ui
-            .ctx()
-            .memory(|m| m.has_focus(egui::Id::new("latex_editor")));
+        let any_widget_focused = ui.ctx().memory(|m| m.focused().is_some());
         if self.pdf_state.metadata_cache.selection.is_some()
             && self.general_panel.is_pdf_active()
-            && (self.general_panel.panel_hovered || !editor_has_focus)
+            && (self.general_panel.panel_hovered || !any_widget_focused)
             && ui.ctx().input_mut(|i| i.consume_shortcut(&copy_shortcut))
         {
             let text = self.pdf_state.selected_text();

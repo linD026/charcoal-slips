@@ -381,8 +381,8 @@ fn run_pdfium_session(
 
             match fs::read(&path) {
                 Ok(bytes) => {
-                    // Load from owned bytes in memory so external LaTeX rebuilds never hit file locks.
-                    doc = None;
+                    // Load from owned bytes in memory so external LaTeX rebuilds never hit file locks,
+                    // keeping the previous valid `doc` intact until the replacement parses cleanly.
                     match pdfium.load_pdf_from_byte_vec(bytes, None) {
                         Ok(loaded) => {
                             let page_sizes: Vec<(f32, f32)> = loaded

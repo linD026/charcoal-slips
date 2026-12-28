@@ -157,7 +157,7 @@ impl CCslipsApp {
                     if let Some(current) = &self.current_file
                         && current.starts_with(&path)
                     {
-                        self.editor.clear();
+                        self.editor.detach_to_empty();
                         self.current_file = None;
                         self.vertical_cursor = None;
                         self.file_sync.reset();
@@ -296,6 +296,9 @@ impl CCslipsApp {
             } else {
                 match fs::read_to_string(&path) {
                     Ok(content) => {
+                        // Detach before `set_text` so opening a new file in Central never
+                        // overwrites a sibling split-view General Editor tab's shared buffer.
+                        self.editor.detach_to_empty();
                         self.editor.set_text(&content);
                         self.record_open_file_snapshot(&path, &content);
                     }
@@ -353,7 +356,8 @@ impl CCslipsApp {
             if !self.save_current_file() {
                 return false;
             }
-            self.editor.clear();
+            // Detach instead of `clear()` so closing Central never wipes a split General tab.
+            self.editor.detach_to_empty();
             self.current_file = None;
             self.file_sync.reset();
             self.vertical_cursor = None;

@@ -240,14 +240,13 @@ fn opacity_tint(target_opacity: f32, base_opacity: f32) -> egui::Color32 {
 
 impl ThemeAssets {
     /// Returns cached [`ThemeAssets`] for the active theme pack (`is_dark` selects
-    /// **Gilded Bastion Dark** vs **Alabaster Citadel**), decoding embedded PNGs once per context.
+    /// **Gilded Bastion Dark** vs **Alabaster Citadel**). Stores only the single active
+    /// set so toggling modes drops the inactive theme's GPU textures immediately.
     pub fn get_for(ctx: &egui::Context, is_dark: bool) -> Self {
-        let id = egui::Id::new(if is_dark {
-            "gilded_bastion_theme_assets"
-        } else {
-            "alabaster_citadel_theme_assets"
-        });
-        if let Some(cached) = ctx.data(|d| d.get_temp::<Self>(id)) {
+        let id = egui::Id::new("ccslips_active_theme_assets");
+        if let Some((cached_dark, cached)) = ctx.data(|d| d.get_temp::<(bool, Self)>(id))
+            && cached_dark == is_dark
+        {
             return cached;
         }
         let assets = if is_dark {
@@ -277,7 +276,7 @@ impl ThemeAssets {
                 modal_crest: load_texture(ctx, "ac_modal_crest", ALABASTER_MODAL_CREST_PNG),
             }
         };
-        ctx.data_mut(|d| d.insert_temp(id, assets.clone()));
+        ctx.data_mut(|d| d.insert_temp(id, (is_dark, assets.clone())));
         assets
     }
 
@@ -465,10 +464,13 @@ mod tests {
         let a1 = ThemeAssets::get(&ctx);
         let a2 = ThemeAssets::get(&ctx);
         let l1 = ThemeAssets::get_for(&ctx, false);
+        let a3 = ThemeAssets::get_for(&ctx, true);
         assert_eq!(a1.chat_left.id(), a2.chat_left.id());
         assert_eq!(a1.chat_right.id(), a2.chat_right.id());
         assert_eq!(a1.modal_crest.id(), a2.modal_crest.id());
         assert_ne!(a1.toolbar.id(), l1.toolbar.id());
+        // Single active slot: switching dark -> light -> dark replaces rather than pinning both.
+        assert_ne!(a1.toolbar.id(), a3.toolbar.id());
 
         let draw = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0));
         let clip = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(50.0, 40.0));

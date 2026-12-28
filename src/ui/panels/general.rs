@@ -382,7 +382,15 @@ impl CCslipsApp {
                 Ok(meta) => {
                     let disk_changed = meta.modified().ok() != pane.file_sync.last_disk_mtime
                         || meta.len() != pane.file_sync.last_disk_len;
-                    if disk_changed && let Ok(disk_text) = fs::read_to_string(&path) {
+                    if disk_changed {
+                        let Ok(disk_text) = fs::read_to_string(&path) else {
+                            // Never clobber the file when reading the changed disk copy fails.
+                            self.append_log(&format!(
+                                "[FILE] ⚠ Skipped General save (failed to read disk copy): {}",
+                                path.display()
+                            ));
+                            return false;
+                        };
                         let disk_hash = crate::fileops::sync::hash_text(&disk_text);
                         if disk_hash != pane.file_sync.last_disk_hash {
                             let local_text = pane.editor.flat_text().to_string();
@@ -407,6 +415,13 @@ impl CCslipsApp {
                                 ));
                                 return false;
                             }
+                            // Clean local buffer with newer disk contents: skip write and let
+                            // external sync reload the file cleanly without clobbering disk.
+                            self.append_log(&format!(
+                                "[FILE] ⚠ Skipped General save (file changed on disk): {}",
+                                path.display()
+                            ));
+                            return false;
                         }
                     }
                 }
@@ -1064,7 +1079,34 @@ impl CCslipsApp {
         };
         match deleted_action {
             DeletedNoticeAction::Recreate => {
-                self.save_general_editor_at(tab_idx);
+                // Force-write the deleted General Editor tab back to disk.
+                let write_args = match self.general_panel.tabs.get_mut(tab_idx) {
+                    Some(GeneralTabItem::Editor(pane)) => pane.file.clone().map(|p| {
+                        (
+                            p,
+                            pane.editor.flat_text().to_string(),
+                            pane.editor.text_generation(),
+                            pane.editor.shared_buffer(),
+                        )
+                    }),
+                    _ => None,
+                };
+                if let Some((path, content, text_gen, shared_buf)) = write_args {
+                    match fs::write(&path, &content) {
+                        Ok(()) => {
+                            self.finish_file_save(
+                                &path,
+                                &content,
+                                text_gen,
+                                &shared_buf,
+                                "Recreated (General)",
+                            );
+                        }
+                        Err(err) => {
+                            self.append_log(&format!("[ERROR] Recreate Failed (General): {}", err));
+                        }
+                    }
+                }
             }
             DeletedNoticeAction::Dismiss => {
                 if let Some(GeneralTabItem::Editor(p)) = self.general_panel.tabs.get_mut(tab_idx) {
@@ -1183,7 +1225,7 @@ impl CCslipsApp {
             pane.file_sync.conflict_blocks.retain(|b| b.id != block_id);
             applied_conflict = true;
         }
-        let mut notify_external_modified: Option<PathBuf> = None;
+        let mut notify_external_modified = None;
         if applied_conflict {
             if pane.file_sync.conflict_blocks.is_empty() {
                 let resolved_path = pane.file.clone();
@@ -1193,11 +1235,24 @@ impl CCslipsApp {
                     pane.file_sync.last_disk_mtime = meta.modified().ok();
                     pane.file_sync.last_disk_len = meta.len();
                     if let Ok(disk_now) = fs::read_to_string(p) {
-                        pane.file_sync.last_disk_hash = crate::fileops::sync::hash_text(&disk_now);
+                        let disk_hash = crate::fileops::sync::hash_text(&disk_now);
+                        pane.file_sync.last_disk_hash = disk_hash;
+                        let local_now = pane.editor.flat_text().to_string();
+                        if crate::fileops::sync::hash_text(&local_now) == disk_hash {
+                            pane.file_sync.saved_text_generation = pane.editor.text_generation();
+                        }
                     }
                 }
                 pane.file_sync.clear_conflicts();
-                notify_external_modified = resolved_path;
+                notify_external_modified = resolved_path.map(|p| {
+                    (
+                        p,
+                        pane.file_sync.last_disk_mtime,
+                        pane.file_sync.last_disk_len,
+                        pane.file_sync.last_disk_hash,
+                        pane.file_sync.saved_text_generation,
+                    )
+                });
             } else {
                 let max_idx = pane.file_sync.conflict_blocks.len() - 1;
                 pane.file_sync.active_conflict_idx =
@@ -1251,7 +1306,25 @@ impl CCslipsApp {
         if let Some(msg) = vc_log.or(alt_log) {
             self.append_log(msg);
         }
-        if let Some(p) = notify_external_modified {
+        if let Some((p, mtime, len, hash, saved_gen)) = notify_external_modified {
+            if self.current_file.as_deref() == Some(p.as_path()) {
+                self.file_sync.last_disk_mtime = mtime;
+                self.file_sync.last_disk_len = len;
+                self.file_sync.last_disk_hash = hash;
+                self.file_sync.saved_text_generation = saved_gen;
+                self.file_sync.clear_conflicts();
+            }
+            for tab in &mut self.general_panel.tabs {
+                if let GeneralTabItem::Editor(other) = tab
+                    && other.file.as_deref() == Some(p.as_path())
+                {
+                    other.file_sync.last_disk_mtime = mtime;
+                    other.file_sync.last_disk_len = len;
+                    other.file_sync.last_disk_hash = hash;
+                    other.file_sync.saved_text_generation = saved_gen;
+                    other.file_sync.clear_conflicts();
+                }
+            }
             self.notify_file_event(crate::fileops::FileEventKind::ExternalModified, Some(&p));
         }
         if changed_for_search && self.search_state.is_active {

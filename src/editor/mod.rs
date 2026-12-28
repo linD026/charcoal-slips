@@ -309,7 +309,15 @@ impl VirtualCodeEditor {
                         .take(replace_count),
                     );
                     earliest = earliest.min(safe_start);
-                    latest = latest.max(safe_start + replace_count.saturating_sub(1));
+                    let removed_lines = splice_end.saturating_sub(safe_start);
+                    if latest != usize::MAX {
+                        if safe_start <= latest {
+                            // Shift tracked dirty tail forward when an earlier span inserts/removes lines.
+                            let delta = replace_count as isize - removed_lines as isize;
+                            latest = (latest as isize + delta).max(0) as usize;
+                        }
+                        latest = latest.max(safe_start + replace_count.saturating_sub(1));
+                    }
                 }
                 self.lines.resize_with(total_lines, || CachedLine {
                     height: rh,
@@ -726,13 +734,9 @@ impl VirtualCodeEditor {
             ..CachedLine::default()
         });
         self.offsets_dirty = true;
-        self.propagate_states_from(start_line);
-    }
-
-    /// Propagates `start_state` / `end_state` down `self.lines` starting at `start_line`,
-    /// clearing `galley = None` on dirty lines WITHOUT shaping off-screen lines.
-    fn propagate_states_from(&mut self, start_line: usize) {
-        self.propagate_states_range(start_line, start_line);
+        // Forbid early convergence breaks until past all newly spliced lines so multi-line
+        // inserts (e.g. `plain\nplain\n$math`) finish propagating lexer state.
+        self.propagate_states_range(start_line, start_line + replace_count.saturating_sub(1));
     }
 
     /// Re-lexes states from `start_line`, forbidding early convergence breaks until past
@@ -1401,5 +1405,19 @@ mod tests {
         ed.set_text("plain 1\nplain 2\n\\[\nx + y\n\\]");
         assert_eq!(ed.lines[3].start_state, LexerState::DisplayMath);
         assert_eq!(ed.lines[4].end_state, LexerState::Normal);
+    }
+
+    #[test]
+    fn multiline_insert_propagates_lexer_state_past_newly_added_lines() {
+        let cfg = crate::config::CCslipsConfig::default();
+        let syntax = &cfg.ui.dark_theme.syntax;
+        let mut ed = VirtualCodeEditor::new();
+        ed.sync_style(12.0, 1.0, 600.0, 16.0, true, syntax, &cfg.editor.label_cmds);
+        ed.set_text("alpha\nbeta\nomega");
+
+        let pos = ed.line_to_char(1);
+        ed.replace_char_range(pos, pos, "plain 1\nplain 2\n\\[\nx + y\n", true);
+        let omega_line = ed.line_count() - 1;
+        assert_eq!(ed.lines[omega_line].start_state, LexerState::DisplayMath);
     }
 }

@@ -593,17 +593,16 @@ impl ChatState {
     pub fn rebuild_memory(&mut self) {
         let next_gen = self.memory.generation().wrapping_add(1);
         let comp = self.snapshot_compression();
-        let (mut mem, dropped_prefix) = build_memory_from_entries(
+        let (mut mem, dropped_prefix) = build_memory_from_entries_with_compression(
             &self.entries,
             self.memory.max_messages,
             self.memory.max_chars,
+            comp,
         );
         // Keep `generation` monotonic across rebuilds so in-flight compressions cannot match stale state.
         mem.set_min_generation(next_gen);
         self.memory = mem;
-        if dropped_prefix == 0 {
-            reapply_compression(&mut self.memory, comp);
-        }
+        let _ = dropped_prefix;
         *self.usage_cache.borrow_mut() = None;
     }
 
@@ -680,38 +679,38 @@ fn count_memory_messages(entries: &[ChatEntry]) -> usize {
     count
 }
 
-fn reapply_compression(mem: &mut ConversationMemory, comp: Option<(String, usize, String)>) {
-    if let Some((summary, count, strategy)) = comp
-        && count > 0
-        && count <= mem.len()
-    {
-        mem.set_compression(summary, count, &strategy);
-    }
-}
-
-/// Builds a bounded [`ConversationMemory`] from a slice of completed `in_memory` entries,
-/// returning `(memory, dropped_prefix_count)` so callers know whether compression offsets shifted.
-fn build_memory_from_entries(
+/// Builds a bounded [`ConversationMemory`] from completed `in_memory` entries, applying any
+/// valid compression checkpoint *before* trimming so already-compressed rows exceeding
+/// `max_chars` survive (matching `ConversationMemory::restore_with_compression`).
+fn build_memory_from_entries_with_compression(
     entries: &[ChatEntry],
     max_messages: usize,
     max_chars: usize,
+    compression: Option<(String, usize, String)>,
 ) -> (ConversationMemory, usize) {
-    let mut mem = ConversationMemory::new(max_messages, max_chars);
-    let mut inserted = 0usize;
+    let mut messages = Vec::new();
     for entry in entries {
         if entry.in_memory && entry.status == AiStatus::Done {
             if !entry.memory_user_prompt.trim().is_empty() {
-                inserted += 1;
+                messages.push(OllamaMessage::with_role_and_content(
+                    "user",
+                    entry.memory_user_prompt.clone(),
+                ));
             }
             if !entry.response_text.trim().is_empty() {
-                inserted += 1;
+                messages.push(OllamaMessage::with_role_and_content(
+                    "assistant",
+                    entry.response_text.clone(),
+                ));
             }
-            mem.push_turn(
-                entry.memory_user_prompt.clone(),
-                entry.response_text.clone(),
-            );
         }
     }
+    let inserted = messages.len();
+    let valid_comp = compression.filter(|(summary, count, _)| {
+        !summary.trim().is_empty() && *count > 0 && *count <= inserted
+    });
+    let mut mem = ConversationMemory::new(max_messages, max_chars);
+    mem.restore_with_compression(messages, valid_comp);
     let dropped = inserted.saturating_sub(mem.len());
     (mem, dropped)
 }
@@ -847,14 +846,12 @@ pub fn rerun_entry(
 
     let history = if old.in_memory {
         let comp = chat.snapshot_compression();
-        let (mut prior_mem, dropped_prefix) = build_memory_from_entries(
+        let (prior_mem, _dropped_prefix) = build_memory_from_entries_with_compression(
             &chat.entries[..idx],
             config.pmm_max_messages,
             config.pmm_max_chars,
+            comp,
         );
-        if dropped_prefix == 0 {
-            reapply_compression(&mut prior_mem, comp);
-        }
         prior_mem.effective_history()
     } else {
         Vec::new()

@@ -333,13 +333,9 @@ impl PdfViewerState {
         pdfium_lib_path: Option<String>,
     ) {
         self.ensure_worker(ctx);
-        self.doc_generation = self.doc_generation.saturating_add(1);
-        self.doc_path = Some(path.clone());
-        self.texture_cache.in_flight_renders.clear();
-        self.metadata_cache.requested_metadata.clear();
-
         if !path.exists() {
-            // If no previous valid PDF was loaded, report not found.
+            // Preserve the current valid `doc_path`, `doc_generation`, and in-flight renders
+            // when the requested replacement file does not exist yet.
             if self.page_sizes.is_empty() {
                 self.last_error = Some(format!("PDF not found: {}", path.display()));
             } else {
@@ -347,6 +343,11 @@ impl PdfViewerState {
             }
             return;
         }
+
+        self.doc_generation = self.doc_generation.saturating_add(1);
+        self.doc_path = Some(path.clone());
+        self.texture_cache.in_flight_renders.clear();
+        self.metadata_cache.requested_metadata.clear();
 
         if let Some(tx) = &self.tx_cmd {
             let _ = tx.send(WorkerCommand::LoadDocument {
