@@ -932,6 +932,7 @@ impl CCslipsApp {
         let bracket_color = parse_hex(&active_theme.syntax.bracket);
         let font_size = self.config.editor.font_size;
         let dark_mode = self.config.ui.dark_mode;
+        let citadel = crate::ui::theme::UiPalette::from_app(self).citadel;
 
         let toggle_vc = if self.general_panel.focused_editor == FocusedEditor::General {
             self.shortcuts
@@ -1004,6 +1005,21 @@ impl CCslipsApp {
             );
         }
         pane.apply_pending_jump(ctx);
+
+        if let Some(c) = citadel {
+            // Paint the darker recessed editor interior (`input_bg`) behind split Editor tabs
+            // with `PaneBg` subtly layered above it, leaving the top tab bar, PDF, and Markdown tabs unchanged.
+            crate::ui::theme::panels::paint_editor_surface_backdrop(
+                ctx,
+                ui.painter(),
+                ui.available_rect_before_wrap(),
+                &c,
+            );
+        }
+        pane.editor.active_line_style = citadel.map(|c| crate::editor::ActiveLineStyle {
+            bg: crate::ui::theme::panels::editor_active_line_bg(&c),
+            gutter_color: crate::ui::theme::panels::editor_active_gutter_color(&c),
+        });
 
         let hide_caret = pane.vertical_cursor.is_some();
         let frame_res = render_editor_with_conflicts(

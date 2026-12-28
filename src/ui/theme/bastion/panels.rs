@@ -214,14 +214,39 @@ pub fn paint_panel_tab_baseline(
     );
 }
 
-/// Paints the central editor pane vertical gradient and ultra-faint outer-corner constellation PNG.
+/// Soft lifted slate fill for the active cursor line inside dark-mode code editors
+/// (derived from `input_bg` `#0D0C13` toward `line_inner_wall` `#343140` ≈ `#1D1B26`).
+#[inline]
+pub fn editor_active_line_bg(c: &ResolvedCitadel) -> egui::Color32 {
+    lerp_color(c.input_bg, c.line_inner_wall, 0.42)
+}
+
+/// Brightened line-number color for the active cursor line in dark-mode code editors.
+#[inline]
+pub fn editor_active_gutter_color(c: &ResolvedCitadel) -> egui::Color32 {
+    lerp_color(c.text_muted, c.text_primary, 0.55)
+}
+
+/// Paints the central pane vertical gradient (`citadel_grad`) across the whole pane,
+/// keeping the top tab bar aligned with General Panel's header surface.
 pub fn paint_central_backdrop(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     painter: &egui::Painter,
     rect: egui::Rect,
     c: &ResolvedCitadel,
 ) {
     paint_vertical_gradient(painter, rect, c.citadel_grad[0], c.citadel_grad[1]);
+}
+
+/// Paints the recessed dark editor section (`input_bg` `#0D0C13`) below the tab bar with
+/// the ultra-faint `PaneBg` decorative overlay layered subtly above it.
+pub fn paint_editor_surface_backdrop(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    c: &ResolvedCitadel,
+) {
+    painter.rect_filled(rect, 0.0, c.input_bg);
     ThemeAssets::get(ctx).draw_decor(
         painter,
         rect,

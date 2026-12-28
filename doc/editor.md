@@ -17,7 +17,7 @@
   - Strips trailing `\r\n` / `\n` (`line_str_trimmed`) before calling `highlight_latex_line` (`src/editor/syntax.rs`) and `ui.fonts().layout_job(...)` so `epaint` wraps only by width without adding phantom blank rows.
   - `show_with_inline_widgets` renders inline conflict diff boxes directly inside reserved spacers within the scrolled viewport (with `is_in_inline_spacer` keeping editor clicks/focus/hover out of those boxes).
   - Pre-shapes `target_line ± 20` on `Align::Center` jumps and recenters after layout if soft-wrapping shifts the caret.
-  - Renders visible lines, per-row wrapped selection rects, a solid always-visible vertical `|` caret while focused, IME anchor (`IMEOutput`), drag-edge auto-scroll, and lockstep gutter line numbers in a single pass, then evicts `galley = None` beyond `±150` lines from the viewport.
+  - Renders visible lines, optional full-width active logical cursor-line highlight (`ActiveLineStyle`, covering gutter + wrapped text rows behind selections/text/widgets/caret when focused without a multi-line selection), per-row wrapped selection rects, a solid always-visible vertical `|` caret while focused, IME anchor (`IMEOutput`), drag-edge auto-scroll, and lockstep gutter line numbers (brightened on the active cursor line) in a single pass, then evicts `galley = None` beyond `±150` lines from the viewport.
   - `strict_char_at_pos` maps pointer coordinates strictly to rendered glyph indices (returning `None` in margins, blank lines, inline spacers, or past line end) for live hover cards.
 - **`src/editor/input.rs`:**
   - Installs `egui::EventFilter` (`tab`, `horizontal_arrows`, `vertical_arrows`) when focused.

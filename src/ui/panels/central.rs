@@ -174,6 +174,22 @@ impl CCslipsApp {
             let editor_id = egui::Id::new("latex_editor");
 
             self.render_editor_tab_bar(ui, &palette);
+            if let Some(c) = palette.citadel {
+                // Start the darker editor surface right below the tab bar baseline (4px above
+                // `available_rect_before_wrap` after `render_editor_tab_bar`'s trailing spacer)
+                // so Central's top tab bar stays on the lighter `citadel_grad` surface.
+                let avail = ui.available_rect_before_wrap();
+                let editor_rect = egui::Rect::from_min_max(
+                    egui::pos2(avail.left(), (avail.top() - 4.0).max(0.0)),
+                    avail.right_bottom(),
+                );
+                crate::ui::theme::panels::paint_editor_surface_backdrop(
+                    ctx,
+                    ui.painter(),
+                    editor_rect,
+                    &c,
+                );
+            }
             self.render_deleted_file_notice(ui);
             self.render_conflict_bottom_banner(ui);
 
@@ -202,6 +218,11 @@ impl CCslipsApp {
             let dark_mode = self.config.ui.dark_mode;
             let label_cmds = self.config.editor.label_cmds.clone();
             let hide_caret = self.vertical_cursor.is_some();
+            self.editor.active_line_style =
+                palette.citadel.map(|c| crate::editor::ActiveLineStyle {
+                    bg: crate::ui::theme::panels::editor_active_line_bg(&c),
+                    gutter_color: crate::ui::theme::panels::editor_active_gutter_color(&c),
+                });
 
             let frame_res = render_editor_with_conflicts(
                 ui,

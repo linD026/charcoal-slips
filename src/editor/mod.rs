@@ -103,6 +103,13 @@ pub struct AltDragUpdate {
     pub stopped: bool,
 }
 
+/// Optional dark-mode highlight colors for the focused cursor line and its gutter number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveLineStyle {
+    pub bg: egui::Color32,
+    pub gutter_color: egui::Color32,
+}
+
 /// Output returned by [`VirtualCodeEditor::show`] for overlays and autocomplete.
 pub struct VirtualEditorOutput {
     pub response: egui::Response,
@@ -156,6 +163,8 @@ pub struct VirtualCodeEditor {
     last_gutter_digits: usize,
     last_gutter_font_bits: u32,
     cached_gutter_width: f32,
+    /// Optional active cursor-line highlight (enabled in Bastion Dark, `None` in Light mode).
+    pub active_line_style: Option<ActiveLineStyle>,
 }
 
 impl Default for VirtualCodeEditor {
@@ -196,6 +205,7 @@ impl VirtualCodeEditor {
             last_gutter_digits: 0,
             last_gutter_font_bits: 0,
             cached_gutter_width: 30.0,
+            active_line_style: None,
         }
     }
 

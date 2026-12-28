@@ -286,9 +286,37 @@ impl VirtualCodeEditor {
 
             let (sel_start, sel_end) = self.selection_bounds();
             let has_selection = sel_start < sel_end;
+            let head_line = self.char_to_line(self.head_char.min(self.len_chars()));
+            let is_multiline_sel = has_selection
+                && self.char_to_line(sel_start)
+                    != self.char_to_line(sel_end.saturating_sub(1).max(sel_start));
+            let active_line_style = if has_focus && !is_multiline_sel && !hide_caret_and_selection {
+                self.active_line_style
+            } else {
+                None
+            };
 
             {
                 let _g_ui = crate::perf_scope!("editor.text_edit_ui");
+
+                // Paint the active logical cursor-line band across gutter + text area strictly
+                // behind selections, text galleys, inline conflict widgets, and the caret.
+                // Use the line's galley height so wrapped rows highlight fully without bleeding
+                // into any inline conflict diff spacer below the line.
+                if let Some(style) = active_line_style
+                    && head_line >= first_vis
+                    && head_line <= last_vis
+                {
+                    let line_y = text_origin.y + self.line_y_offsets[head_line];
+                    let line_galley = self.ensure_line_galley(ui, head_line);
+                    let line_h = line_galley.rect.height().max(row_height);
+                    let band_rect = egui::Rect::from_min_max(
+                        egui::pos2(full_rect.min.x, line_y),
+                        egui::pos2(full_rect.max.x, line_y + line_h),
+                    );
+                    ui.painter().rect_filled(band_rect, 0.0, style.bg);
+                }
+
                 let painter = ui.painter();
 
                 // Paint visible wrapped lines and per-row selection rects in one pass.
@@ -352,12 +380,16 @@ impl VirtualCodeEditor {
                 for line_idx in first_vis..=last_vis {
                     let line_y = text_origin.y + self.line_y_offsets[line_idx];
                     let line_str = format_line_number(line_idx + 1, &mut num_buf);
+                    let num_color = match active_line_style {
+                        Some(style) if line_idx == head_line => style.gutter_color,
+                        _ => gutter_color,
+                    };
                     painter.text(
                         egui::pos2(gutter_x, line_y),
                         egui::Align2::RIGHT_TOP,
                         line_str,
                         font.clone(),
-                        gutter_color,
+                        num_color,
                     );
                 }
             }
