@@ -181,10 +181,19 @@ impl CCslipsApp {
         let attached_sel = active_sel
             .filter(|sel| self.chat.dismissed_selection != Some((sel.start_idx, sel.end_idx)));
 
+        let composer_frame = if palette.citadel.is_some() {
+            egui::Frame::none().inner_margin(egui::Margin::symmetric(0.0, 2.0))
+        } else {
+            egui::Frame::side_top_panel(ui.style())
+        };
         egui::TopBottomPanel::bottom("ai_chat_composer")
             .resizable(false)
+            .frame(composer_frame)
             .show_inside(ui, |ui| {
-                let enter_send = self.render_chat_composer(ui, attached_sel.as_ref(), palette.info);
+                if let Some(c) = palette.citadel {
+                    crate::ui::theme::chat::paint_chat_section_boundary(ui, &c);
+                }
+                let enter_send = self.render_chat_composer(ui, attached_sel.as_ref(), &palette);
                 ui.add_space(6.0);
                 let can_send = !self.chat.input.trim().is_empty() && !self.chat.is_generating;
                 let btn_send = self.render_chat_controls(ui, &palette, can_send);
@@ -237,10 +246,12 @@ impl CCslipsApp {
                             crate::ui::theme::chat::chat_card_shape(
                                 resp.rect,
                                 palette.assistant_bg,
-                                palette.assistant_border,
+                                c.line_gold_primary,
                                 &c,
                             ),
                         );
+                        ui.add_space(6.0);
+                        crate::ui::theme::chat::paint_filigree_divider(ui, "CONVERSATION", &c);
                     } else {
                         ui.painter().set(
                             bg_idx,
@@ -257,7 +268,7 @@ impl CCslipsApp {
                 for entry in &self.chat.entries {
                     ui.push_id(entry.job_id, |ui| {
                         self.render_chat_entry(ui, entry, &palette, msg_font_size, &mut actions);
-                        ui.add_space(12.0);
+                        ui.add_space(if palette.citadel.is_some() { 6.0 } else { 12.0 });
                     });
                 }
             });
@@ -308,7 +319,10 @@ impl CCslipsApp {
         }
     }
 
-    /// Renders the two-line Ollama/Model/Think and PMM/Tools bar with right-aligned `Send`.
+    /// Renders the decoupled bottom controls:
+    /// - Row 1 (Composer): `[Ollama/OpenAI | Model | Refresh | Think: <dropdown> | Send]`
+    ///   with a single-height right-aligned `Send` button using its exact measured width.
+    /// - Row 2 (Footer Strip): compact `[PMM % | Clear | Tools | Memory]` bar under a gold rule.
     fn render_chat_controls(
         &mut self,
         ui: &mut egui::Ui,
@@ -320,354 +334,340 @@ impl CCslipsApp {
         let mut clear_models_error = false;
         let panel_max_w = ui.available_width().max(120.0);
 
-        egui::Frame::none()
-            .fill(palette.panel_bg)
-            .stroke(egui::Stroke::new(1.0, palette.assistant_border))
-            .rounding(8.0)
-            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-            .show(ui, |ui| {
-                // Fill the full panel width (minus frame padding) so widening the AI Chat panel
-                // expands the status bar and model selector while keeping `Send` right-aligned.
-                let inner_w = (panel_max_w - 18.0).max(100.0);
-                ui.set_width(inner_w);
-                ui.set_max_width(inner_w);
-                let send_btn_pad = ui.spacing().button_padding.x * 2.0;
-                let send_font = egui::TextStyle::Button.resolve(ui.style());
-                let send_text_w = ui.fonts(|f| {
-                    f.layout_no_wrap("Send".to_string(), send_font, palette.body)
-                        .size()
-                        .x
-                });
-                // Reserve the exact rendered width of `Send` so the row never overflows `inner_w`.
-                let send_w = 52.0_f32.max((send_text_w + send_btn_pad).ceil());
-                let left_w = (inner_w - send_w - ui.spacing().item_spacing.x).max(60.0);
+        let bar_frame = if palette.citadel.is_some() {
+            egui::Frame::none().inner_margin(egui::Margin::symmetric(0.0, 2.0))
+        } else {
+            egui::Frame::none()
+                .fill(palette.panel_bg)
+                .stroke(egui::Stroke::new(1.0, palette.assistant_border))
+                .rounding(8.0)
+                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+        };
 
-                ui.horizontal(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(left_w, 0.0),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            // Row 1: Endpoint format + expanding Model dropdown + Refresh + Think.
-                            // Place trailing controls right-to-left so the model selector fills
-                            // the exact remaining width as the panel is resized (no fixed cap).
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                let fmt_label = self.config.ai.api_format.label();
-                                let prev_fmt = self.config.ai.api_format;
-                                egui::ComboBox::from_id_source("ai_chat_endpoint_format")
-                                    .selected_text(fmt_label)
-                                    .width(64.0)
-                                    .show_ui(ui, |ui| {
-                                        for fmt in crate::config::AiApiFormat::ALL {
+        bar_frame.show(ui, |ui| {
+            // Fill the full panel width (minus frame padding) so widening the AI Chat panel
+            // expands the model selector and footer strip while keeping `Send` right-aligned.
+            let pad_h = if palette.citadel.is_some() {
+                2.0
+            } else {
+                18.0
+            };
+            let inner_w = (panel_max_w - pad_h).max(100.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+
+            let send_btn_pad = ui.spacing().button_padding.x * 2.0;
+            let send_font = egui::TextStyle::Button.resolve(ui.style());
+            let send_text_w = ui.fonts(|f| {
+                f.layout_no_wrap("Send".to_string(), send_font, palette.body)
+                    .size()
+                    .x
+            });
+            // Reserve the exact rendered width of `Send` so Row 1 never overflows `inner_w`.
+            let send_w = 52.0_f32.max((send_text_w + send_btn_pad).ceil());
+            let row1_h = 24.0_f32;
+            let row1_left_w = (inner_w - send_w - ui.spacing().item_spacing.x).max(60.0);
+
+            // --- Bottom Section 1, Row 1: [Ollama/OpenAI | Model | Refresh | Think: | Send] ---
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(row1_left_w, row1_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let fmt_label = self.config.ai.api_format.label();
+                        let prev_fmt = self.config.ai.api_format;
+                        egui::ComboBox::from_id_source("ai_chat_endpoint_format")
+                            .selected_text(fmt_label)
+                            .width(64.0)
+                            .show_ui(ui, |ui| {
+                                for fmt in crate::config::AiApiFormat::ALL {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.config.ai.api_format,
+                                            fmt,
+                                            fmt.label(),
+                                        )
+                                        .changed()
+                                        && self.config.ai.api_format != prev_fmt
+                                    {
+                                        self.chat.available_models.clear();
+                                        self.chat.models_error = None;
+                                        config_changed = true;
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text(crate::config::AiApiFormat::COMPARISON_TOOLTIP);
+
+                        // Lay out trailing controls right-to-left so the model selector fills
+                        // the exact remaining width as the panel is resized (no fixed cap).
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let mut mode = ThinkMode::from_config(
+                                self.config.ai.think,
+                                &self.config.ai.think_effort,
+                            );
+                            egui::ComboBox::from_id_source("ai_chat_think_mode")
+                                .selected_text(mode.label())
+                                .width(58.0)
+                                .show_ui(ui, |ui| {
+                                    for opt in ThinkMode::ALL {
+                                        if ui
+                                            .selectable_value(&mut mode, opt, opt.label())
+                                            .changed()
+                                        {
+                                            self.config.ai.think = opt.is_enabled();
+                                            self.config.ai.think_effort =
+                                                opt.as_config_str().to_string();
+                                            config_changed = true;
+                                        }
+                                    }
+                                });
+                            ui.label(egui::RichText::new("Think:").color(palette.muted))
+                                .on_hover_text(
+                                    "Enable reasoning/thinking mode and choose effort level (Ollama think / OpenAI reasoning_effort).",
+                                );
+
+                            let models_path = self.config.ai.api_format.models_path_hint();
+                            let fmt_label = self.config.ai.api_format.label();
+                            if self.chat.models_loading {
+                                ui.add_sized(
+                                    egui::vec2(24.0, 20.0),
+                                    egui::Spinner::new().size(15.0),
+                                )
+                                .on_hover_text(format!(
+                                    "Loading models from {} ({})...",
+                                    fmt_label, models_path
+                                ));
+                            } else if ui
+                                .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("🔄"))
+                                .on_hover_text(format!(
+                                    "Refresh available models from {} ({})",
+                                    fmt_label, models_path
+                                ))
+                                .clicked()
+                            {
+                                refresh_models(
+                                    &mut self.chat,
+                                    self.config.ai.clone(),
+                                    self.tx_ai.clone(),
+                                    ui.ctx().clone(),
+                                );
+                            }
+
+                            let model_w = (ui.available_width() - 2.0).max(60.0);
+                            let current_model = self.config.ai.model.clone();
+                            egui::ComboBox::from_id_source("ai_chat_model_select")
+                                .selected_text(if current_model.is_empty() {
+                                    "Model..."
+                                } else {
+                                    &current_model
+                                })
+                                .width(model_w)
+                                .show_ui(ui, |ui| {
+                                    if self.chat.available_models.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("Click Refresh to load models")
+                                                .color(palette.muted),
+                                        );
+                                    } else {
+                                        for model in &self.chat.available_models {
                                             if ui
                                                 .selectable_value(
-                                                    &mut self.config.ai.api_format,
-                                                    fmt,
-                                                    fmt.label(),
+                                                    &mut self.config.ai.model,
+                                                    model.clone(),
+                                                    model,
                                                 )
                                                 .changed()
-                                                && self.config.ai.api_format != prev_fmt
                                             {
-                                                self.chat.available_models.clear();
-                                                self.chat.models_error = None;
                                                 config_changed = true;
                                             }
                                         }
-                                    })
-                                    .response
-                                    .on_hover_text(crate::config::AiApiFormat::COMPARISON_TOOLTIP);
-
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        let mut mode = ThinkMode::from_config(
-                                            self.config.ai.think,
-                                            &self.config.ai.think_effort,
-                                        );
-                                        egui::ComboBox::from_id_source("ai_chat_think_mode")
-                                            .selected_text(mode.label())
-                                            .width(58.0)
-                                            .show_ui(ui, |ui| {
-                                                for opt in ThinkMode::ALL {
-                                                    if ui
-                                                        .selectable_value(
-                                                            &mut mode,
-                                                            opt,
-                                                            opt.label(),
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        self.config.ai.think = opt.is_enabled();
-                                                        self.config.ai.think_effort =
-                                                            opt.as_config_str().to_string();
-                                                        config_changed = true;
-                                                    }
-                                                }
-                                            });
-                                        ui.label(
-                                            egui::RichText::new("Think:").color(palette.muted),
-                                        )
-                                        .on_hover_text(
-                                            "Enable reasoning/thinking mode and choose effort level (Ollama think / OpenAI reasoning_effort).",
-                                        );
-
-                                        let models_path =
-                                            self.config.ai.api_format.models_path_hint();
-                                        let fmt_label = self.config.ai.api_format.label();
-                                        if self.chat.models_loading {
-                                            ui.add_sized(
-                                                egui::vec2(24.0, 20.0),
-                                                egui::Spinner::new().size(15.0),
-                                            )
-                                            .on_hover_text(format!(
-                                                "Loading models from {} ({})...",
-                                                fmt_label, models_path
-                                            ));
-                                        } else if ui
-                                            .add_sized(
-                                                egui::vec2(24.0, 20.0),
-                                                egui::Button::new("🔄"),
-                                            )
-                                            .on_hover_text(format!(
-                                                "Refresh available models from {} ({})",
-                                                fmt_label, models_path
-                                            ))
-                                            .clicked()
-                                        {
-                                            refresh_models(
-                                                &mut self.chat,
-                                                self.config.ai.clone(),
-                                                self.tx_ai.clone(),
-                                                ui.ctx().clone(),
-                                            );
-                                        }
-
-                                        let model_w = (ui.available_width() - 2.0).max(60.0);
-                                        let current_model = self.config.ai.model.clone();
-                                        egui::ComboBox::from_id_source("ai_chat_model_select")
-                                            .selected_text(if current_model.is_empty() {
-                                                "Model..."
-                                            } else {
-                                                &current_model
-                                            })
-                                            .width(model_w)
-                                            .show_ui(ui, |ui| {
-                                                if self.chat.available_models.is_empty() {
-                                                    ui.label(
-                                                        egui::RichText::new(
-                                                            "Click Refresh to load models",
-                                                        )
-                                                        .color(palette.muted),
-                                                    );
-                                                } else {
-                                                    for model in &self.chat.available_models {
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.config.ai.model,
-                                                                model.clone(),
-                                                                model,
-                                                            )
-                                                            .changed()
-                                                        {
-                                                            config_changed = true;
-                                                        }
-                                                    }
-                                                }
-                                            });
-                                    },
-                                );
-                            });
-
-                            ui.add_space(4.0);
-
-                            // Row 2: Clickable PMM/Context pill + Clear menu + Tools + Memory.
-                            let mut open_memory_path: Option<std::path::PathBuf> = None;
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                let has_ws = !self.config.build.working_directory.trim().is_empty();
-                                let usage = self.chat.context_usage(
-                                    &self.config.ai,
-                                    self.focused_editor_refs().0.is_some(),
-                                    has_ws,
-                                );
-                                let pmm_fg = if self.chat.is_compressing {
-                                    palette.info
-                                } else if usage.usage_pct >= AUTO_COMPRESS_PCT as f32 {
-                                    palette.warn
-                                } else if self.chat.memory.compressed_summary().is_some() {
-                                    palette.succ
-                                } else if self.chat.memory.is_empty() {
-                                    palette.muted
-                                } else {
-                                    palette.info
-                                };
-                                let pmm_label = if self.chat.is_compressing {
-                                    "PMM: compacting...".to_string()
-                                } else if self.chat.memory.compressed_summary().is_some() {
-                                    format!(
-                                        "PMM: {}* · {:.0}%",
-                                        self.chat.memory.len(),
-                                        usage.usage_pct
-                                    )
-                                } else {
-                                    format!(
-                                        "PMM: {} · {:.0}%",
-                                        self.chat.memory.len(),
-                                        usage.usage_pct
-                                    )
-                                };
-                                let pmm_resp = ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(pmm_label).color(pmm_fg),
-                                        )
-                                        .small(),
-                                    )
-                                    .on_hover_text(format!(
-                                        "Estimated context: {:.1}% of {} tokens (auto-compact at {}%).\n\
-                                         Click to open Context & Compression details (* = compressed summary active).",
-                                        usage.usage_pct,
-                                        crate::ai::pmm::memory::format_tokens(usage.limit_tokens),
-                                        AUTO_COMPRESS_PCT,
-                                    ));
-                                if pmm_resp.clicked() {
-                                    self.chat.show_context_window = !self.chat.show_context_window;
-                                }
-                                egui::ComboBox::from_id_source("ai_chat_clear_menu")
-                                    .selected_text("Clear")
-                                    .width(58.0)
-                                    .show_ui(ui, |ui| {
-                                        if ui
-                                            .button("Clear Chat Only")
-                                            .on_hover_text(
-                                                "Clear the current chat timeline and in-memory PMM (keeps saved rows in .ccslips/ccslips.db).",
-                                            )
-                                            .clicked()
-                                        {
-                                            self.chat.clear_all();
-                                            self.append_log(
-                                                "[AI] Cleared chat timeline and session PMM memory",
-                                            );
-                                            ui.close_menu();
-                                        }
-                                        if ui
-                                            .button("Clear DB Only")
-                                            .on_hover_text(
-                                                "Delete saved PMM rows from .ccslips/ccslips.db (keeps current chat; closing with non-empty PMM saves it again).",
-                                            )
-                                            .clicked()
-                                        {
-                                            self.clear_pmm_db_logged(false);
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                        if ui
-                                            .button("Clear All")
-                                            .on_hover_text(
-                                                "Clear the chat timeline, in-memory PMM, and saved rows in .ccslips/ccslips.db.",
-                                            )
-                                            .clicked()
-                                        {
-                                            self.clear_pmm_db_logged(true);
-                                            ui.close_menu();
-                                        }
-                                    })
-                                    .response
-                                    .on_hover_text(
-                                        "Clear session chat, persisted .ccslips/ccslips.db, or both",
-                                    );
-                                if ui
-                                    .button("Tools")
-                                    .on_hover_text(
-                                        "Inspect unified AI tools, compact guidelines, and follow-up system prompts",
-                                    )
-                                    .clicked()
-                                {
-                                    self.show_tools_window = !self.show_tools_window;
-                                }
-                                let wd = self.config.build.working_directory.trim();
-                                let (mem_path, mem_size) = if wd.is_empty() {
-                                    (None, None)
-                                } else {
-                                    let root = std::path::Path::new(wd);
-                                    (
-                                        Some(crate::ai::tools::memory::agent_memory_path(root)),
-                                        self.chat.agent_memory_size(root),
-                                    )
-                                };
-                                let has_mem = mem_size.is_some_and(|n| n > 0);
-                                let mem_tip = match (mem_path.as_ref(), mem_size) {
-                                    (None, _) => {
-                                        "No workspace directory configured.".to_string()
                                     }
-                                    (Some(_), Some(bytes)) if bytes > 0 => format!(
-                                        "Open .ccslips/AGENT_MEMORY.md ({} / {}) in General Panel Markdown preview (click Edit to modify).\nLoaded only when the agent calls the memory tool.",
-                                        crate::monitor::format_bytes(
-                                            usize::try_from(bytes).unwrap_or(usize::MAX)
-                                        ),
-                                        crate::monitor::format_bytes(
-                                            self.config.ai.memory_max_bytes
-                                        ),
-                                    ),
-                                    (Some(_), _) => {
-                                        "No saved agent memory yet (.ccslips/AGENT_MEMORY.md).\nCreated when the main agent calls the memory tool."
-                                            .to_string()
-                                    }
-                                };
-                                let mem_resp = ui
-                                    .add_enabled(has_mem, egui::Button::new("Memory"))
-                                    .on_hover_text(&mem_tip)
-                                    .on_disabled_hover_text(&mem_tip);
-                                if mem_resp.clicked() {
-                                    open_memory_path = mem_path;
-                                }
-                            });
-                            if let Some(path) = open_memory_path {
-                                self.open_markdown_in_general(path);
-                            }
-                        },
-                    );
+                                });
+                        });
+                    },
+                );
 
-                    if crate::ui::theme::controls::chamfered_cta_button(
-                        ui,
-                        palette.citadel.as_ref(),
-                        "Send",
-                        egui::vec2(send_w, 44.0),
-                        can_send,
-                    )
-                    .clicked()
-                    {
-                        send_clicked = true;
-                    }
-                });
-
-                if let Some(ref err) = self.chat.models_error {
-                    ui.add_space(4.0);
-                    let row_w = ui.available_width();
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(row_w, 0.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            if ui
-                                .small_button("×")
-                                .on_hover_text("Dismiss error message")
-                                .clicked()
-                            {
-                                clear_models_error = true;
-                            }
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("Model list: {}", err))
-                                        .color(palette.err),
-                                )
-                                .truncate(true),
-                            )
-                            .on_hover_text(err);
-                        },
-                    );
+                if crate::ui::theme::controls::chamfered_cta_button(
+                    ui,
+                    palette.citadel.as_ref(),
+                    "Send",
+                    egui::vec2(send_w, row1_h),
+                    can_send,
+                )
+                .clicked()
+                {
+                    send_clicked = true;
                 }
             });
+
+            if let Some(ref err) = self.chat.models_error {
+                ui.add_space(4.0);
+                let row_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(row_w, 0.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("Dismiss error message")
+                            .clicked()
+                        {
+                            clear_models_error = true;
+                        }
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("Model list: {}", err))
+                                    .color(palette.err),
+                            )
+                            .truncate(true),
+                        )
+                        .on_hover_text(err);
+                    },
+                );
+            }
+
+            // --- Bottom Section 2: Compact full-width Footer Strip [PMM % | Clear | Tools | Memory] ---
+            ui.add_space(4.0);
+            if let Some(c) = palette.citadel {
+                crate::ui::theme::chat::paint_footer_strip_divider(ui, &c);
+            }
+            let mut open_memory_path: Option<std::path::PathBuf> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let has_ws = !self.config.build.working_directory.trim().is_empty();
+                let usage = self.chat.context_usage(
+                    &self.config.ai,
+                    self.focused_editor_refs().0.is_some(),
+                    has_ws,
+                );
+                let pmm_fg = if self.chat.is_compressing {
+                    palette.info
+                } else if usage.usage_pct >= AUTO_COMPRESS_PCT as f32 {
+                    palette.warn
+                } else if self.chat.memory.compressed_summary().is_some() {
+                    palette.succ
+                } else if self.chat.memory.is_empty() {
+                    palette.muted
+                } else {
+                    palette.info
+                };
+                let pmm_label = if self.chat.is_compressing {
+                    "PMM: compacting...".to_string()
+                } else if self.chat.memory.compressed_summary().is_some() {
+                    format!(
+                        "PMM: {}* · {:.0}%",
+                        self.chat.memory.len(),
+                        usage.usage_pct
+                    )
+                } else {
+                    format!("PMM: {} · {:.0}%", self.chat.memory.len(), usage.usage_pct)
+                };
+                let pmm_resp = ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(pmm_label).color(pmm_fg)).small(),
+                    )
+                    .on_hover_text(format!(
+                        "Estimated context: {:.1}% of {} tokens (auto-compact at {}%).\n\
+                         Click to open Context & Compression details (* = compressed summary active).",
+                        usage.usage_pct,
+                        crate::ai::pmm::memory::format_tokens(usage.limit_tokens),
+                        AUTO_COMPRESS_PCT,
+                    ));
+                if pmm_resp.clicked() {
+                    self.chat.show_context_window = !self.chat.show_context_window;
+                }
+                egui::ComboBox::from_id_source("ai_chat_clear_menu")
+                    .selected_text("Clear")
+                    .width(58.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .button("Clear Chat Only")
+                            .on_hover_text(
+                                "Clear the current chat timeline and in-memory PMM (keeps saved rows in .ccslips/ccslips.db).",
+                            )
+                            .clicked()
+                        {
+                            self.chat.clear_all();
+                            self.append_log(
+                                "[AI] Cleared chat timeline and session PMM memory",
+                            );
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button("Clear DB Only")
+                            .on_hover_text(
+                                "Delete saved PMM rows from .ccslips/ccslips.db (keeps current chat; closing with non-empty PMM saves it again).",
+                            )
+                            .clicked()
+                        {
+                            self.clear_pmm_db_logged(false);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui
+                            .button("Clear All")
+                            .on_hover_text(
+                                "Clear the chat timeline, in-memory PMM, and saved rows in .ccslips/ccslips.db.",
+                            )
+                            .clicked()
+                        {
+                            self.clear_pmm_db_logged(true);
+                            ui.close_menu();
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Clear session chat, persisted .ccslips/ccslips.db, or both",
+                    );
+                if ui
+                    .add(egui::Button::new("Tools").small())
+                    .on_hover_text(
+                        "Inspect unified AI tools, compact guidelines, and follow-up system prompts",
+                    )
+                    .clicked()
+                {
+                    self.show_tools_window = !self.show_tools_window;
+                }
+                let wd = self.config.build.working_directory.trim();
+                let (mem_path, mem_size) = if wd.is_empty() {
+                    (None, None)
+                } else {
+                    let root = std::path::Path::new(wd);
+                    (
+                        Some(crate::ai::tools::memory::agent_memory_path(root)),
+                        self.chat.agent_memory_size(root),
+                    )
+                };
+                let has_mem = mem_size.is_some_and(|n| n > 0);
+                let mem_tip = match (mem_path.as_ref(), mem_size) {
+                    (None, _) => "No workspace directory configured.".to_string(),
+                    (Some(_), Some(bytes)) if bytes > 0 => format!(
+                        "Open .ccslips/AGENT_MEMORY.md ({} / {}) in General Panel Markdown preview (click Edit to modify).\nLoaded only when the agent calls the memory tool.",
+                        crate::monitor::format_bytes(
+                            usize::try_from(bytes).unwrap_or(usize::MAX)
+                        ),
+                        crate::monitor::format_bytes(self.config.ai.memory_max_bytes),
+                    ),
+                    (Some(_), _) => {
+                        "No saved agent memory yet (.ccslips/AGENT_MEMORY.md).\nCreated when the main agent calls the memory tool."
+                            .to_string()
+                    }
+                };
+                let mem_resp = ui
+                    .add_enabled(has_mem, egui::Button::new("Memory").small())
+                    .on_hover_text(&mem_tip)
+                    .on_disabled_hover_text(&mem_tip);
+                if mem_resp.clicked() {
+                    open_memory_path = mem_path;
+                }
+            });
+            if let Some(path) = open_memory_path {
+                self.open_markdown_in_general(path);
+            }
+        });
 
         if clear_models_error {
             self.chat.models_error = None;
@@ -702,17 +702,19 @@ impl CCslipsApp {
         }
     }
 
-    /// Renders the dismissible selection pill, quick unified tool chips, and input box.
+    /// Renders the dismissible selection pill, crimson chamfered quick-action chips
+    /// (`Grammar`, `Compress`), and fortified gold-framed prompt box with live status ribbon.
     /// Returns `true` when the user presses `Enter` (without `Shift`) while focused.
     fn render_chat_composer(
         &mut self,
         ui: &mut egui::Ui,
         attached_sel: Option<&SelectionContext>,
-        c_info: egui::Color32,
+        palette: &UiPalette,
     ) -> bool {
         ui.add_space(4.0);
 
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             if let Some(sel) = attached_sel {
                 let char_count = sel.text.chars().count();
                 egui::Frame::none()
@@ -727,7 +729,7 @@ impl CCslipsApp {
                                     sel.line_label(),
                                     char_count
                                 ))
-                                .color(c_info),
+                                .color(palette.info),
                             );
                             if ui
                                 .small_button("×")
@@ -744,9 +746,13 @@ impl CCslipsApp {
                 let has_focused_file = self.focused_editor_refs().0.is_some();
                 let can_run =
                     !tool.requires_selection || attached_sel.is_some() || has_focused_file;
-                let resp = ui
-                    .add_enabled(can_run, egui::Button::new(tool.label))
-                    .on_hover_text(tool.tooltip);
+                let resp = crate::ui::theme::chat::crimson_chip_button(
+                    ui,
+                    tool.label,
+                    can_run,
+                    palette.citadel.as_ref(),
+                )
+                .on_hover_text(tool.tooltip);
                 if resp.clicked() {
                     let user_note = std::mem::take(&mut self.chat.input);
                     let target_sel = attached_sel
@@ -775,12 +781,16 @@ impl CCslipsApp {
             } else {
                 "Compress"
             };
-            if ui
-                .add_enabled(can_compress, egui::Button::new(comp_label))
-                .on_hover_text(
-                    "Hybrid compress all current PMM messages into one summary checkpoint (original chat & DB remain intact)",
-                )
-                .clicked()
+            if crate::ui::theme::chat::crimson_chip_button(
+                ui,
+                comp_label,
+                can_compress,
+                palette.citadel.as_ref(),
+            )
+            .on_hover_text(
+                "Hybrid compress all current PMM messages into one summary checkpoint (original chat & DB remain intact)",
+            )
+            .clicked()
             {
                 compress_pmm_memory(
                     &mut self.chat,
@@ -794,26 +804,60 @@ impl CCslipsApp {
         ui.add_space(4.0);
 
         let mut enter_send = false;
-        egui::ScrollArea::vertical()
-            .id_source("ai_chat_input_scroll")
-            .max_height(72.0)
+        let bg_slot = palette.citadel.map(|_| ui.painter().add(egui::Shape::Noop));
+        let box_margin = if palette.citadel.is_some() {
+            // Extra top inset leaves clean room for the centered top filigree status ribbon.
+            egui::Margin {
+                left: 8.0,
+                right: 8.0,
+                top: 15.0,
+                bottom: 8.0,
+            }
+        } else {
+            egui::Margin::ZERO
+        };
+        let box_resp = egui::Frame::none()
+            .inner_margin(box_margin)
             .show(ui, |ui| {
-                let input_resp = ui.add(
-                    egui::TextEdit::multiline(&mut self.chat.input)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(if attached_sel.is_some() {
-                            "Ask about selection... (Enter to send)"
-                        } else {
-                            "Ask a question... (Enter to send)"
-                        }),
-                );
-                if input_resp.has_focus()
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift)
-                {
-                    enter_send = true;
-                }
-            });
+                egui::ScrollArea::vertical()
+                    .id_source("ai_chat_input_scroll")
+                    .max_height(72.0)
+                    .show(ui, |ui| {
+                        let edit = egui::TextEdit::multiline(&mut self.chat.input)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .frame(palette.citadel.is_none())
+                            .hint_text(if attached_sel.is_some() {
+                                "Ask about selection... (Enter to send)"
+                            } else {
+                                "Ask a question... (Enter to send)"
+                            });
+                        let input_resp = ui.add(edit);
+                        if input_resp.has_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift)
+                        {
+                            enter_send = true;
+                        }
+                    });
+            })
+            .response;
+        if let (Some(c), Some(slot)) = (palette.citadel, bg_slot) {
+            let (badge_text, badge_color) = if self.chat.is_generating {
+                ("STREAMING...", c.decor_blue_accent)
+            } else if attached_sel.is_some() {
+                ("SELECTION ATTACHED", c.line_gold_bright)
+            } else {
+                ("READY", c.accent_success)
+            };
+            crate::ui::theme::chat::paint_composer_frame(
+                ui.painter(),
+                slot,
+                box_resp.rect,
+                badge_text,
+                badge_color,
+                &c,
+            );
+        }
         enter_send
     }
 }

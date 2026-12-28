@@ -111,6 +111,10 @@ impl CCslipsApp {
                         active_tab.set(tab);
                     }
                 }
+                if let Some(c) = palette.citadel {
+                    let rem = ui.available_rect_before_wrap();
+                    crate::ui::theme::chat::paint_right_tab_flourish(ui.painter(), rem, &c);
+                }
             },
             |ui| match active_tab.get() {
                 RightTab::Chat => {

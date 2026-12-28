@@ -701,7 +701,7 @@ impl CCslipsApp {
                             crate::ui::theme::chat::chat_card_shape(
                                 resp.rect,
                                 palette.user_bubble_bg,
-                                palette.user_bubble_border,
+                                c.line_gold_primary,
                                 &c,
                             ),
                         );
@@ -974,10 +974,25 @@ impl CCslipsApp {
                 crate::ui::theme::chat::chat_card_shape(
                     card_resp.rect,
                     palette.assistant_bg,
-                    palette.assistant_border,
+                    c.line_gold_primary,
                     &c,
                 ),
             );
+            ui.add_space(4.0);
+            let total_tokens = entry
+                .usage
+                .total_prompt_tokens()
+                .saturating_add(entry.usage.total_completion_tokens());
+            let divider_label = if entry.usage.turns_used > 0 || total_tokens > 0 {
+                format!(
+                    "TURN {} · {} token",
+                    entry.usage.turns_used.max(1),
+                    total_tokens
+                )
+            } else {
+                "CONVERSATION".to_string()
+            };
+            crate::ui::theme::chat::paint_filigree_divider(ui, &divider_label, &c);
         } else {
             ui.painter().set(
                 bg_idx,
