@@ -201,6 +201,7 @@ impl CCslipsApp {
                 app.append_log(&format!("[SYSTEM] 📂 Restored session: {}", path.display()));
             }
         }
+        app.restore_editor_session();
 
         app.chat
             .memory
@@ -280,7 +281,8 @@ impl eframe::App for CCslipsApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint();
             } else {
-                // Always saves the config (preserving external disk edits)
+                // Always capture session positions and save config (preserving external disk edits)
+                self.capture_editor_session();
                 self.save_config();
                 if let Err(err) =
                     ai::pmm::db::save_pmm_if_non_empty(Path::new(DB_PATH), &self.chat.memory)

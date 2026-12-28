@@ -23,6 +23,11 @@ pub struct MarkdownTabState {
     last_stat_check: Option<Instant>,
     last_error: Option<String>,
     needs_reload: bool,
+    /// Ground-truth vertical scroll offset and total rendered height from the last frame.
+    pub last_scroll_y: f32,
+    pub last_content_height: f32,
+    /// Optional 0-indexed line to scroll proportionally to after restoring a session.
+    pub pending_restore_line: Option<usize>,
 }
 
 impl MarkdownTabState {
@@ -37,7 +42,23 @@ impl MarkdownTabState {
             last_stat_check: None,
             last_error: None,
             needs_reload: true,
+            last_scroll_y: 0.0,
+            last_content_height: 0.0,
+            pending_restore_line: None,
         }
+    }
+
+    /// Returns the estimated 0-indexed top visible line for session persistence.
+    pub fn saved_line(&self) -> usize {
+        if let Some(target) = self.pending_restore_line {
+            return target;
+        }
+        let total_lines = self.cached_text.lines().count();
+        if total_lines == 0 || self.last_content_height <= 1.0 {
+            return 0;
+        }
+        let frac = (self.last_scroll_y / self.last_content_height).clamp(0.0, 1.0);
+        ((frac * total_lines as f32).round() as usize).min(total_lines.saturating_sub(1))
     }
 
     /// Forces a reload from disk on the next frame.
@@ -153,17 +174,31 @@ pub fn render_markdown_tab(
     }
 
     let md_style = palette.markdown_style(font_size.max(12.0));
-    egui::ScrollArea::vertical()
+    let mut scroll_area = egui::ScrollArea::vertical()
         .id_source(("markdown_preview_scroll", tab.id))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if tab.cached_text.trim().is_empty() {
-                ui.label(egui::RichText::new("(empty file)").color(palette.muted));
-            } else {
-                render_markdown(ui, &tab.cached_text, &md_style);
-            }
-        });
+        .auto_shrink([false, false]);
+    if let Some(target_line) = tab.pending_restore_line {
+        let total_lines = tab.cached_text.lines().count();
+        if total_lines > 0 && tab.last_content_height > 1.0 {
+            let frac = (target_line.min(total_lines.saturating_sub(1)) as f32 / total_lines as f32)
+                .clamp(0.0, 1.0);
+            scroll_area = scroll_area.vertical_scroll_offset(frac * tab.last_content_height);
+            tab.pending_restore_line = None;
+        } else if !tab.cached_text.trim().is_empty() {
+            // Need one layout pass to measure `content_size.y` before applying the offset.
+            ui.ctx().request_repaint();
+        }
+    }
+    let out = scroll_area.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if tab.cached_text.trim().is_empty() {
+            ui.label(egui::RichText::new("(empty file)").color(palette.muted));
+        } else {
+            render_markdown(ui, &tab.cached_text, &md_style);
+        }
+    });
+    tab.last_scroll_y = out.state.offset.y.max(0.0);
+    tab.last_content_height = out.content_size.y.max(0.0);
 
     action
 }
@@ -191,5 +226,25 @@ mod tests {
         tab.refresh(None);
         assert_eq!(tab.cached_text, "# Disk Title");
         assert!(tab.cached_generation.is_none());
+    }
+
+    #[test]
+    fn markdown_saved_line_tracks_scroll_and_pending_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.md");
+        let text = (1..=100)
+            .map(|i| format!("Line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, &text).unwrap();
+
+        let mut tab = MarkdownTabState::new(1, path);
+        tab.refresh(None);
+        tab.last_content_height = 1000.0;
+        tab.last_scroll_y = 250.0;
+        assert_eq!(tab.saved_line(), 25);
+
+        tab.pending_restore_line = Some(60);
+        assert_eq!(tab.saved_line(), 60);
     }
 }

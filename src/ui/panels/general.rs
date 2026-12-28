@@ -559,6 +559,118 @@ impl CCslipsApp {
         true
     }
 
+    /// Snapshots Central cursor line and all open General Panel tabs (PDF page,
+    /// Markdown estimated scroll line, and Editor cursor line) into `config.editor.session`.
+    pub fn capture_editor_session(&mut self) {
+        use crate::config::{EditorSessionState, SessionGeneralTab};
+
+        let central_line = if self.current_file.is_some() {
+            let (_anchor, head) = self.editor.cursor_range();
+            self.editor.char_to_line(head).saturating_add(1)
+        } else {
+            0
+        };
+
+        let mut general_tabs = Vec::with_capacity(self.general_panel.tabs.len());
+        for tab in &self.general_panel.tabs {
+            match tab {
+                GeneralTabItem::Pdf => {
+                    general_tabs.push(SessionGeneralTab::Pdf {
+                        page: self.pdf_state.current_page.saturating_add(1),
+                    });
+                }
+                GeneralTabItem::Markdown(md) => {
+                    general_tabs.push(SessionGeneralTab::Markdown {
+                        path: md.path.to_string_lossy().into_owned(),
+                        line: md.saved_line().saturating_add(1),
+                    });
+                }
+                GeneralTabItem::Editor(pane) => {
+                    if let Some(ref path) = pane.file {
+                        let (_anchor, head) = pane.editor.cursor_range();
+                        general_tabs.push(SessionGeneralTab::Editor {
+                            path: path.to_string_lossy().into_owned(),
+                            line: pane.editor.char_to_line(head).saturating_add(1),
+                        });
+                    }
+                }
+            }
+        }
+
+        self.config.editor.session = EditorSessionState {
+            central_line,
+            general_active_idx: self
+                .general_panel
+                .active_idx
+                .min(general_tabs.len().saturating_sub(1)),
+            general_tabs,
+        };
+    }
+
+    /// Restores saved Central cursor line and General Panel tabs (preserving `show_general_panel`).
+    pub fn restore_editor_session(&mut self) {
+        use crate::config::SessionGeneralTab;
+
+        let session = self.config.editor.session.clone();
+        let saved_show_general = self.config.ui.show_general_panel;
+
+        if self.current_file.is_some() && session.central_line > 1 {
+            let max_line = self.editor.line_count().saturating_sub(1);
+            let target_line = session.central_line.saturating_sub(1).min(max_line);
+            let char_idx = self.editor.line_to_char(target_line);
+            self.editor.set_cursor(char_idx, char_idx, false);
+            self.editor.center_on_cursor();
+        }
+
+        for entry in session.general_tabs {
+            match entry {
+                SessionGeneralTab::Pdf { page } => {
+                    if page > 1 {
+                        let page_idx = page - 1;
+                        self.pdf_state.current_page = page_idx;
+                        self.pdf_state.page_input_buf = page.to_string();
+                        self.pdf_state.pending_reload_scroll = Some((page_idx, 0.0));
+                    }
+                }
+                SessionGeneralTab::Markdown { path, line } => {
+                    let p = PathBuf::from(&path);
+                    if p.is_file() {
+                        self.open_markdown_in_general(p);
+                        let idx = self.general_panel.active_idx;
+                        if line > 1
+                            && let Some(GeneralTabItem::Markdown(md)) =
+                                self.general_panel.tabs.get_mut(idx)
+                        {
+                            md.pending_restore_line = Some(line - 1);
+                        }
+                    }
+                }
+                SessionGeneralTab::Editor { path, line } => {
+                    let p = PathBuf::from(&path);
+                    if p.is_file() && self.open_editor_in_general(p) && line > 1 {
+                        let idx = self.general_panel.active_idx;
+                        if let Some(GeneralTabItem::Editor(pane)) =
+                            self.general_panel.tabs.get_mut(idx)
+                        {
+                            let max_line = pane.editor.line_count().saturating_sub(1);
+                            let target_line = line.saturating_sub(1).min(max_line);
+                            let char_idx = pane.editor.line_to_char(target_line);
+                            pane.editor.set_cursor(char_idx, char_idx, false);
+                            pane.editor.center_on_cursor();
+                        }
+                    }
+                }
+            }
+        }
+
+        self.general_panel.active_idx = session
+            .general_active_idx
+            .min(self.general_panel.tabs.len().saturating_sub(1));
+        self.general_panel.focused_editor = FocusedEditor::Central;
+        self.general_panel.focus_on_general_panel = false;
+        self.config.ui.show_general_panel = saved_show_general;
+    }
+
     /// Renders the collapsible middle-right General Panel (`[main.pdf 🔄] [...] [+]`).
     pub fn render_general_panel(&mut self, ctx: &egui::Context) {
         self.pdf_state.poll_worker(ctx);

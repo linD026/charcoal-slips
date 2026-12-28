@@ -403,6 +403,40 @@ fn default_autocomplete_scan_dirs() -> Vec<String> {
     ]
 }
 
+/// Persisted session position for one General Panel tab (1-indexed page/line for readability).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionGeneralTab {
+    Pdf {
+        #[serde(default)]
+        page: usize,
+    },
+    Markdown {
+        path: String,
+        #[serde(default)]
+        line: usize,
+    },
+    Editor {
+        path: String,
+        #[serde(default)]
+        line: usize,
+    },
+}
+
+/// Persisted cursor, page, and General Panel tab state restored on startup.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditorSessionState {
+    /// Last 1-indexed cursor line in the Central Editor (`0` means unset / line 1).
+    #[serde(default)]
+    pub central_line: usize,
+    /// Ordered tabs inside the General Panel (`Pdf` pinned at index `0`).
+    #[serde(default)]
+    pub general_tabs: Vec<SessionGeneralTab>,
+    /// Index of the active tab inside `general_tabs`.
+    #[serde(default)]
+    pub general_active_idx: usize,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct EditorConfig {
     pub font_size: f32,
@@ -413,6 +447,9 @@ pub struct EditorConfig {
     pub autocomplete_scan_dirs: Vec<String>,
     pub bib_dir: String,
     pub last_opened_file: Option<String>,
+    /// Persisted cursor line, PDF page, Markdown scroll line, and General Panel open tabs.
+    #[serde(default)]
+    pub session: EditorSessionState,
     pub label_cmds: Vec<String>,
 }
 
@@ -873,6 +910,7 @@ impl Default for CCslipsConfig {
                 autocomplete_scan_dirs: default_autocomplete_scan_dirs(),
                 bib_dir: "bib/".into(),
                 last_opened_file: None,
+                session: EditorSessionState::default(),
                 label_cmds: default_label_cmds,
             },
             ui: UiConfig {
@@ -1084,9 +1122,11 @@ impl CCslipsApp {
             match parse_config_from_path(&self.config_path) {
                 Ok(disk_cfg) => {
                     let last_file = self.config.editor.last_opened_file.clone();
+                    let session = self.config.editor.session.clone();
                     let ui_state = self.config.ui.clone();
                     self.config = disk_cfg;
                     self.config.editor.last_opened_file = last_file;
+                    self.config.editor.session = session;
                     self.config.ui.left_panel_width = ui_state.left_panel_width;
                     self.config.ui.right_panel_width = ui_state.right_panel_width;
                     self.config.ui.general_panel_width = ui_state.general_panel_width;
@@ -1142,5 +1182,45 @@ mod tests {
         let err = parse_config_from_path(&cfg_path).unwrap_err();
         assert!(err.contains("Failed to parse"));
         assert_eq!(fs::read_to_string(&cfg_path).unwrap(), "{ not valid json");
+    }
+
+    #[test]
+    fn editor_session_round_trips_and_defaults_on_legacy_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("session_cfg.json");
+
+        let mut cfg = CCslipsConfig::default();
+        cfg.editor.session = EditorSessionState {
+            central_line: 42,
+            general_active_idx: 2,
+            general_tabs: vec![
+                SessionGeneralTab::Pdf { page: 7 },
+                SessionGeneralTab::Markdown {
+                    path: "notes.md".to_string(),
+                    line: 18,
+                },
+                SessionGeneralTab::Editor {
+                    path: "src/intro.tex".to_string(),
+                    line: 95,
+                },
+            ],
+        };
+
+        write_config_to_path(&cfg_path, &cfg).expect("write session config");
+        let loaded = parse_config_from_path(&cfg_path).expect("parse session config");
+        assert_eq!(loaded.editor.session, cfg.editor.session);
+
+        // Legacy config JSON omitting `editor.session` still parses with empty defaults.
+        let mut raw_val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        raw_val["editor"].as_object_mut().unwrap().remove("session");
+        let legacy_path = dir.path().join("legacy_cfg.json");
+        fs::write(
+            &legacy_path,
+            serde_json::to_string_pretty(&raw_val).unwrap(),
+        )
+        .unwrap();
+        let legacy = parse_config_from_path(&legacy_path).expect("parse legacy config");
+        assert_eq!(legacy.editor.session, EditorSessionState::default());
     }
 }
