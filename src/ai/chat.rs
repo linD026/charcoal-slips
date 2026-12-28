@@ -567,8 +567,9 @@ impl ChatState {
             return false;
         }
         let prior_msgs = count_memory_messages(&self.entries[..idx]);
-        // Inserting an older turn inside the compressed prefix invalidates its message offset.
-        if prior_msgs < self.memory.compressed_count() {
+        let comp_end = self.memory.dropped_leading_count + self.memory.compressed_count();
+        // Inserting an older turn inside the trimmed or compressed prefix invalidates the checkpoint.
+        if prior_msgs < comp_end {
             self.memory.reset_compression();
         }
         self.entries[idx].in_memory = true;
@@ -617,16 +618,22 @@ impl ChatState {
     pub fn rebuild_memory(&mut self) {
         let next_gen = self.memory.generation().wrapping_add(1);
         let comp = self.snapshot_compression();
-        let (mut mem, dropped_prefix) = build_memory_from_entries_with_compression(
+        let skip_leading = if comp.is_some() {
+            self.memory.dropped_leading_count
+        } else {
+            0
+        };
+        let (mut mem, _dropped_prefix) = build_memory_from_entries_with_compression(
             &self.entries,
             self.memory.max_messages,
             self.memory.max_chars,
             comp,
+            skip_leading,
         );
+        mem.dropped_leading_count = mem.dropped_leading_count.saturating_add(skip_leading);
         // Keep `generation` monotonic across rebuilds so in-flight compressions cannot match stale state.
         mem.set_min_generation(next_gen);
         self.memory = mem;
-        let _ = dropped_prefix;
         *self.usage_cache.borrow_mut() = None;
     }
 
@@ -711,6 +718,7 @@ fn build_memory_from_entries_with_compression(
     max_messages: usize,
     max_chars: usize,
     compression: Option<(String, usize, String)>,
+    skip_leading: usize,
 ) -> (ConversationMemory, usize) {
     let mut messages = Vec::new();
     for entry in entries {
@@ -728,6 +736,9 @@ fn build_memory_from_entries_with_compression(
                 ));
             }
         }
+    }
+    if skip_leading > 0 && skip_leading <= messages.len() {
+        messages.drain(..skip_leading);
     }
     let inserted = messages.len();
     let valid_comp = compression.filter(|(summary, count, _)| {
@@ -863,18 +874,25 @@ pub fn rerun_entry(
         .update_limits(config.pmm_max_messages, config.pmm_max_chars);
 
     let prior_msgs = count_memory_messages(&chat.entries[..idx]);
-    // Rerunning a turn inside the compressed prefix invalidates that checkpoint.
-    if old.in_memory && prior_msgs < chat.memory.compressed_count() {
+    let comp_end = chat.memory.dropped_leading_count + chat.memory.compressed_count();
+    // Rerunning a turn inside the trimmed or compressed prefix invalidates that checkpoint.
+    if old.in_memory && prior_msgs < comp_end {
         chat.memory.reset_compression();
     }
 
     let history = if old.in_memory {
         let comp = chat.snapshot_compression();
+        let skip_leading = if comp.is_some() {
+            chat.memory.dropped_leading_count
+        } else {
+            0
+        };
         let (prior_mem, _dropped_prefix) = build_memory_from_entries_with_compression(
             &chat.entries[..idx],
             config.pmm_max_messages,
             config.pmm_max_chars,
             comp,
+            skip_leading,
         );
         prior_mem.effective_history()
     } else {

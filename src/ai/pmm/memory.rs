@@ -107,6 +107,9 @@ pub struct ConversationMemory {
     compression_strategy: Option<String>,
     /// Monotonic counter bumped on `clear()`, `reset_compression()`, or front-trimming so
     /// stale background compression results are discarded instead of corrupting offsets.
+    /// Count of leading messages evicted solely by `max_messages` trimming in this session
+    /// so `ChatState` keeps compression checkpoints aligned against `ChatState::entries`.
+    pub(crate) dropped_leading_count: usize,
     generation: u64,
     pub max_messages: usize,
     pub max_chars: usize,
@@ -125,6 +128,7 @@ impl ConversationMemory {
             compressed_summary: None,
             compressed_count: 0,
             compression_strategy: None,
+            dropped_leading_count: 0,
             generation: 0,
             max_messages: max_messages.max(2),
             max_chars: max_chars.max(1024),
@@ -228,7 +232,8 @@ impl ConversationMemory {
         out
     }
 
-    /// Records a compressed summary covering `covered_count` leading messages.
+    /// Records a compressed summary covering `covered_count` leading messages,
+    /// capping summary length so it cannot starve all subsequent turns in `trim()`.
     pub fn set_compression(&mut self, summary: String, covered_count: usize, strategy: &str) {
         let trimmed = summary.trim();
         let clamped = covered_count.min(self.messages.len());
@@ -236,7 +241,18 @@ impl ConversationMemory {
             self.reset_compression();
             return;
         }
-        self.compressed_summary = Some(trimmed.to_string());
+        // Reserve at least half of `max_chars` (or 256 chars) for uncompressed tail turns.
+        let max_summary_chars = self.max_chars.saturating_sub(256).min(self.max_chars / 2);
+        let capped = if max_summary_chars == 0 {
+            String::new()
+        } else {
+            crate::text_diff::truncate_chars(trimmed, max_summary_chars)
+        };
+        if capped.trim().is_empty() {
+            self.reset_compression();
+            return;
+        }
+        self.compressed_summary = Some(capped.trim().to_string());
         self.compressed_count = clamped;
         self.compression_strategy = Some(strategy.to_string());
         self.generation = self.generation.wrapping_add(1);
@@ -261,6 +277,7 @@ impl ConversationMemory {
     pub fn clear(&mut self) {
         self.messages.clear();
         self.messages.shrink_to(0);
+        self.dropped_leading_count = 0;
         self.reset_compression();
     }
 
@@ -296,11 +313,24 @@ impl ConversationMemory {
         let mut trimmed = false;
         while self.messages.len() > self.max_messages {
             self.messages.remove(0);
+            self.dropped_leading_count = self.dropped_leading_count.saturating_add(1);
             self.compressed_count = self.compressed_count.saturating_sub(1);
             if self.compressed_count == 0 && self.compressed_summary.is_some() {
                 self.compressed_summary = None;
                 self.compression_strategy = None;
             }
+            trimmed = true;
+        }
+        // If `max_chars` was lowered below the stored summary, drop the summary before
+        // evicting every new uncompressed turn.
+        if self
+            .compressed_summary
+            .as_deref()
+            .is_some_and(|s| s.chars().count() >= self.max_chars)
+        {
+            self.compressed_summary = None;
+            self.compressed_count = 0;
+            self.compression_strategy = None;
             trimmed = true;
         }
         let mut total = self.total_chars();

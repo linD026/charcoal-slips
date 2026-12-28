@@ -133,10 +133,19 @@ impl CCslipsApp {
                     CCslipsConfig::default()
                 }
             },
-            Err(_) => {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 let default_cfg = CCslipsConfig::default();
                 let _ = config::write_config_to_path(&config_path, &default_cfg);
                 default_cfg
+            }
+            Err(err) => {
+                config_parse_error = true;
+                startup_err = Some(format!(
+                    "[CONFIG] ❌ Failed to read {}: {} (using defaults without overwriting file)",
+                    config_path.display(),
+                    err
+                ));
+                CCslipsConfig::default()
             }
         };
         let config_mtime = fs::metadata(&config_path).and_then(|m| m.modified()).ok();
