@@ -1,15 +1,16 @@
 //! **Gilded Bastion Dark** AI Chat backdrop and chamfered message card painters.
 
-use super::{ConstellationSlot, ResolvedCitadel, ThemeAssets, chamfered_gradient_shape};
+use super::{ResolvedCitadel, ThemeAssets, chamfered_gradient_shape};
 use eframe::egui;
 
 /// Paints the diagonal `ChatCanvas` constellation PNG behind the scrollable chat timeline.
-pub fn paint_chat_backdrop(ui: &egui::Ui, canvas_rect: egui::Rect, c: &ResolvedCitadel) {
-    ThemeAssets::get(ui.ctx()).draw_constellation(
+pub fn paint_chat_backdrop(ui: &egui::Ui, rect: egui::Rect, c: &ResolvedCitadel) {
+    let assets = ThemeAssets::get(ui.ctx());
+    assets.draw_chat_backdrop(
         ui.painter(),
-        canvas_rect,
-        ConstellationSlot::ChatCanvas,
-        c.constellation_opacity * 0.95,
+        rect,
+        c.constellation_opacity * 0.85,
+        c.constellation_opacity,
     );
 }
 

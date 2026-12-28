@@ -60,7 +60,7 @@ Configured under `ui.dark_theme.citadel` in `.ccslips/config_charcoal_slips.json
   - **Central, General & `Settings` Tabs** (`paint_interlocking_tab()`, `paint_central_tab_bar_baseline()`, `paint_panel_tab_baseline()`, `paint_modal_tab_baseline()`): active tab fills match `citadel_grad[0]` with an asymmetric deeper top-left `45°` chamfer (`left_cut = chamfer_tab_active_px + 3.0`, `right_cut = chamfer_tab_active_px`) and interlocking `45°` flared shoulder contours (`3px` flare stepping up out of the baseline and back down into it, masking the baseline cleanly underneath), `bastion_inner_gold` (`#676C78`) perimeter, brightened top ridge (`lerp_color(bastion_inner_gold, line_gold_primary, 0.45)`), frameless `×`/`🔄` glyphs, and recessed `line_control` (`#3A3748`) outlines on inactive tabs. Explicit `stroke_override` values remain untouched. Both Central (`7px + 2px = 9px` top, `left: 5px`) and General (`9px` top) share the exact same dynamic tab-row height and meet the inner `90°` wall flush on both sides.
   - **Right Panel Tabs** (`paint_right_tab_accent()`): top edge `lerp_color(sidebar_grad[0], line_gold_primary, 0.45)` (`#665439`), keeping buttons frameless (`0px` extra horizontal width).
 - **Checked Checkboxes (`themed_checkbox` in `src/ui/theme/bastion/controls.rs`):** When checked under **Gilded Bastion Dark**, checkboxes temporarily render with muted steel-blue fill (`#3B5585`), celestial-blue rim (`#7FA3E0`), and ivory checkmark (`#EFEAE2`), delegating unchanged to `ui.checkbox` in Light mode.
-- **Shared Floating Window Chrome (`with_window_backdrop` in `src/ui/theme/bastion/windows.rs`):** All popout windows (`Settings`, `Tools`, `Context & Compression`, `Help`, `Find & Replace`, and Create/Delete modals) inherit identical opaque `Frame::window` chrome (`visuals.window_fill = keep_modal_grad[0]`, `1px #C8A25A` rim, `8px` rounding) and share one behind-content backdrop: vertical `keep_modal_grad` fill, embedded `constellation_modal_tl_br.png`, `1px` `#343140` inner hairline, and the centered Venetian crimson trapezoid crest PNG (`src/ui/theme/bastion/modal_crest.png`) along the top edge of the modal body.
+- **Shared Floating Window Chrome (`with_window_backdrop` in `src/ui/theme/bastion/windows.rs`):** All popout windows (`Settings`, `Tools`, `Context & Compression`, `Help`, `Find & Replace`, and Create/Delete modals) inherit identical opaque `Frame::window` chrome (`visuals.window_fill = keep_modal_grad[0]`, `1px #C8A25A` rim, `8px` rounding) and share one behind-content backdrop: vertical `keep_modal_grad` fill, embedded `constellation_detail_tl_br.png` (shared by `Modal` and `PopupDetail`), `1px` `#343140` inner hairline, and the centered Venetian crimson trapezoid crest PNG (`src/ui/theme/bastion/modal_crest.png`) along the top edge of the modal body.
 - **AI Assistant Chat Boxes:** `UiPalette::assistant_border` maps to `c.line_gold_dim` (`#6E5B37`) so response cards, empty-state card, bottom controls bar, and subagent/step cards have a crisp dark-gold perimeter.
 - **Active Workspace File Row:** `active_file_row_shape()` paints a left-to-right gold wash (`rgba(200,162,90,0.18) -> rgba(200,162,90,0.04)`), a gold perimeter, and a `2px` `#DEC078` left edge.
 - **Solid Floating Window Title Bars:** `src/main.rs` sets `visuals.window_fill = c.keep_modal_grad[0]` (`#1E1B26`), `visuals.window_stroke = 1px #C8A25A`, and `visuals.window_rounding = 8px` globally so `Settings`, `Help`, `Tools`, `Context & Compression`, `Find & Replace`, and file modals share identical opaque chrome.
@@ -104,25 +104,25 @@ Used in both AI Chat responses and General Panel Markdown preview tabs (`src/ui/
 
 ## 6. Hybrid Decorative PNG Assets (`src/ui/theme/bastion/`)
 
-Decorative layers (the seven sparse-to-dense constellation fields and the modal crimson crest) are embedded as true-alpha RGBA PNGs in `src/ui/theme/bastion/load_theme.rs` via `include_bytes!` (zero runtime disk access), decoded once per `egui::Context` using PNG-only `image` into `ctx.data_mut` via `ThemeAssets::get(ctx)`, and drawn via `textured_quad_clipped()` (UV-cropped `egui::Shape::Mesh` quads). Resizable pane walls, tabs, cards, badges, rows, and CTAs stay procedural under `src/ui/theme/bastion/*.rs` for crisp DPI scaling and live `config_charcoal_slips.json` color overrides.
+Decorative layers (the sparse-to-dense constellation fields, split chat astrolabe artwork, and the modal crimson crest) are embedded as true-alpha RGBA PNGs in `src/ui/theme/bastion/load_theme.rs` via `include_bytes!` (zero runtime disk access), decoded once per `egui::Context` using PNG-only `image` into `ctx.data_mut` via `ThemeAssets::get(ctx)`, and drawn via `textured_quad_clipped()` (UV-cropped `egui::Shape::Mesh` quads). Resizable pane walls, tabs, cards, badges, rows, and CTAs stay procedural under `src/ui/theme/bastion/*.rs` for crisp DPI scaling and live `config_charcoal_slips.json` color overrides.
 
-Constellation PNGs are pre-rendered at normalized `0.68` peak opacity (`CONSTELLATION_PNG_BASE_OPACITY`) so they stay legible standalone; runtime tint scales target opacity back down (`target_opacity / 0.68`) to match the exact `304aa97` subtle alpha values. `modal_crest.png` (`384×24`) embeds the trapezoid at `90%` width and `14/24` height so `modal_crest_shape()` aligns it flush with the top edge of each modal body.
+Textures are positioned with `reveal_slot_rect()` (fixed logical `base_size` scaled by `user_scale`, anchored inside `clip_rect`, revealing more of the artwork as the pane grows) via `constellation_shape_scaled()` / `draw_constellation_scaled()`. Runtime tint scales target opacity against each slot's base opacity (`slot_base_opacity()`): `FULL_ALPHA_PNG_BASE_OPACITY` for `Toolbar`, `ChatLeft`, `ChatRight`, and `PaneCorners`; `LEGACY_CONSTELLATION_PNG_BASE_OPACITY` (`0.68`) for `Sidebar`, `Modal`, `PopupList`, and `PopupDetail`. `modal_crest.png` (`384×24`) embeds the trapezoid at `90%` width and `14/24` height so `modal_crest_shape()` aligns it flush with the top edge of each modal body.
 
-| Asset (`src/ui/theme/bastion/`) | Size | `ConstellationSlot` / Role |
-| --- | --- | --- |
-| `constellation_toolbar_lr.png` | `1024×128` | `Toolbar` (right-anchored aspect lock, `1.00×` × `0.14`) |
-| `constellation_chat_tl_br.png` | `512×768` | `ChatCanvas` (bottom-right aspect lock, `0.95×` × `0.14`) |
-| `constellation_sidebar_tb.png` | `320×768` | `Sidebar` (bottom-center aspect lock, `0.42×` × `0.14`) |
-| `constellation_pane_corners.png` | `768×768` | `PaneCorners` (pinned to pane corners; General `0.35×`, Central `0.30×`) |
-| `constellation_modal_tl_br.png` | `600×480` | `Modal` (bottom-right aspect lock, `0.45×` × `0.14`) |
-| `constellation_popup_tb.png` | `280×260` | `PopupList` (bottom-center inside `ui.min_rect()`, `0.55×` × `0.14`) |
-| `constellation_detail_tl_br.png` | `360×300` | `PopupDetail` (bottom-right inside `ui.min_rect()`; detail `0.55×`, hover `0.50×`) |
-| `modal_crest.png` | `384×24` | Centered Venetian crimson trapezoid crest (`with_window_backdrop`) |
+| Asset (`src/ui/theme/bastion/`) | `ConstellationSlot` / Role |
+| --- | --- |
+| `constellation_toolbar_lr.png` | `Toolbar` (right-anchored reveal rect, `1.00×` × `0.14`) |
+| `constellation_chat_tl_br_left.png` | `ChatLeft` (top-left anchored reveal rect, `0.85×` × `0.14`) |
+| `constellation_chat_tl_br_right.png` | `ChatRight` (bottom-right anchored reveal rect, `1.00×` × `0.14`) |
+| `constellation_sidebar_tb.png` | `Sidebar` (bottom-center reveal rect, `0.42×` × `0.14`) |
+| `constellation_pane_corners.png` | `PaneCorners` (bottom-right reveal rect; General `0.35×`, Central `0.30×`) |
+| `constellation_popup_tb.png` | `PopupList` (bottom-center inside `ui.min_rect()`, `0.55×` × `0.14`) |
+| `constellation_detail_tl_br.png` | `Modal` & `PopupDetail` (bottom-right; modal `0.45×`, detail `0.55×`, hover `0.50×`) |
+| `modal_crest.png` | Centered Venetian crimson trapezoid crest (`with_window_backdrop`) |
 
 | Surface | Slot | Target Opacity × `0.14` | Helper / Z-Order |
 | --- | --- | --- | --- |
 | Global toolbar (`src/ui/toolbar.rs`) | `Toolbar` | `1.00×` (`0.14`) | `bastion::toolbar::paint_toolbar_backdrop` behind toolbar buttons |
-| AI Chat canvas (`src/ui/panels/tabs/ai_chat/mod.rs`) | `ChatCanvas` | `0.95×` (`~0.13`) | `bastion::chat::paint_chat_backdrop` behind scroll timeline |
+| AI Chat canvas (`src/ui/panels/tabs/ai_chat/mod.rs`) | `ChatLeft` / `ChatRight` | `0.85×` / `1.00×` | `bastion::chat::paint_chat_backdrop` (`draw_chat_backdrop`) behind scroll timeline |
 | Flanking sidebars (`src/ui/panels/mod.rs`) | `Sidebar` | `0.42×` (`~0.06`) | `bastion::panels::paint_panel_backdrop` behind panel content |
 | General panel concentric frame (`src/ui/panels/mod.rs`) | `PaneCorners` | `0.35×` (`~0.05`) | `bastion::panels::paint_panel_backdrop` behind PDF/MD/editor |
 | Central editor pane (`src/ui/panels/central.rs`) | `PaneCorners` | `0.30×` (`~0.04`) | `bastion::panels::paint_central_backdrop` behind LaTeX text |
