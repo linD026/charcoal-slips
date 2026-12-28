@@ -156,10 +156,16 @@ fn slot_placement(slot: DecorSlot) -> DecorPlacement {
             inset: egui::vec2(10.0, 10.0),
             base_opacity: FULL_ALPHA_PNG_BASE_OPACITY,
         },
-        DecorSlot::Sidebar | DecorSlot::PopupList => DecorPlacement {
+        DecorSlot::Sidebar => DecorPlacement {
             base_size: egui::vec2(260.0, 560.0),
             anchor: egui::Align2::CENTER_BOTTOM,
             inset: egui::vec2(4.0, 6.0),
+            base_opacity: LEGACY_PNG_BASE_OPACITY,
+        },
+        DecorSlot::PopupList => DecorPlacement {
+            base_size: egui::vec2(260.0, 240.0),
+            anchor: egui::Align2::CENTER_BOTTOM,
+            inset: egui::vec2(4.0, 4.0),
             base_opacity: LEGACY_PNG_BASE_OPACITY,
         },
         DecorSlot::Modal | DecorSlot::PopupDetail => DecorPlacement {
@@ -190,6 +196,23 @@ fn slot_draw_rect(
         );
     }
     let p = slot_placement(slot);
+    if slot == DecorSlot::PopupList {
+        // Fit the entire constellation inside the popup box so short suggestion lists
+        // never clip off the upper stars leaving only the bottom cluster visible.
+        let inner = clip_rect.shrink2(p.inset);
+        let bounds = if inner.is_positive() {
+            inner
+        } else {
+            clip_rect
+        };
+        let tw = tex_size.x.max(1.0);
+        let th = tex_size.y.max(1.0);
+        let cap_w = (p.base_size.x * s).min(bounds.width());
+        let cap_h = (p.base_size.y * s).min(bounds.height());
+        let scale = (cap_w / tw).min(cap_h / th);
+        let size = egui::vec2((tw * scale).max(16.0), (th * scale).max(16.0));
+        return p.anchor.align_size_within_rect(size, bounds);
+    }
     reveal_slot_rect(tex_size, clip_rect, p.base_size * s, p.anchor, p.inset)
 }
 
@@ -431,5 +454,16 @@ mod tests {
         );
         assert_eq!(chat_left.left_top(), large_pane.left_top());
         assert!(chat_left.width() <= 640.01 && chat_left.height() <= 640.01);
+
+        // Short autocomplete popup must fit the whole PopupList constellation inside bounds.
+        let short_popup = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 120.0));
+        let popup_draw = slot_draw_rect(
+            egui::vec2(216.0, 232.0),
+            short_popup,
+            DecorSlot::PopupList,
+            1.0,
+        );
+        assert!(short_popup.contains_rect(popup_draw));
+        assert!(popup_draw.height() <= 112.01);
     }
 }
