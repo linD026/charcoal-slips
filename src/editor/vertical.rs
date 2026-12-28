@@ -258,15 +258,24 @@ fn apply_vertical_insert_on(
         let pos = line_start + col_pos;
         ed.replace_char_range(pos, pos, text, true);
     });
-    vc.col + text.chars().count()
+    if text.contains('\n') {
+        if text.ends_with('\n') {
+            0
+        } else {
+            text.rsplit('\n').next().map_or(0, |s| s.chars().count())
+        }
+    } else {
+        vc.col + text.chars().count()
+    }
 }
 
 fn apply_vertical_backspace_on(editor: &mut VirtualCodeEditor, vc: &VerticalCursor) -> usize {
     if vc.col == 0 {
         return 0;
     }
-    apply_vertical_line_edit_on(editor, vc, |ed, line_start, col_pos, _| {
-        if col_pos > 0 {
+    apply_vertical_line_edit_on(editor, vc, |ed, line_start, col_pos, line_len| {
+        // Only delete on lines that actually reach `vc.col`, leaving shorter lines intact.
+        if line_len >= vc.col && col_pos > 0 {
             let del_end = line_start + col_pos;
             ed.replace_char_range(del_end - 1, del_end, "", true);
         }

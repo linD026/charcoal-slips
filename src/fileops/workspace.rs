@@ -31,6 +31,43 @@ pub fn invalidate_dir_cache() {
     }
 }
 
+/// Writes `content` to `path` atomically via a sibling temp file, `sync_all`, permission
+/// preservation, and `rename` so crashes or concurrent readers never see truncated files.
+pub(crate) fn atomic_write_file(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp_path = parent.join(format!(".{}.ccslips-{}-{}.tmp", file_name, pid, nanos));
+    let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        if let Some(perms) = existing_perms {
+            let _ = f.set_permissions(perms);
+        }
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
 /// Returns `true` for hidden dot-components (except `.` and `..`), `"target"`, or `extra_ignored`.
 pub(crate) fn is_ignored_workspace_component(name: &str, extra_ignored: &[&str]) -> bool {
     (name.starts_with('.') && name != "." && name != "..")

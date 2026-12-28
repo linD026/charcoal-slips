@@ -4,7 +4,7 @@
 //! `src/ai/pmm/db.rs`, auto-scanned autocomplete tables in `src/autocomplete/auto_scan.rs`)
 //! and routes DB access through [`open_db`], [`open_existing_db`], or [`with_db_tx`].
 
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::fs;
 use std::path::Path;
 
@@ -20,7 +20,8 @@ pub(crate) fn open_db(db_path: &Path, schema_sql: &str) -> Result<Connection, St
     }
     let conn = Connection::open(db_path)
         .map_err(|e| format!("Failed to open {}: {}", db_path.display(), e))?;
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS));
+    conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
+        .map_err(|e| format!("Failed to configure busy timeout: {}", e))?;
     conn.execute_batch(schema_sql)
         .map_err(|e| format!("Failed to initialize DB schema: {}", e))?;
     Ok(conn)
@@ -31,20 +32,33 @@ pub(crate) fn open_existing_db(
     db_path: &Path,
     schema_sql: &str,
 ) -> Result<Option<Connection>, String> {
-    if !db_path.exists() {
-        return Ok(None);
-    }
-    open_db(db_path, schema_sql).map(Some)
+    let conn = match Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        Ok(c) => c,
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if err.code == rusqlite::ErrorCode::CannotOpen =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(format!("Failed to open {}: {}", db_path.display(), e)),
+    };
+    conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
+        .map_err(|e| format!("Failed to configure busy timeout: {}", e))?;
+    conn.execute_batch(schema_sql)
+        .map_err(|e| format!("Failed to initialize DB schema: {}", e))?;
+    Ok(Some(conn))
 }
 
-/// Executes `f` inside an atomic SQLite transaction on `db_path` and commits on `Ok`.
+/// Executes `f` inside an atomic SQLite `IMMEDIATE` transaction on `db_path` and commits on `Ok`.
 pub(crate) fn with_db_tx<T, F>(db_path: &Path, schema_sql: &str, f: F) -> Result<T, String>
 where
     F: FnOnce(&Transaction<'_>) -> Result<T, String>,
 {
     let mut conn = open_db(db_path, schema_sql)?;
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("Failed to start transaction: {}", e))?;
     let out = f(&tx)?;
     tx.commit()

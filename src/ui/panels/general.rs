@@ -450,7 +450,7 @@ impl CCslipsApp {
             )
         };
 
-        match fs::write(&path, &content) {
+        match crate::fileops::workspace::atomic_write_file(&path, &content) {
             Ok(()) => {
                 self.finish_file_save(&path, &content, text_gen, &shared_buf, "Saved (General)");
                 true
@@ -1120,7 +1120,7 @@ impl CCslipsApp {
                     _ => None,
                 };
                 if let Some((path, content, text_gen, shared_buf)) = write_args {
-                    match fs::write(&path, &content) {
+                    match crate::fileops::workspace::atomic_write_file(&path, &content) {
                         Ok(()) => {
                             self.finish_file_save(
                                 &path,

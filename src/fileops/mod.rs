@@ -262,7 +262,7 @@ impl CCslipsApp {
             let content = self.editor.flat_text().to_string();
             let text_gen = self.editor.text_generation();
             let shared_buf = self.editor.shared_buffer();
-            match fs::write(&path, &content) {
+            match workspace::atomic_write_file(&path, &content) {
                 Ok(_) => {
                     self.finish_file_save(&path, &content, text_gen, &shared_buf, "Saved");
                     true
@@ -369,7 +369,6 @@ impl CCslipsApp {
                 && let Some(crate::ui::panels::general::GeneralTabItem::Editor(pane)) =
                     self.general_panel.tabs.get(tab_idx)
                 && pane.file.is_some()
-                && pane.is_dirty()
             {
                 all_ok = false;
             }

@@ -533,7 +533,9 @@ fn parse_numbered_heading_title(line: &str) -> Option<String> {
     }
     let trimmed = line.trim();
     let mut parts = trimmed.splitn(2, char::is_whitespace);
-    let prefix = parts.next()?.trim_end_matches('.');
+    let raw_prefix = parts.next()?;
+    let has_dot = raw_prefix.ends_with('.');
+    let prefix = raw_prefix.trim_end_matches('.');
     let rest = parts.next()?.trim();
     if rest.is_empty() || !rest.chars().any(char::is_alphabetic) {
         return None;
@@ -543,12 +545,15 @@ fn parse_numbered_heading_title(line: &str) -> Option<String> {
         && prefix
             .split('.')
             .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()));
-    let is_roman = !prefix.is_empty()
+    // Require a trailing period for single-letter/Roman prefixes so prose like "A cache ..."
+    // or "I evaluated ..." is never misclassified as a section heading.
+    let is_roman = has_dot
+        && !prefix.is_empty()
         && prefix.len() <= 5
         && prefix
             .chars()
             .all(|c| matches!(c, 'I' | 'V' | 'X' | 'L' | 'C'));
-    let is_alpha = prefix.len() == 1 && prefix.chars().all(|c| c.is_ascii_uppercase());
+    let is_alpha = has_dot && prefix.len() == 1 && prefix.chars().all(|c| c.is_ascii_uppercase());
 
     if is_arabic || is_roman || is_alpha {
         Some(rest.to_string())

@@ -388,6 +388,15 @@ impl CCslipsApp {
         let inserted_chars = block.edited_text.chars().count();
         self.editor
             .replace_char_range(start_char, end_char, &block.edited_text, true);
+        // Shift char-offset hints for remaining blocks after the edited span.
+        let delta = inserted_chars as isize - (end_char.saturating_sub(start_char)) as isize;
+        if delta != 0 {
+            for rem in &mut self.file_sync.conflict_blocks {
+                if rem.start_char > start_char {
+                    rem.start_char = (rem.start_char as isize + delta).max(0) as usize;
+                }
+            }
+        }
         let target = start_char + inserted_chars;
         self.jump_request = Some((start_char, target));
         ctx.request_repaint();

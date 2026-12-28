@@ -428,7 +428,14 @@ pub fn locate_text_block(haystack: &str, needle: &str, hint_char: usize) -> Opti
             .all(|(k, nl)| hay_lines[start_l + k].trim() == *nl);
         if matches {
             let s = offsets[start_l];
-            let e = offsets[start_l + needle_lines.len()];
+            let mut e = offsets[start_l + needle_lines.len()];
+            // Preserve the following line boundary when `needle` omits a trailing newline.
+            if !needle.ends_with('\n') {
+                let last_line = hay_lines[start_l + needle_lines.len() - 1];
+                let trailing_nl =
+                    last_line.len() - crate::utils::strip_line_ending(last_line).len();
+                e = e.saturating_sub(trailing_nl);
+            }
             let dist = s.abs_diff(hint_char);
             if best_line.is_none_or(|(bd, _, _)| dist < bd) {
                 best_line = Some((dist, s, e));

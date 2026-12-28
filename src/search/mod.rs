@@ -387,6 +387,16 @@ impl CCslipsApp {
         let mut did_replace = false;
 
         if match_item.start <= total_chars && match_item.end <= total_chars {
+            let current_slice = self
+                .editor
+                .slice_chars_string(match_item.start, match_item.end);
+            if current_slice != self.search_state.find_query {
+                self.append_log(
+                    "[SEARCH] ⚠ Match range became stale after buffer edit; refreshing search.",
+                );
+                self.perform_search_internal(false, false, true);
+                return;
+            }
             let replacement = self.search_state.replace_query.clone();
             self.editor
                 .replace_char_range(match_item.start, match_item.end, &replacement, true);
@@ -456,7 +466,9 @@ impl CCslipsApp {
                 let count = content.matches(&query).count();
                 if count > 0 {
                     let new_content = content.replace(&query, &replace_with);
-                    if let Err(err) = fs::write(&path, &new_content) {
+                    if let Err(err) =
+                        crate::fileops::workspace::atomic_write_file(&path, &new_content)
+                    {
                         self.append_log(&format!(
                             "[ERROR] Replace failed for {}: {}",
                             path.display(),

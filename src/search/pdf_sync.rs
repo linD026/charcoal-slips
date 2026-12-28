@@ -66,8 +66,15 @@ pub fn plain_pdf_fallback_jump(
         active_file,
         collect_workspace_files(working_dir, Some(&["tex"]), &[]),
     );
+    let canon_active = active_file.and_then(|p| fs::canonicalize(p).ok());
+    let is_active_path = |path: &Path| -> bool {
+        active_file == Some(path)
+            || canon_active
+                .as_ref()
+                .is_some_and(|ca| fs::canonicalize(path).ok().as_ref() == Some(ca))
+    };
     let read_source = |path: &Path| -> Option<String> {
-        if active_file == Some(path) {
+        if is_active_path(path) {
             Some(active_text.to_string())
         } else {
             fs::read_to_string(path).ok()
@@ -144,11 +151,15 @@ fn prioritize_tex_files(
     active_file: Option<&Path>,
     tex_files: Vec<PathBuf>,
 ) -> Vec<PathBuf> {
+    let canon_active = active_file.and_then(|p| fs::canonicalize(p).ok());
     let mut tiers: [Vec<PathBuf>; 6] = Default::default();
     let mut seen_active = false;
 
     for path in tex_files {
-        let is_active = active_file == Some(path.as_path());
+        let is_active = active_file == Some(path.as_path())
+            || canon_active
+                .as_ref()
+                .is_some_and(|ca| fs::canonicalize(&path).ok().as_ref() == Some(ca));
         if is_active {
             seen_active = true;
         }
@@ -703,19 +714,37 @@ fn find_section_byte_span(
     let mut headings: Vec<(usize, u8, String)> = Vec::new();
     let mut offset = 0usize;
     for line in source.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if !trimmed.starts_with('%') {
-            for &(cmd, level) in &cmds {
-                if let Some(cmd_rel) = line.find(cmd) {
-                    let after = &line[cmd_rel + cmd.len()..];
-                    let after = after.strip_prefix('*').unwrap_or(after).trim_start();
-                    if after.starts_with('{')
-                        && let Some((inner, _)) = read_braced_group(after, 0)
-                    {
-                        let normalized = norm(inner);
-                        if !normalized.is_empty() {
-                            headings.push((offset + cmd_rel, level, normalized));
-                        }
+        let code_line = crate::utils::strip_tex_comment(line);
+        let code_bytes = code_line.as_bytes();
+        for &(cmd, level) in &cmds {
+            let mut search_from = 0usize;
+            while let Some(rel) = code_line[search_from..].find(cmd) {
+                let cmd_rel = search_from + rel;
+                search_from = cmd_rel + cmd.len();
+                // Skip escaped `\\section` or longer command prefixes like `\sectioning`.
+                if is_escaped_byte(code_bytes, cmd_rel) {
+                    continue;
+                }
+                let mut after = &code_line[search_from..];
+                if after
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+                {
+                    continue;
+                }
+                after = after.strip_prefix('*').unwrap_or(after).trim_start();
+                if after.starts_with('[')
+                    && let Some((_, end_bracket)) = read_bracket_group(after, 0)
+                {
+                    after = after[end_bracket..].trim_start();
+                }
+                if after.starts_with('{')
+                    && let Some((inner, _)) = read_braced_group(after, 0)
+                {
+                    let normalized = norm(inner);
+                    if !normalized.is_empty() {
+                        headings.push((offset + cmd_rel, level, normalized));
                     }
                     break;
                 }

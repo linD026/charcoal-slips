@@ -309,18 +309,7 @@ pub fn highlight_latex_line(
                 }
             }
             LexerState::VerbatimCmdWait => {
-                if ch == '*' {
-                    append_merged(
-                        &mut job,
-                        line,
-                        &mut pending,
-                        i,
-                        i + 1,
-                        colors.command,
-                        &font,
-                    );
-                    i += 1;
-                } else if ch.is_whitespace() {
+                if ch.is_whitespace() {
                     append_merged(
                         &mut job,
                         line,
