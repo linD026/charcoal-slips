@@ -1,5 +1,9 @@
 # Charcoal Slips
 
+<div style="text-align: center;">
+  <img src="static/app_icon_512.png" alt="Charcoal Slips Logo" style="width: 32%;">
+</div>
+
 Charcoal Slips (`ccslips`) is a lightweight LaTeX editor with an integrated agentic assistant for writing and grammar checking.
 It helps users check grammar, inspect workspace files, and navigate LaTeX projects alongside search/replace, syntax highlighting, autocompletion, and built-in PDF preview.
 You can customize themes, build commands, autocomplete templates, and AI endpoints from JSON config or `Settings`.

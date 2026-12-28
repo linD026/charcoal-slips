@@ -31,6 +31,9 @@ use std::time::{Instant, SystemTime};
 pub const CONFIG_PATH: &str = ".ccslips/config_charcoal_slips.json";
 pub const DB_PATH: &str = ".ccslips/ccslips.db";
 
+const APP_ICON_PNG: &[u8] =
+    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/static/app_icon.png"));
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RightTab {
     Chat,
@@ -529,10 +532,24 @@ impl eframe::App for CCslipsApp {
     }
 }
 
+fn load_app_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(APP_ICON_PNG).expect("embedded app icon PNG must be valid")
+}
+
 fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1400.0, 900.0])
+            .with_app_id("ccslips")
+            .with_icon(load_app_icon()),
+        ..Default::default()
+    };
+
     eframe::run_native(
         "Charcoal Slips",
-        eframe::NativeOptions::default(),
+        //eframe::NativeOptions::default(),
+        options,
         Box::new(|cc| Box::new(CCslipsApp::new(cc))),
     )
 }
