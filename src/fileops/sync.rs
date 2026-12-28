@@ -7,7 +7,6 @@
 //! backed by [`crate::text_diff`], with a bottom status/iterator banner.
 
 use crate::CCslipsApp;
-use crate::config::file_mtime;
 use crate::fileops::FileEventKind;
 use crate::monitor::{MonitoredResource, ResourceCategory, ResourceMetrics};
 use crate::text_diff::{compute_diff_hunks, locate_text_block};
@@ -67,8 +66,11 @@ pub struct OpenFileSyncState {
     pub external_state: ExternalFileState,
     pub conflict_blocks: Vec<ConflictBlock>,
     pub pending_disk_text: Option<String>,
+    /// Disk fingerprint captured when conflict blocks were built (never overwritten by unseen edits).
+    pub pending_disk_mtime: Option<SystemTime>,
+    pub pending_disk_len: u64,
     /// Last disk hash for which we built conflict blocks (prevents re-logging duplicate checks).
-    last_conflict_hash: Option<u64>,
+    pub(crate) last_conflict_hash: Option<u64>,
     next_block_id: usize,
     /// Zero-based index of the currently focused conflict block in the bottom iterator banner.
     pub active_conflict_idx: usize,
@@ -90,6 +92,8 @@ impl OpenFileSyncState {
             external_state: ExternalFileState::Clean,
             conflict_blocks: Vec::new(),
             pending_disk_text: None,
+            pending_disk_mtime: None,
+            pending_disk_len: 0,
             last_conflict_hash: None,
             next_block_id: 1,
             active_conflict_idx: 0,
@@ -100,6 +104,8 @@ impl OpenFileSyncState {
         self.external_state = ExternalFileState::Clean;
         self.conflict_blocks.clear();
         self.pending_disk_text = None;
+        self.pending_disk_mtime = None;
+        self.pending_disk_len = 0;
         self.last_conflict_hash = None;
         self.active_conflict_idx = 0;
     }
@@ -133,6 +139,8 @@ impl OpenFileSyncState {
         local_text: &str,
         disk_text: &str,
         disk_hash: u64,
+        disk_mtime: Option<SystemTime>,
+        disk_len: u64,
     ) {
         let hunks = compute_diff_hunks(local_text, disk_text);
         self.conflict_blocks = hunks
@@ -152,6 +160,8 @@ impl OpenFileSyncState {
             })
             .collect();
         self.pending_disk_text = Some(disk_text.to_string());
+        self.pending_disk_mtime = disk_mtime;
+        self.pending_disk_len = disk_len;
         self.last_conflict_hash = Some(disk_hash);
         self.active_conflict_idx = 0;
         self.external_state = ExternalFileState::Conflict;
@@ -289,7 +299,7 @@ impl CCslipsApp {
 
             let text_gen = self.editor.text_generation();
             let shared_buf = self.editor.shared_buffer();
-            self.file_sync.last_disk_mtime = file_mtime(&path).or(disk_mtime);
+            self.file_sync.last_disk_mtime = disk_mtime;
             self.file_sync.last_disk_len = disk_len;
             self.file_sync.last_disk_hash = disk_hash;
             self.file_sync.saved_text_generation = text_gen;
@@ -310,7 +320,7 @@ impl CCslipsApp {
         // Dirty buffer + external change: compute modified blocks without overwriting either side.
         let local_text = self.editor.flat_text().to_string();
         if hash_text(&local_text) == disk_hash {
-            self.file_sync.last_disk_mtime = file_mtime(&path).or(disk_mtime);
+            self.file_sync.last_disk_mtime = disk_mtime;
             self.file_sync.last_disk_len = disk_len;
             self.file_sync.last_disk_hash = disk_hash;
             self.file_sync.saved_text_generation = self.editor.text_generation();
@@ -318,8 +328,13 @@ impl CCslipsApp {
             return;
         }
 
-        self.file_sync
-            .populate_conflict_blocks(&local_text, &disk_text, disk_hash);
+        self.file_sync.populate_conflict_blocks(
+            &local_text,
+            &disk_text,
+            disk_hash,
+            disk_mtime,
+            disk_len,
+        );
         self.jump_to_conflict_block_idx(0);
         self.append_log(&format!(
             "[FILE] ⚠ External modification conflict ({} block(s)): {}",
@@ -394,38 +409,41 @@ impl CCslipsApp {
             self.file_sync.active_conflict_idx = self.file_sync.active_conflict_idx.min(max_idx);
             return;
         }
-        if let Some(path) = self.current_file.clone()
-            && let Ok(meta) = fs::metadata(&path)
-        {
-            self.file_sync.last_disk_mtime = meta.modified().ok();
-            self.file_sync.last_disk_len = meta.len();
-            if let Ok(disk_now) = fs::read_to_string(&path) {
-                self.file_sync.last_disk_hash = hash_text(&disk_now);
-                let text_gen = self.editor.text_generation();
-                let shared_buf = self.editor.shared_buffer();
-                let matches_disk =
-                    hash_text(self.editor.flat_text()) == self.file_sync.last_disk_hash;
-                if matches_disk {
-                    self.file_sync.saved_text_generation = text_gen;
-                }
-                let mtime = self.file_sync.last_disk_mtime;
-                let len = self.file_sync.last_disk_len;
-                let hash = self.file_sync.last_disk_hash;
-                for tab in &mut self.general_panel.tabs {
-                    if let crate::ui::panels::general::GeneralTabItem::Editor(pane) = tab
-                        && std::rc::Rc::ptr_eq(&pane.editor.shared_buffer(), &shared_buf)
-                    {
-                        pane.file_sync.last_disk_mtime = mtime;
-                        pane.file_sync.last_disk_len = len;
-                        pane.file_sync.last_disk_hash = hash;
-                        if matches_disk {
-                            pane.file_sync.saved_text_generation = text_gen;
-                        }
-                        pane.file_sync.clear_conflicts();
+        if let Some(path) = self.current_file.clone() {
+            if !path.exists() {
+                self.file_sync.external_state = ExternalFileState::Deleted;
+                return;
+            }
+            // Stamp the exact version that the user actually reviewed so unseen V2 writes
+            // are never silently marked clean and overwritten on the next Ctrl+S.
+            let reviewed_mtime = self.file_sync.pending_disk_mtime;
+            let reviewed_len = self.file_sync.pending_disk_len;
+            let reviewed_hash = self
+                .file_sync
+                .last_conflict_hash
+                .or_else(|| self.file_sync.pending_disk_text.as_deref().map(hash_text))
+                .unwrap_or(self.file_sync.last_disk_hash);
+            self.file_sync.last_disk_mtime = reviewed_mtime;
+            self.file_sync.last_disk_len = reviewed_len;
+            self.file_sync.last_disk_hash = reviewed_hash;
+            let text_gen = self.editor.text_generation();
+            let shared_buf = self.editor.shared_buffer();
+            let matches_reviewed = hash_text(self.editor.flat_text()) == reviewed_hash;
+            if matches_reviewed {
+                self.file_sync.saved_text_generation = text_gen;
+            }
+            for tab in &mut self.general_panel.tabs {
+                if let crate::ui::panels::general::GeneralTabItem::Editor(pane) = tab
+                    && std::rc::Rc::ptr_eq(&pane.editor.shared_buffer(), &shared_buf)
+                {
+                    pane.file_sync.last_disk_mtime = reviewed_mtime;
+                    pane.file_sync.last_disk_len = reviewed_len;
+                    pane.file_sync.last_disk_hash = reviewed_hash;
+                    if matches_reviewed {
+                        pane.file_sync.saved_text_generation = text_gen;
                     }
+                    pane.file_sync.clear_conflicts();
                 }
-            } else if let Some(disk_text) = self.file_sync.pending_disk_text.as_deref() {
-                self.file_sync.last_disk_hash = hash_text(disk_text);
             }
             self.notify_file_event(FileEventKind::ExternalModified, Some(&path));
         }
@@ -477,7 +495,7 @@ mod tests {
         let local = "alpha\nbeta-local\ngamma\n";
         let external = "alpha\nbeta-ext\ngamma\n";
         let h = hash_text(external);
-        state.populate_conflict_blocks(local, external, h);
+        state.populate_conflict_blocks(local, external, h, None, external.len() as u64);
         assert_eq!(state.external_state, ExternalFileState::Conflict);
         assert_eq!(state.conflict_blocks.len(), 1);
         assert_eq!(state.conflict_blocks[0].local_text, "beta-local\n");

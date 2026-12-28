@@ -411,6 +411,9 @@ fn run_pdfium_session(
                             ctx.request_repaint();
                         }
                         Err(e) => {
+                            if queue.pending_load.is_none() {
+                                queue.active_generation = doc_generation;
+                            }
                             let _ = tx_evt.send(WorkerEvent::DocumentError {
                                 generation,
                                 error: format!("Failed to parse PDF '{}': {}", path.display(), e),
@@ -420,6 +423,9 @@ fn run_pdfium_session(
                     }
                 }
                 Err(e) => {
+                    if queue.pending_load.is_none() {
+                        queue.active_generation = doc_generation;
+                    }
                     let _ = tx_evt.send(WorkerEvent::DocumentError {
                         generation,
                         error: format!("Failed to read PDF '{}': {}", path.display(), e),

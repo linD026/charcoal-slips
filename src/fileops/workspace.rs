@@ -177,11 +177,88 @@ pub fn sort_paths_by_workspace_priority(working_dir: &Path, paths: &mut [PathBuf
 /// When `extensions` is `Some(&[...])`, filters to files whose extension matches any entry
 /// case-insensitively. Directories named `.git`, `target`, hidden dot-dirs, or listed in
 /// `extra_ignored_dirs` are pruned during traversal.
+/// Returns `true` when `path` resolves strictly inside `canon_root` (following symlinks)
+/// and does not enter any ignored workspace component.
+pub(crate) fn is_within_workspace_canon(canon_root: &Path, path: &Path) -> bool {
+    let Ok(canon_target) = fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(rel) = canon_target.strip_prefix(canon_root) else {
+        return false;
+    };
+    !has_ignored_component(rel, &[])
+}
+
+/// Validates a user-supplied creation path relative to `base_path` inside `working_dir`.
+/// Rejects empty names, absolute paths, `..` traversal, ignored components, and escaping symlinks.
+pub(crate) fn resolve_create_target(
+    working_dir: &Path,
+    base_path: &Path,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Name must not be empty.".to_string());
+    }
+    let rel = Path::new(trimmed);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(format!(
+            "Refused path '{}': must stay relative inside the workspace.",
+            trimmed
+        ));
+    }
+    if has_ignored_component(rel, &[]) {
+        return Err(format!(
+            "Refused path '{}': cannot create inside hidden or ignored directories.",
+            trimmed
+        ));
+    }
+    let canon_root = fs::canonicalize(working_dir)
+        .map_err(|e| format!("Failed to resolve workspace root: {e}"))?;
+    let canon_base = fs::canonicalize(base_path)
+        .map_err(|e| format!("Failed to resolve parent directory: {e}"))?;
+    if !canon_base.starts_with(&canon_root) {
+        return Err("Parent directory escapes the workspace root.".to_string());
+    }
+    let base_rel = canon_base
+        .strip_prefix(&canon_root)
+        .unwrap_or(Path::new(""));
+    if has_ignored_component(base_rel, &[]) {
+        return Err("Cannot create inside hidden or ignored directories.".to_string());
+    }
+    // Check existing intermediate ancestors stay inside the workspace (guards symlinked parents).
+    let mut cur = canon_base.clone();
+    for comp in rel.components() {
+        if let std::path::Component::Normal(part) = comp {
+            cur.push(part);
+            if (cur.exists() || cur.symlink_metadata().is_ok())
+                && !is_within_workspace_canon(&canon_root, &cur)
+            {
+                return Err(format!(
+                    "Refused path '{}': existing ancestor escapes the workspace.",
+                    trimmed
+                ));
+            }
+        }
+    }
+    Ok(canon_base.join(rel))
+}
+
 pub fn collect_workspace_files(
     working_dir: &Path,
     extensions: Option<&[&str]>,
     extra_ignored_dirs: &[&str],
 ) -> Vec<PathBuf> {
+    let canon_root = fs::canonicalize(working_dir).ok();
     let mut files: Vec<PathBuf> = walkdir::WalkDir::new(working_dir)
         .into_iter()
         .filter_entry(|entry| {
@@ -197,6 +274,9 @@ pub fn collect_workspace_files(
             let ft = entry.file_type();
             if ft.is_symlink() {
                 entry.path().is_file()
+                    && canon_root
+                        .as_deref()
+                        .is_some_and(|root| is_within_workspace_canon(root, entry.path()))
             } else {
                 ft.is_file()
             }
@@ -241,6 +321,7 @@ pub fn list_sorted_dir_entries(
         return Arc::clone(cached);
     }
 
+    let canon_dir = fs::canonicalize(dir).ok();
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     if let Ok(entries) = fs::read_dir(dir) {
@@ -250,16 +331,24 @@ pub fn list_sorted_dir_entries(
             if name.starts_with('.') || (skip_target && name == "target") {
                 continue;
             }
-            let is_dir = entry
-                .file_type()
-                .map(|ft| {
-                    if ft.is_symlink() {
+            let ft = entry.file_type().ok();
+            let is_symlink = ft.as_ref().is_some_and(|t| t.is_symlink());
+            if is_symlink
+                && !canon_dir
+                    .as_deref()
+                    .is_some_and(|root| is_within_workspace_canon(root, &p))
+            {
+                continue;
+            }
+            let is_dir = ft
+                .map(|t| {
+                    if t.is_symlink() {
                         p.is_dir()
                     } else {
-                        ft.is_dir()
+                        t.is_dir()
                     }
                 })
-                .unwrap_or_else(|_| p.is_dir());
+                .unwrap_or_else(|| p.is_dir());
             if is_dir {
                 dirs.push(p);
             } else if key.file_ext_filter.as_deref().is_none_or(|ext| {

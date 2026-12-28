@@ -371,8 +371,6 @@ impl PdfViewerState {
 
         self.doc_generation = self.doc_generation.saturating_add(1);
         self.doc_path = Some(path.clone());
-        self.texture_cache.in_flight_renders.clear();
-        self.metadata_cache.requested_metadata.clear();
 
         if let Some(tx) = &self.tx_cmd {
             let _ = tx.send(WorkerCommand::LoadDocument {
@@ -459,6 +457,9 @@ impl PdfViewerState {
                 WorkerEvent::DocumentError { generation, error } => {
                     if generation >= self.doc_generation {
                         self.last_error = Some(error);
+                        if self.loaded_generation > 0 {
+                            self.doc_generation = self.loaded_generation;
+                        }
                     }
                 }
                 WorkerEvent::PageRendered {

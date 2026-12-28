@@ -578,8 +578,12 @@ fn search_float_hint(
                 });
             }
             // Follow `\input{...}` / `\include{...}` inside the matching float block (e.g. `tab/results.tex`).
+            let canon_root = std::fs::canonicalize(working_dir).ok();
             for inp in inputs {
                 if let Some(inp_path) = resolve_asset_path(working_dir, path, inp, &["tex"])
+                    && canon_root.as_deref().is_some_and(|root| {
+                        crate::fileops::workspace::is_within_workspace_canon(root, &inp_path)
+                    })
                     && let Some(inp_text) = read_source(&inp_path)
                     && let Some((line, col)) =
                         search_slice_for_candidates(&inp_text, &candidates, macros)

@@ -60,7 +60,14 @@ impl CCslipsApp {
             FileOperation::CreateFile(base_path) => {
                 let name = self.file_op_input.trim();
                 if !name.is_empty() {
-                    let target = base_path.join(name);
+                    let wd = PathBuf::from(&self.config.build.working_directory);
+                    let target = match workspace::resolve_create_target(&wd, &base_path, name) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            self.append_log(&format!("[ERROR] ❌ {}", e));
+                            return;
+                        }
+                    };
                     match fs::OpenOptions::new()
                         .write(true)
                         .create_new(true)
@@ -83,7 +90,14 @@ impl CCslipsApp {
             FileOperation::CreateDir(base_path) => {
                 let name = self.file_op_input.trim();
                 if !name.is_empty() {
-                    let target = base_path.join(name);
+                    let wd = PathBuf::from(&self.config.build.working_directory);
+                    let target = match workspace::resolve_create_target(&wd, &base_path, name) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            self.append_log(&format!("[ERROR] ❌ {}", e));
+                            return;
+                        }
+                    };
                     match fs::create_dir_all(&target) {
                         Ok(_) => {
                             self.append_log(&format!(
@@ -99,19 +113,34 @@ impl CCslipsApp {
             }
             FileOperation::Delete(paths) => {
                 let mut deleted_any = false;
+                let wd = PathBuf::from(&self.config.build.working_directory);
+                let canon_root = fs::canonicalize(&wd).ok();
                 for path in paths {
-                    if !path.exists() {
+                    let Ok(sym_meta) = fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    // Confirm the entry's parent resides strictly inside the workspace root.
+                    let in_workspace = canon_root.as_deref().is_some_and(|root| {
+                        path.parent()
+                            .and_then(|p| fs::canonicalize(p).ok())
+                            .is_some_and(|canon_p| canon_p.starts_with(root))
+                    });
+                    if !in_workspace {
+                        self.append_log(&format!(
+                            "[ERROR] ❌ Refused delete outside workspace: {}",
+                            path.display()
+                        ));
                         continue;
                     }
-
-                    let wd = PathBuf::from(&self.config.build.working_directory);
+                    let is_symlink = sym_meta.file_type().is_symlink();
                     // Resolve relative key before unlinking so symlinked paths still match.
                     let delete_rel = self
                         .workspace_intel
                         .auto_scan
                         .resolve_rel_for_delete(&wd, &path);
 
-                    let removed_ok = if path.is_dir() {
+                    // Never follow symlinks when deleting: unlink the symlink itself via remove_file.
+                    let removed_ok = if !is_symlink && sym_meta.is_dir() {
                         match fs::remove_dir_all(&path) {
                             Ok(_) => {
                                 self.append_log(&format!(

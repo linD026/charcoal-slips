@@ -8,6 +8,7 @@
 use crate::CCslipsApp;
 use crate::config::parse_hex;
 use crate::editor::vertical::{apply_alt_drag_update_for, handle_vertical_edit_input_for};
+use crate::fileops::ExternalFileState;
 use crate::ui::panels::document_pane::{
     DeletedNoticeAction, DocumentPane, TabChipAction, apply_sync_env_edits_for,
     format_workspace_rel_label, render_bracket_matches_for, render_conflict_bottom_bar,
@@ -409,6 +410,8 @@ impl CCslipsApp {
                                     &local_text,
                                     &disk_text,
                                     disk_hash,
+                                    meta.modified().ok(),
+                                    meta.len(),
                                 );
                                 self.append_log(&format!(
                                     "[FILE] ⚠ Skipped General save (external conflict): {}",
@@ -1253,31 +1256,42 @@ impl CCslipsApp {
         let mut notify_external_modified = None;
         if applied_conflict {
             if pane.file_sync.conflict_blocks.is_empty() {
-                let resolved_path = pane.file.clone();
-                if let Some(ref p) = resolved_path
-                    && let Ok(meta) = fs::metadata(p)
-                {
-                    pane.file_sync.last_disk_mtime = meta.modified().ok();
-                    pane.file_sync.last_disk_len = meta.len();
-                    if let Ok(disk_now) = fs::read_to_string(p) {
-                        let disk_hash = crate::fileops::sync::hash_text(&disk_now);
-                        pane.file_sync.last_disk_hash = disk_hash;
+                let resolved_path: Option<PathBuf> = pane.file.clone();
+                if let Some(ref p) = resolved_path {
+                    if !p.exists() {
+                        pane.file_sync.external_state = ExternalFileState::Deleted;
+                    } else {
+                        let reviewed_mtime = pane.file_sync.pending_disk_mtime;
+                        let reviewed_len = pane.file_sync.pending_disk_len;
+                        let reviewed_hash = pane
+                            .file_sync
+                            .last_conflict_hash
+                            .or_else(|| {
+                                pane.file_sync
+                                    .pending_disk_text
+                                    .as_deref()
+                                    .map(crate::fileops::sync::hash_text)
+                            })
+                            .unwrap_or(pane.file_sync.last_disk_hash);
+                        pane.file_sync.last_disk_mtime = reviewed_mtime;
+                        pane.file_sync.last_disk_len = reviewed_len;
+                        pane.file_sync.last_disk_hash = reviewed_hash;
                         let local_now = pane.editor.flat_text().to_string();
-                        if crate::fileops::sync::hash_text(&local_now) == disk_hash {
+                        if crate::fileops::sync::hash_text(&local_now) == reviewed_hash {
                             pane.file_sync.saved_text_generation = pane.editor.text_generation();
                         }
+                        pane.file_sync.clear_conflicts();
+                        notify_external_modified = Some((
+                            p.clone(),
+                            reviewed_mtime,
+                            reviewed_len,
+                            reviewed_hash,
+                            pane.file_sync.saved_text_generation,
+                        ));
                     }
+                } else {
+                    pane.file_sync.clear_conflicts();
                 }
-                pane.file_sync.clear_conflicts();
-                notify_external_modified = resolved_path.map(|p| {
-                    (
-                        p,
-                        pane.file_sync.last_disk_mtime,
-                        pane.file_sync.last_disk_len,
-                        pane.file_sync.last_disk_hash,
-                        pane.file_sync.saved_text_generation,
-                    )
-                });
             } else {
                 let max_idx = pane.file_sync.conflict_blocks.len() - 1;
                 pane.file_sync.active_conflict_idx =
