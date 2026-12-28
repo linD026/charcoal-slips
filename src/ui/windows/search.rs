@@ -210,11 +210,6 @@ impl CCslipsApp {
                                     current_active_match_file.as_ref() == Some(&summary.file);
 
                                 ui.horizontal(|ui| {
-                                    let label_res = ui.selectable_label(is_active_file, &rel);
-                                    if label_res.clicked() {
-                                        jump_to_file = Some(summary.file.clone());
-                                    }
-
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -243,6 +238,20 @@ impl CCslipsApp {
                                                 format!("{} matches", summary.initial_matches)
                                             };
                                             ui.weak(count_label);
+
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    let label_res =
+                                                        ui.add(egui::SelectableLabel::new(
+                                                            is_active_file,
+                                                            egui::WidgetText::from(&rel),
+                                                        ));
+                                                    if label_res.on_hover_text(&rel).clicked() {
+                                                        jump_to_file = Some(summary.file.clone());
+                                                    }
+                                                },
+                                            );
                                         },
                                     );
                                 });
@@ -257,7 +266,16 @@ impl CCslipsApp {
                                 .default_open(false)
                                 .show(ui, |ui| {
                                     for path in &self.search_state.zero_match_files {
-                                        ui.weak(display_rel_path(path, &working_dir));
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(display_rel_path(
+                                                    path,
+                                                    &working_dir,
+                                                ))
+                                                .weak(),
+                                            )
+                                            .truncate(true),
+                                        );
                                     }
                                 });
                             }

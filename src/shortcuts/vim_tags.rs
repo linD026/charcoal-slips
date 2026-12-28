@@ -138,7 +138,10 @@ impl CCslipsApp {
             return false;
         };
         if !self.open_file(loc.file.clone(), true) {
-            self.tag_stack.push(loc);
+            // Only keep the tag entry when a dirty/conflicted save blocked switching; drop deleted files.
+            if loc.file.exists() {
+                self.tag_stack.push(loc);
+            }
             return false;
         }
         self.jump_request = Some((loc.char_idx, loc.char_idx));

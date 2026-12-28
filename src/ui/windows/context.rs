@@ -116,7 +116,7 @@ impl CCslipsApp {
                     ui,
                     palette.citadel.as_ref(),
                     |ui| {
-                let inner_w = ui.available_width().max(320.0);
+                let _inner_w = ui.available_width().max(320.0);
 
                 // Header: model · used/limit (pct%) + auto-compact note.
                 let model_label = if self.config.ai.model.trim().is_empty() {
@@ -317,11 +317,12 @@ impl CCslipsApp {
                             let scroll_w = ui.spacing().scroll.bar_width
                                 + ui.spacing().scroll.bar_inner_margin
                                 + ui.spacing().scroll.bar_outer_margin;
+                            let content_w = (ui.available_width() - scroll_w).max(160.0);
                             egui::ScrollArea::vertical()
                                 .auto_shrink([false, false])
                                 .max_height(130.0)
                                 .show(ui, |ui| {
-                                    ui.set_max_width((inner_w - scroll_w).max(160.0));
+                                    ui.set_max_width(content_w);
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(summary)

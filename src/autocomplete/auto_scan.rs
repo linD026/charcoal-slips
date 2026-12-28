@@ -200,12 +200,28 @@ impl AutoAutocompleteState {
     pub fn poll(&mut self) -> Option<usize> {
         let rx = self.rx_scan.as_ref()?;
         let mut latest = None;
-        while let Ok(outcome) = rx.try_recv() {
-            if outcome.generation == self.scan_generation {
-                latest = Some(outcome);
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    if outcome.generation == self.scan_generation {
+                        latest = Some(outcome);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
             }
         }
-        let outcome = latest?;
+        let Some(outcome) = latest else {
+            if disconnected {
+                self.rx_scan = None;
+                self.is_scanning = false;
+            }
+            return None;
+        };
         self.rx_scan = None;
         self.is_scanning = false;
         self.workspace_root = Some(outcome.workspace_root);

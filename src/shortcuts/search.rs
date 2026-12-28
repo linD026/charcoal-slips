@@ -15,9 +15,10 @@ impl CCslipsApp {
         } else {
             self.search_state.is_active = true;
             self.search_state.focus_find = true;
-            let (start, end) = self.editor.selection_bounds();
+            let (_, ed) = self.focused_editor_refs();
+            let (start, end) = ed.selection_bounds();
             if start != end {
-                self.search_state.find_query = self.editor.slice_chars_string(start, end);
+                self.search_state.find_query = ed.slice_chars_string(start, end);
                 self.perform_search(false, true);
             }
         }
@@ -28,7 +29,15 @@ impl CCslipsApp {
         ctx: &egui::Context,
         editor_id: egui::Id,
     ) {
-        let pdf_targeted = self.general_panel.is_pdf_active()
+        // Let active modals, autocomplete menus, or vertical edit mode handle Escape first.
+        if self.active_file_op != crate::fileops::FileOperation::None
+            || self.active_menu.is_some()
+            || self.vertical_cursor.is_some()
+        {
+            return;
+        }
+        let pdf_targeted = self.config.ui.show_general_panel
+            && self.general_panel.is_pdf_active()
             && (self.general_panel.panel_hovered
                 || self.general_panel.pdf_search_has_focus
                 || !self.search_state.is_active);
@@ -40,7 +49,6 @@ impl CCslipsApp {
                 self.pdf_state.metadata_cache.active_match_idx = 0;
             }
         } else if self.search_state.is_active
-            && self.active_menu.is_none()
             && self.shortcuts.check_action(ctx, AppAction::AbortOrClose)
         {
             self.search_state.is_active = false;

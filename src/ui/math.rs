@@ -1110,8 +1110,9 @@ pub fn render_display_math(
             };
 
             if box_width > avail_w {
+                let scroll_id = ui.next_auto_id().with(("math_scroll", tex.trim()));
                 egui::ScrollArea::horizontal()
-                    .id_source(("math_scroll", tex.trim()))
+                    .id_source(scroll_id)
                     .show(ui, render_box);
             } else {
                 render_box(ui);

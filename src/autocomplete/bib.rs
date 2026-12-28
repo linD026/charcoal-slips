@@ -56,7 +56,11 @@ impl BibIndex {
         let mut index = Self::default();
         let target_dir = workspace.join(bib_dir);
         let mut bib_files = collect_workspace_files(workspace, Some(&["bib"]), &[]);
-        if target_dir.is_dir() && !target_dir.starts_with(workspace) {
+        let outside_ws = match (fs::canonicalize(workspace), fs::canonicalize(&target_dir)) {
+            (Ok(cw), Ok(ct)) => !ct.starts_with(&cw),
+            _ => !target_dir.starts_with(workspace),
+        };
+        if target_dir.is_dir() && outside_ws {
             let mut seen: std::collections::HashSet<PathBuf> = bib_files.iter().cloned().collect();
             for p in collect_workspace_files(&target_dir, Some(&["bib"]), &[]) {
                 if seen.insert(p.clone()) {

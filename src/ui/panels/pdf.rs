@@ -116,7 +116,7 @@ impl CCslipsApp {
                                     "⚠ Build failed ({}) — showing last valid PDF",
                                     err
                                 ))
-                                .color(egui::Color32::from_rgb(245, 140, 120)),
+                                .color(crate::ui::theme::UiPalette::from_app(self).err),
                             )
                             .wrap(true),
                         );
@@ -129,7 +129,7 @@ impl CCslipsApp {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!("⚠ {}", err))
-                                    .color(egui::Color32::from_rgb(245, 200, 120)),
+                                    .color(crate::ui::theme::UiPalette::from_app(self).warn),
                             )
                             .wrap(true),
                         );
@@ -139,10 +139,19 @@ impl CCslipsApp {
 
         if let Some(msg) = self.pdf_state.synctex.status_msg.clone() {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("SyncTeX: {}", msg)).weak());
-                if ui.small_button("×").clicked() {
-                    self.pdf_state.synctex.status_msg = None;
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").clicked() {
+                        self.pdf_state.synctex.status_msg = None;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("SyncTeX: {}", msg)).weak(),
+                            )
+                            .truncate(true),
+                        );
+                    });
+                });
             });
         }
     }

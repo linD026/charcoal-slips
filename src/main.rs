@@ -300,6 +300,7 @@ impl eframe::App for CCslipsApp {
                 if let Err(err) =
                     ai::pmm::db::save_pmm_if_non_empty(Path::new(DB_PATH), &self.chat.memory)
                 {
+                    eprintln!("[AI] Failed to save PMM DB: {}", err);
                     self.append_log(&format!("[AI] Failed to save PMM DB: {}", err));
                 }
                 if let Err(err) = self
@@ -307,6 +308,7 @@ impl eframe::App for CCslipsApp {
                     .auto_scan
                     .save_if_dirty(Path::new(DB_PATH))
                 {
+                    eprintln!("[AUTO] Failed to save autocomplete DB: {}", err);
                     self.append_log(&format!("[AUTO] Failed to save autocomplete DB: {}", err));
                 }
             }

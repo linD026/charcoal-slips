@@ -552,6 +552,11 @@ impl CCslipsApp {
         std::mem::swap(&mut self.vertical_cursor, &mut pane.vertical_cursor);
         std::mem::swap(&mut self.scroll_to_vc, &mut pane.scroll_to_vc);
         std::mem::swap(&mut self.last_vc_action_time, &mut pane.last_vc_action_time);
+        std::mem::swap(&mut self.jump_request, &mut pane.pending_jump);
+
+        self.active_menu = None;
+        self.dismissed_prefix = None;
+        self.hover_card = None;
 
         self.editor.center_on_cursor();
         pane.editor.center_on_cursor();
@@ -920,7 +925,10 @@ impl CCslipsApp {
                             GeneralTabItem::Markdown(md) => md.path.clone(),
                             _ => return,
                         };
-                        let live_editor_idx = if self.current_file.as_deref() == Some(&target_path)
+                        let live_editor_idx = if self
+                            .current_file
+                            .as_deref()
+                            .is_some_and(|p| paths_match_tab(p, &target_path))
                         {
                             None
                         } else {
@@ -931,7 +939,10 @@ impl CCslipsApp {
                                 .find_map(|(i, tab)| {
                                     if i != active_idx
                                         && let GeneralTabItem::Editor(pane) = tab
-                                        && pane.file.as_deref() == Some(&target_path)
+                                        && pane
+                                            .file
+                                            .as_deref()
+                                            .is_some_and(|p| paths_match_tab(p, &target_path))
                                     {
                                         Some(i)
                                     } else {

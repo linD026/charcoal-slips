@@ -180,12 +180,31 @@ impl CCslipsApp {
         }
     }
 
-    fn render_toolbar_ai_action(&mut self, ui: &mut egui::Ui, _editor_id: egui::Id) {
+    fn render_toolbar_ai_action(&mut self, ui: &mut egui::Ui, editor_id: egui::Id) {
+        let active_editor_id = if self.general_panel.focused_editor
+            == crate::ui::panels::general::FocusedEditor::General
+        {
+            self.general_panel.active_editor_tab_idx().and_then(|idx| {
+                match self.general_panel.tabs.get(idx) {
+                    Some(crate::ui::panels::general::GeneralTabItem::Editor(p)) => {
+                        Some(p.editor_id())
+                    }
+                    _ => None,
+                }
+            })
+        } else {
+            Some(editor_id)
+        };
+        let editor_focused =
+            active_editor_id.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
         let (focused_path, focused_editor) = self.focused_editor_refs();
         let (sel_start, sel_end) = focused_editor.selection_bounds();
         let current_selection = (sel_start < sel_end).then_some((sel_start, sel_end));
         let path_owned = focused_path.map(std::path::Path::to_path_buf);
-        let ai_triggered = self.shortcuts.check_action(ui.ctx(), AppAction::SendToAi);
+        let ai_triggered = editor_focused
+            && current_selection.is_some()
+            && path_owned.is_some()
+            && self.shortcuts.check_action(ui.ctx(), AppAction::SendToAi);
 
         let (Some((start, end)), Some(path)) = (current_selection, path_owned.as_deref()) else {
             let hint = if current_selection.is_some() {

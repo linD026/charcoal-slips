@@ -274,10 +274,15 @@ impl WorkspaceIntelState {
         let target_key = if self.latex_index.per_file.contains_key(path) {
             path.to_path_buf()
         } else {
-            fs::canonicalize(path)
-                .ok()
-                .filter(|c| self.latex_index.per_file.contains_key(c))
-                .unwrap_or_else(|| path.to_path_buf())
+            let rel_match = crate::fileops::workspace::relative_workspace_path(working_dir, path);
+            if self.latex_index.per_file.contains_key(&rel_match) {
+                rel_match
+            } else {
+                fs::canonicalize(path)
+                    .ok()
+                    .filter(|c| self.latex_index.per_file.contains_key(c))
+                    .unwrap_or_else(|| path.to_path_buf())
+            }
         };
         let macros_changed = self.latex_index.reindex_single_file(&target_key, text);
         if macros_changed {
@@ -301,9 +306,19 @@ impl WorkspaceIntelState {
 
         if let Some(rx) = &self.rx_scan {
             let mut latest: Option<WorkspaceScanResult> = None;
-            while let Ok(res) = rx.try_recv() {
-                if res.generation == self.scan_generation {
-                    latest = Some(res);
+            let mut disconnected = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(res) => {
+                        if res.generation == self.scan_generation {
+                            latest = Some(res);
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
                 }
             }
             if let Some(res) = latest {
@@ -315,6 +330,8 @@ impl WorkspaceIntelState {
                 self.workspace_files = res.workspace_files;
                 self.hydrated = true;
                 self.just_hydrated = true;
+            } else if disconnected {
+                self.rx_scan = None;
             }
         }
     }
@@ -1078,7 +1095,18 @@ impl CCslipsApp {
         let start_char = menu.start_char;
         let end_char = menu.end_char;
 
-        let screen_pos = caret_pos + egui::vec2(0.0, output.line_height);
+        let screen = ui.ctx().screen_rect();
+        let est_list_h = 260.0;
+        let below_y = caret_pos.y + output.line_height;
+        let y = if below_y + est_list_h > screen.max.y && caret_pos.y - est_list_h >= screen.min.y {
+            caret_pos.y - est_list_h
+        } else {
+            below_y.clamp(screen.min.y, (screen.max.y - 120.0).max(screen.min.y))
+        };
+        let x = caret_pos
+            .x
+            .clamp(screen.min.x, (screen.max.x - 240.0).max(screen.min.x));
+        let screen_pos = egui::pos2(x, y);
 
         let (list_rect, _, clicked_insert, clicked_def) = render_two_panel_completion_popout(
             ui.ctx(),
@@ -1216,8 +1244,20 @@ fn render_two_panel_completion_popout(
     let mut detail_rect = None;
 
     if show_right_pane && let Some(sel) = selected_item {
-        let detail_x = (list_rect.max.x + 6.0).min((ctx.screen_rect().max.x - 320.0).max(0.0));
-        let detail_pos = egui::pos2(detail_x, list_rect.min.y);
+        let screen = ctx.screen_rect();
+        let detail_w = 360.0;
+        let detail_x = if list_rect.max.x + 6.0 + detail_w <= screen.max.x {
+            list_rect.max.x + 6.0
+        } else if list_rect.min.x - 6.0 - detail_w >= screen.min.x {
+            list_rect.min.x - 6.0 - detail_w
+        } else {
+            (screen.max.x - detail_w).max(screen.min.x)
+        };
+        let detail_y = list_rect
+            .min
+            .y
+            .clamp(screen.min.y, (screen.max.y - 140.0).max(screen.min.y));
+        let detail_pos = egui::pos2(detail_x, detail_y);
 
         let detail_area = egui::Area::new(egui::Id::new("autocomplete_detail_popup"))
             .fixed_pos(detail_pos)

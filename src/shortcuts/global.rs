@@ -34,7 +34,13 @@ impl CCslipsApp {
                 self.reload_built_pdf(ctx);
             }
             AppAction::CloseWindowOrFile => {
-                if self.general_panel.focused_editor == FocusedEditor::General
+                if self.general_panel.focus_on_general_panel {
+                    let active = self.general_panel.active_idx;
+                    if active > 0 {
+                        self.close_general_tab(active);
+                    }
+                    // When PDF tab (index 0) is focused, Ctrl+W is a safe no-op rather than closing Central/app.
+                } else if self.general_panel.focused_editor == FocusedEditor::General
                     && let Some(tab_idx) = self.general_panel.active_editor_tab_idx()
                 {
                     self.close_general_tab(tab_idx);

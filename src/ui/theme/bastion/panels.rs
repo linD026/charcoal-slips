@@ -362,7 +362,10 @@ pub fn paint_interlocking_tab(
             bg_idx,
             egui::Shape::Vec(vec![
                 egui::Shape::convex_polygon(pts.to_vec(), fill, egui::Stroke::NONE),
-                egui::Shape::line(open_bottom, egui::Stroke::new(1.0, c.line_control)),
+                egui::Shape::line(
+                    open_bottom,
+                    egui::Stroke::new(1.0, stroke_override.unwrap_or(c.line_control)),
+                ),
             ]),
         );
     }

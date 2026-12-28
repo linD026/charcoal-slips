@@ -1283,8 +1283,16 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if quote_depth < MAX_QUOTE_DEPTH {
+                        let is_light = (style.code_bg.r() as u16
+                            + style.code_bg.g() as u16
+                            + style.code_bg.b() as u16)
+                            > 384;
                         let inner_style = MarkdownStyle {
-                            body: style.muted.linear_multiply(1.15),
+                            body: if is_light {
+                                style.muted
+                            } else {
+                                style.muted.linear_multiply(1.15)
+                            },
                             ..*style
                         };
                         render_markdown_inner(ui, &joined, &inner_style, quote_depth + 1);

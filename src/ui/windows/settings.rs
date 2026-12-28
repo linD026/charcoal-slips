@@ -1232,7 +1232,7 @@ fn render_ui_tab(
                     draft.ui.dark_theme.name.trim()
                 }
             } else if draft.ui.light_theme.name.trim().is_empty() {
-                "Light"
+                "Alabaster Citadel"
             } else {
                 draft.ui.light_theme.name.trim()
             };
