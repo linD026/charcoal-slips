@@ -258,7 +258,9 @@ pub(crate) fn execute_memory(
                     agent_ctx.mark_memory_read();
                     "[Project Memory]\n(empty — no saved project memory yet)".to_string()
                 }
-                Ok(Some((text, _))) if text.trim().is_empty() => {
+                Ok(Some((text, total_len)))
+                    if total_len <= cap_bytes as u64 && text.trim().is_empty() =>
+                {
                     agent_ctx.mark_memory_read();
                     "[Project Memory]\n(empty — no saved project memory yet)".to_string()
                 }
@@ -324,7 +326,9 @@ pub(crate) fn execute_memory(
         }
         MemoryAction::Write(content) => {
             let existing_non_empty = match read_existing_memory_bounded(&file_path, cap_bytes) {
-                Ok(Some((text, total_len))) => total_len > 0 && !text.trim().is_empty(),
+                Ok(Some((text, total_len))) => {
+                    total_len > cap_bytes as u64 || (total_len > 0 && !text.trim().is_empty())
+                }
                 Ok(None) => false,
                 Err(_) => true,
             };
@@ -350,7 +354,9 @@ pub(crate) fn execute_memory(
         }
         MemoryAction::Clear => {
             let existing_non_empty = match read_existing_memory_bounded(&file_path, cap_bytes) {
-                Ok(Some((text, total_len))) => total_len > 0 && !text.trim().is_empty(),
+                Ok(Some((text, total_len))) => {
+                    total_len > cap_bytes as u64 || (total_len > 0 && !text.trim().is_empty())
+                }
                 Ok(None) => false,
                 Err(_) => true,
             };

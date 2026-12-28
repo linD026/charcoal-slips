@@ -198,6 +198,34 @@ pub enum OllamaError {
 }
 
 impl OllamaError {
+    /// Classifies an in-stream JSON error payload so transient rate-limit, overload, or
+    /// 5xx errors stay eligible for `RetryPolicy` / `EndpointCooldown` instead of being
+    /// downgraded to non-retryable `ApiError(StatusCode::OK, ...)`.
+    pub(crate) fn from_stream_error(msg: String) -> Self {
+        let lower = msg.to_ascii_lowercase();
+        if lower.contains("429")
+            || lower.contains("rate limit")
+            || lower.contains("rate_limit")
+            || lower.contains("too many requests")
+        {
+            Self::RateLimitExceeded(msg)
+        } else if lower.contains("502") || lower.contains("bad gateway") {
+            Self::BadGateway(msg)
+        } else if lower.contains("503")
+            || lower.contains("504")
+            || lower.contains("529")
+            || lower.contains("overload")
+            || lower.contains("service unavailable")
+            || lower.contains("temporarily unavailable")
+        {
+            Self::ApiError(StatusCode::SERVICE_UNAVAILABLE, msg)
+        } else if lower.contains("500") || lower.contains("internal server error") {
+            Self::ServerError(msg)
+        } else {
+            Self::ApiError(StatusCode::OK, msg)
+        }
+    }
+
     /// Returns `true` for transient failures eligible for standardized retry/backoff.
     pub fn is_retryable(&self) -> bool {
         match self {

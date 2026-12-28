@@ -159,9 +159,9 @@ pub fn models_url_from_endpoint(endpoint: &str) -> Option<String> {
         .unwrap_or("")
         .trim_end_matches('/');
     if path.is_empty() {
-        Some(format!("{}/models", origin))
+        Some(format!("{}/models{}", origin, suffix))
     } else {
-        Some(format!("{}{}/models", origin, path))
+        Some(format!("{}{}/models{}", origin, path, suffix))
     }
 }
 
@@ -269,8 +269,8 @@ fn to_ollama_response(resp: OpenAiResponse) -> Result<OllamaResponse, OllamaErro
     let thinking = choice
         .message
         .reasoning_content
-        .or(choice.message.reasoning)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or_else(|| choice.message.reasoning.filter(|s| !s.is_empty()));
     let tool_calls = choice.message.tool_calls.and_then(|calls| {
         if calls.is_empty() {
             return None;
@@ -427,9 +427,8 @@ impl ToolCallsAccumulator {
         Some(
             self.calls
                 .into_iter()
-                .enumerate()
-                .map(|(i, c)| OpenAiToolCall {
-                    id: c.id.unwrap_or_else(|| format!("call_{}", i)),
+                .map(|c| OpenAiToolCall {
+                    id: c.id.unwrap_or_default(),
                     tool_type: default_tool_type(),
                     function: OpenAiToolCallFunction {
                         name: c.name.unwrap_or_default(),
@@ -479,7 +478,7 @@ impl SseStreamAssembler {
             ));
         }
         if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
-            return Err(OllamaError::ApiError(StatusCode::OK, error.to_string()));
+            return Err(OllamaError::from_stream_error(error.to_string()));
         }
         if let Some(usage_val) = chunk.get("usage").filter(|u| !u.is_null())
             && let Ok(parsed) = OpenAiUsage::deserialize(usage_val)
@@ -762,7 +761,7 @@ impl OpenAiClient {
             }
             let status = res.status();
             let retry_after = parse_retry_after_header(res.headers());
-            let error_text = res.text().unwrap_or_default();
+            let error_text = super::read_error_body_lossy(res, 512 * 1024);
             if req.temperature.is_some() && rejects_temperature_parameter(status, &error_text) {
                 self.temperature_unsupported.store(true, Ordering::Relaxed);
                 req.temperature = None;

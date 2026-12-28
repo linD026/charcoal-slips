@@ -364,7 +364,7 @@ fn read_from_snapshot(
                 total_lines_if_eof: Some(total),
                 has_more,
                 truncated_by_bytes,
-                truncated_mid_line: false,
+                truncated_mid_line: truncated_by_bytes && !has_more,
                 is_live: true,
             },
         ),

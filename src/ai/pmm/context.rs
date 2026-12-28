@@ -167,7 +167,19 @@ impl AgentContext {
         let mut total = self.total_chars();
         while total > self.max_chars {
             if self.current_user_idx > 2 {
-                let removed = self.messages.remove(2);
+                // Keep `[Compressed Conversation Summary]` at `messages[2]` longer than older
+                // uncompressed history messages right after it (`messages[3]`).
+                let is_summary_at_2 = self.messages[2].role == "system"
+                    && self.messages[2]
+                        .content
+                        .as_deref()
+                        .is_some_and(|c| c.starts_with("[Compressed Conversation Summary]"));
+                let drop_idx = if is_summary_at_2 && self.current_user_idx > 3 {
+                    3
+                } else {
+                    2
+                };
+                let removed = self.messages.remove(drop_idx);
                 total = total.saturating_sub(message_chars(&removed));
                 self.current_user_idx -= 1;
             } else if self.current_user_idx == 2 {

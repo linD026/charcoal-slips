@@ -25,7 +25,7 @@ pub use types::{OllamaError, OllamaMessage, OllamaResponse};
 
 /// Hard upper bound applied when parsing server-indicated retry delays so malformed
 /// headers or bodies cannot sleep indefinitely or panic `Duration::from_secs_f64`.
-const MAX_SERVER_RETRY_WAIT_SECS: f64 = 86_400.0;
+const MAX_SERVER_RETRY_WAIT_SECS: f64 = 300.0;
 
 /// Key identifying a shared cooldown bucket (`(trimmed_endpoint, model)`).
 pub type CooldownKey = (String, String);
@@ -484,6 +484,15 @@ pub(crate) fn read_to_string_bounded<R: std::io::Read>(
     Ok(())
 }
 
+/// Reads up to `max_bytes` from an HTTP error response using lossy UTF-8 decoding so
+/// oversized or malformed error bodies never exhaust memory or vanish completely.
+pub(crate) fn read_error_body_lossy(res: Response, max_bytes: usize) -> String {
+    use std::io::Read;
+    let mut raw = Vec::new();
+    let _ = res.take(max_bytes as u64).read_to_end(&mut raw);
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
 /// Returns `Ok(res)` for `2xx` responses, or classifies the HTTP error along with any
 /// `Retry-After` header or error-body wait hint.
 pub(crate) fn ensure_success(res: Response) -> Result<Response, AttemptError> {
@@ -492,9 +501,7 @@ pub(crate) fn ensure_success(res: Response) -> Result<Response, AttemptError> {
     }
     let status = res.status();
     let retry_after = parse_retry_after_header(res.headers());
-    let mut error_text = String::new();
-    let mut reader = std::io::BufReader::new(res);
-    let _ = read_to_string_bounded(&mut reader, &mut error_text, 512 * 1024);
+    let error_text = read_error_body_lossy(res, 512 * 1024);
     Err(AttemptError::from_http(status, retry_after, error_text))
 }
 

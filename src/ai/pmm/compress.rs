@@ -85,11 +85,24 @@ fn filter_message_text(raw: &str) -> String {
             || trimmed.starts_with("[Active Tool:")
             || trimmed.starts_with("[Next Step Guideline]")
         {
-            // Skip contiguous bullet lines belonging to dropped sections.
-            if trimmed.ends_with(':') {
+            // Skip contiguous bullet/guidance lines belonging to dropped sections.
+            let is_guideline_block = trimmed.starts_with("[Active Tool:")
+                || trimmed.starts_with("[Next Step Guideline]");
+            if trimmed.ends_with(':') || is_guideline_block {
                 while let Some(&next) = lines.peek() {
                     let nt = next.trim();
-                    if nt.is_empty() || nt.starts_with("- ") || nt.starts_with("Guideline:") {
+                    if is_guideline_block {
+                        if nt.is_empty()
+                            || nt.starts_with("[Tool ")
+                            || nt.starts_with("[Next Step")
+                            || nt.starts_with("[Active Tool:")
+                            || nt.starts_with("[Current Request]")
+                        {
+                            break;
+                        }
+                        lines.next();
+                    } else if nt.is_empty() || nt.starts_with("- ") || nt.starts_with("Guideline:")
+                    {
                         lines.next();
                     } else {
                         break;

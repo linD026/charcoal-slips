@@ -272,18 +272,26 @@ where
                 text_output = Some(reason);
                 failed = true;
             }
-        } else if trimmed.is_empty()
-            && resp
+        } else if trimmed.is_empty() {
+            let stop = resp.done_reason.as_deref().unwrap_or("none");
+            let note = if let Some(diag) = resp
                 .message
                 .thinking
                 .as_deref()
-                .is_none_or(|t| t.trim().is_empty())
-        {
-            let stop = resp.done_reason.as_deref().unwrap_or("none");
-            let note = format!(
-                "Endpoint returned empty content ({} output token(s), stop={}). The model may have emitted hidden reasoning or an unsupported chunk format.",
-                resp.eval_count, stop
-            );
+                .filter(|t| t.trim_start().starts_with("[diagnostic]"))
+            {
+                format!(
+                    "Endpoint returned empty content ({} output token(s), stop={}). {}",
+                    resp.eval_count,
+                    stop,
+                    diag.trim()
+                )
+            } else {
+                format!(
+                    "Endpoint returned empty content ({} output token(s), stop={}). The model may have emitted hidden reasoning or an unsupported chunk format.",
+                    resp.eval_count, stop
+                )
+            };
             on_step(
                 AgentStep::new(turn_num, AgentStepKind::Error, "Empty output", note.clone()),
                 usage,

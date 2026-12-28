@@ -10,7 +10,6 @@ use super::{
     origin_from_endpoint, preview_snippet, resolve_api_key,
 };
 use crate::config::AiConfig;
-use reqwest::StatusCode;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -221,7 +220,7 @@ impl OllamaClient {
                 ))
             })?;
             if let Some(err) = chunk.error.filter(|s| !s.trim().is_empty()) {
-                return Err(OllamaError::ApiError(StatusCode::OK, err).into());
+                return Err(OllamaError::from_stream_error(err).into());
             }
 
             let think_delta = chunk.message.thinking.as_deref().unwrap_or("");
