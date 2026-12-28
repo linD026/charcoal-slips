@@ -3,7 +3,7 @@
 
 use super::{CYAN_VIVID, EDITOR_ACTIVE_LINE, EDITOR_BG, INACTIVE_TAB_BG, OUTER_ICE_BLUE};
 use crate::ui::theme::bastion::{
-    DecorSlot, ResolvedCitadel, ThemeAssets, chamfered_points, lerp_color, paint_vertical_gradient,
+    DecorSlot, ResolvedCitadel, ThemeAssets, lerp_color, paint_vertical_gradient,
     top_chamfered_points_asym,
 };
 use eframe::egui;
@@ -30,40 +30,106 @@ pub fn active_file_row_shape(rect: egui::Rect, c: &ResolvedCitadel) -> egui::Sha
     ])
 }
 
-/// Paints the crisp dual-line cyan/ice-blue frame around Central Editor and General Panel:
-/// 1. Inner 90-degree square boundary in solid vivid cyan (`#00B8F5`), free of amber corners.
-/// 2. Lighter ice-blue 45-degree chamfered outer rim drawn cleanly around it.
+/// Builds the open-top dual-line cyan/ice-blue frame for the editor body below `top_y`:
+/// - Inner 90-degree boundary in solid vivid cyan (`#00B8F5`, `1.35px`).
+/// - Outer parallel rim in lighter ice-blue (`#9BD7F0`, `1.0px`) spaced outward by the moat gap,
+///   with subtle 45-degree bottom corner chamfers.
+///
+/// Painted in the tab baseline slot so the active tab's solid fill cleanly masks the top edge
+/// beneath it, turning the outer frame and tab contour into one continuous silhouette.
+fn body_dual_frame_shapes(
+    outer_rect: egui::Rect,
+    top_y: f32,
+    c: &ResolvedCitadel,
+) -> Vec<egui::Shape> {
+    let gap = (c.outer_border_px + c.moat_trench_px).max(3.0);
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(outer_rect.left() + 0.5 + gap, top_y),
+        egui::pos2(
+            outer_rect.right() - 0.5 - gap,
+            outer_rect.bottom() - 0.5 - gap,
+        ),
+    );
+    if !inner.is_positive() {
+        return Vec::new();
+    }
+    let outer = egui::Rect::from_min_max(
+        egui::pos2(outer_rect.left() + 0.5, top_y - gap),
+        egui::pos2(outer_rect.right() - 0.5, outer_rect.bottom() - 0.5),
+    );
+    let bot_cut = c
+        .chamfer_pane_px
+        .min(outer.width().min(outer.height()) * 0.15)
+        .max(0.0);
+    let outer_pts = vec![
+        egui::pos2(outer.left(), outer.top()),
+        egui::pos2(outer.right(), outer.top()),
+        egui::pos2(outer.right(), outer.bottom() - bot_cut),
+        egui::pos2(outer.right() - bot_cut, outer.bottom()),
+        egui::pos2(outer.left() + bot_cut, outer.bottom()),
+        egui::pos2(outer.left(), outer.bottom() - bot_cut),
+    ];
+    vec![
+        egui::Shape::closed_line(outer_pts, egui::Stroke::new(1.0, OUTER_ICE_BLUE)),
+        egui::Shape::rect_stroke(inner, 0.0, egui::Stroke::new(1.35, CYAN_VIVID)),
+    ]
+}
+
+/// Paints the **Alabaster Citadel** dual-line cyan/ice-blue body frame starting at `rect.top()`.
+///
+/// For Light mode, `central.rs` passes the editor body rect starting at the tab baseline so no
+/// flat horizontal pane wall floats above the active interlocking tab.
 pub fn paint_concentric_moat_frame(
     painter: &egui::Painter,
     rect: egui::Rect,
     c: &ResolvedCitadel,
-    outer_cut: f32,
+    _outer_cut: f32,
 ) {
-    let outer_rect = rect.shrink(0.5);
-    let inner_inset = c.outer_border_px + c.moat_trench_px;
-    let inner_rect = outer_rect.shrink(inner_inset);
-    let eff_cut = if outer_cut >= 3.0 {
-        (outer_cut + inner_inset * 1.6).min(outer_rect.width().min(outer_rect.height()) * 0.45)
-    } else {
-        outer_cut
-    };
-    let outer_pts = chamfered_points(outer_rect, eff_cut);
-
-    if inner_rect.is_positive() {
-        painter.rect_stroke(
-            inner_rect,
-            0.0,
-            egui::Stroke::new(c.inner_border_px.max(1.15), CYAN_VIVID),
-        );
+    let gap = (c.outer_border_px + c.moat_trench_px).max(3.0);
+    let inner = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 0.5 + gap, rect.top()),
+        egui::pos2(rect.right() - 0.5 - gap, rect.bottom() - 0.5 - gap),
+    );
+    if !inner.is_positive() {
+        return;
     }
-
-    painter.add(egui::Shape::closed_line(
-        outer_pts.to_vec(),
-        egui::Stroke::new(c.outer_border_px.max(1.1), OUTER_ICE_BLUE),
+    let outer = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 0.5, rect.top() - gap),
+        egui::pos2(rect.right() - 0.5, rect.bottom() - 0.5),
+    );
+    let bot_cut = c
+        .chamfer_pane_px
+        .min(outer.width().min(outer.height()) * 0.15)
+        .max(0.0);
+    let outer_sides = vec![
+        egui::pos2(outer.left(), outer.top()),
+        egui::pos2(outer.left(), outer.bottom() - bot_cut),
+        egui::pos2(outer.left() + bot_cut, outer.bottom()),
+        egui::pos2(outer.right() - bot_cut, outer.bottom()),
+        egui::pos2(outer.right(), outer.bottom() - bot_cut),
+        egui::pos2(outer.right(), outer.top()),
+    ];
+    let inner_sides = vec![
+        egui::pos2(inner.left(), inner.top()),
+        egui::pos2(inner.left(), inner.bottom()),
+        egui::pos2(inner.right(), inner.bottom()),
+        egui::pos2(inner.right(), inner.top()),
+    ];
+    painter.add(egui::Shape::line(
+        outer_sides,
+        egui::Stroke::new(1.0, OUTER_ICE_BLUE),
+    ));
+    painter.add(egui::Shape::line(
+        inner_sides,
+        egui::Stroke::new(1.35, CYAN_VIVID),
     ));
 }
 
-/// Paints the panel gradient, decorative overlay, and frame for a Light-mode side panel.
+/// Paints the panel gradient and decorative overlay for a Light-mode side panel.
+///
+/// For `concentric_frame == true` (General Panel), the dual-line cyan/ice-blue frame is drawn
+/// starting at the tab baseline inside [`paint_panel_tab_baseline`] so the silhouette steps
+/// cleanly up around the active interlocking tab.
 pub fn paint_panel_backdrop(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -79,7 +145,6 @@ pub fn paint_panel_backdrop(
             DecorSlot::PaneBg,
             c.constellation_opacity * 0.35,
         );
-        paint_concentric_moat_frame(painter, rect, c, c.chamfer_pane_px);
     } else {
         paint_vertical_gradient(painter, rect, c.sidebar_grad[0], c.sidebar_grad[1]);
         ThemeAssets::get_for(ctx, false).draw_decor(
@@ -96,7 +161,8 @@ pub fn paint_panel_backdrop(
     }
 }
 
-/// Draws the solid vivid cyan horizontal baseline connecting panel tabs flush to the inner wall.
+/// Draws the continuous dual-line cyan/ice-blue frame starting at the tab baseline (`y`)
+/// behind the interlocking active tab so the active tab cleanly merges into the body below.
 pub fn paint_panel_tab_baseline(
     painter: &egui::Painter,
     slot: egui::layers::ShapeIdx,
@@ -104,17 +170,8 @@ pub fn paint_panel_tab_baseline(
     y: f32,
     c: &ResolvedCitadel,
 ) {
-    let inner_rect = visual_rect.shrink(0.5 + c.outer_border_px + c.moat_trench_px);
-    painter.set(
-        slot,
-        egui::Shape::line_segment(
-            [
-                egui::pos2(inner_rect.left(), y),
-                egui::pos2(inner_rect.right(), y),
-            ],
-            egui::Stroke::new(1.25, CYAN_VIVID),
-        ),
-    );
+    let shapes = body_dual_frame_shapes(visual_rect, y, c);
+    painter.set(slot, egui::Shape::Vec(shapes));
 }
 
 /// Soft blush-pink active cursor line band (distinct from `#FCF6F9` and blue selections).
@@ -155,22 +212,34 @@ pub fn paint_editor_surface_backdrop(
     );
 }
 
-/// Draws the solid vivid cyan baseline beneath Central's editor tab bar flush to the inner wall.
+/// Draws the dual-line cyan/ice-blue top baseline beneath Central's editor tab bar flush to
+/// the inner and outer walls (masked cleanly behind the active interlocking tab).
 pub fn paint_central_tab_bar_baseline(
     painter: &egui::Painter,
     slot: egui::layers::ShapeIdx,
     bar_rect: egui::Rect,
     y: f32,
-    _c: &ResolvedCitadel,
+    c: &ResolvedCitadel,
 ) {
+    let gap = (c.outer_border_px + c.moat_trench_px).max(3.0);
     let left_x = bar_rect.left() - 5.0 - 0.5;
     let right_x = bar_rect.right() + 4.0 + 0.5;
+    let outer_y = y - gap;
     painter.set(
         slot,
-        egui::Shape::line_segment(
-            [egui::pos2(left_x, y), egui::pos2(right_x, y)],
-            egui::Stroke::new(1.25, CYAN_VIVID),
-        ),
+        egui::Shape::Vec(vec![
+            egui::Shape::line_segment(
+                [
+                    egui::pos2(left_x - gap, outer_y),
+                    egui::pos2(right_x + gap, outer_y),
+                ],
+                egui::Stroke::new(1.0, OUTER_ICE_BLUE),
+            ),
+            egui::Shape::line_segment(
+                [egui::pos2(left_x, y), egui::pos2(right_x, y)],
+                egui::Stroke::new(1.35, CYAN_VIVID),
+            ),
+        ]),
     );
 }
 
@@ -199,10 +268,16 @@ pub fn paint_interlocking_tab(
     let open_bottom = vec![pts[4], pts[5], pts[0], pts[1], pts[2], pts[3]];
 
     if is_active {
+        let gap = (c.outer_border_px + c.moat_trench_px).max(3.0);
         let y_base = rect.bottom() - 0.5;
         let flare = 3.0_f32.min((pts[4].y - pts[5].y - 1.0).max(0.0));
-        let fill_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, y_base + 1.0));
-        let fill_pts = top_chamfered_points_asym(fill_rect, left_cut, right_cut);
+        // Extend fill slightly past `y_base` and widen by the rim gap so the active tab masks
+        // both horizontal lines behind it and rises seamlessly out of the editor body.
+        let fill_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.min.x - gap + 0.5, rect.min.y - gap + 0.5),
+            egui::pos2(rect.max.x + gap - 0.5, y_base + 1.5),
+        );
+        let fill_pts = top_chamfered_points_asym(fill_rect, left_cut + 1.0, right_cut + 1.0);
         let main_col = stroke_override.unwrap_or(CYAN_VIVID);
         let mut shapes = vec![egui::Shape::convex_polygon(
             fill_pts.to_vec(),
@@ -210,17 +285,22 @@ pub fn paint_interlocking_tab(
             egui::Stroke::NONE,
         )];
 
-        // Soft ice-blue outer contour echoing the outer chamfered pane boundary.
-        let halo_rect = rect.expand2(egui::vec2(2.5, 2.5));
+        // Outer ice-blue contour stepping up cleanly from the outer horizontal rim around the tab.
+        let halo_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() - gap, rect.top() - gap),
+            egui::pos2(rect.right() + gap, y_base),
+        );
         let halo_pts = top_chamfered_points_asym(halo_rect, left_cut + 1.0, right_cut + 1.0);
         shapes.push(egui::Shape::line(
             vec![
-                egui::pos2(halo_pts[4].x, y_base - 1.5),
+                egui::pos2(halo_pts[4].x - flare, y_base - gap),
+                egui::pos2(halo_pts[4].x, y_base - gap),
                 halo_pts[5],
                 halo_pts[0],
                 halo_pts[1],
                 halo_pts[2],
-                egui::pos2(halo_pts[3].x, y_base - 1.5),
+                egui::pos2(halo_pts[3].x, y_base - gap),
+                egui::pos2(halo_pts[3].x + flare, y_base - gap),
             ],
             egui::Stroke::new(1.0, OUTER_ICE_BLUE),
         ));
@@ -230,8 +310,8 @@ pub fn paint_interlocking_tab(
                 vec![
                     egui::pos2(pts[4].x - flare, y_base),
                     egui::pos2(pts[4].x, y_base - flare),
-                    egui::pos2(pts[4].x, y_base + 1.0),
-                    egui::pos2(pts[4].x - flare, y_base + 1.0),
+                    egui::pos2(pts[4].x, y_base + 1.5),
+                    egui::pos2(pts[4].x - flare, y_base + 1.5),
                 ],
                 fill,
                 egui::Stroke::NONE,
@@ -240,8 +320,8 @@ pub fn paint_interlocking_tab(
                 vec![
                     egui::pos2(pts[3].x, y_base - flare),
                     egui::pos2(pts[3].x + flare, y_base),
-                    egui::pos2(pts[3].x + flare, y_base + 1.0),
-                    egui::pos2(pts[3].x, y_base + 1.0),
+                    egui::pos2(pts[3].x + flare, y_base + 1.5),
+                    egui::pos2(pts[3].x, y_base + 1.5),
                 ],
                 fill,
                 egui::Stroke::NONE,
@@ -263,7 +343,7 @@ pub fn paint_interlocking_tab(
         ));
         shapes.push(egui::Shape::line_segment(
             [pts[0], pts[1]],
-            egui::Stroke::new(1.85, main_col),
+            egui::Stroke::new(2.2, main_col),
         ));
         painter.set(bg_idx, egui::Shape::Vec(shapes));
     } else {

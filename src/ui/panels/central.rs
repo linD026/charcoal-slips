@@ -174,15 +174,16 @@ impl CCslipsApp {
             let editor_id = egui::Id::new("latex_editor");
 
             self.render_editor_tab_bar(ui, &palette);
+            let mut light_body_top: Option<f32> = None;
             if let Some(c) = palette.citadel {
-                // Start the darker editor surface right below the tab bar baseline (4px above
+                // Start the recessed editor surface right below the tab bar baseline (4px above
                 // `available_rect_before_wrap` after `render_editor_tab_bar`'s trailing spacer)
                 // so Central's top tab bar stays on the lighter `citadel_grad` surface.
                 let avail = ui.available_rect_before_wrap();
-                let editor_rect = egui::Rect::from_min_max(
-                    egui::pos2(avail.left(), (avail.top() - 4.0).max(0.0)),
-                    avail.right_bottom(),
-                );
+                let top_y = (avail.top() - 4.0).max(0.0);
+                light_body_top = Some(top_y);
+                let editor_rect =
+                    egui::Rect::from_min_max(egui::pos2(avail.left(), top_y), avail.right_bottom());
                 crate::ui::theme::panels::paint_editor_surface_backdrop(
                     ctx,
                     ui.painter(),
@@ -281,10 +282,22 @@ impl CCslipsApp {
             }
 
             // Paint the concentric bastion wall last so inner tab/editor fills never cover it.
+            // In Light mode (`!c.is_dark`), seat the frame at the tab baseline so the double
+            // cyan/ice-blue rim steps cleanly around the active interlocking tab.
             if let Some((c, outer_rect)) = panel_outer_rect {
+                let frame_rect = if !c.is_dark
+                    && let Some(top_y) = light_body_top
+                {
+                    egui::Rect::from_min_max(
+                        egui::pos2(outer_rect.left(), top_y),
+                        outer_rect.right_bottom(),
+                    )
+                } else {
+                    outer_rect
+                };
                 crate::ui::theme::panels::paint_concentric_moat_frame(
                     ui.painter(),
-                    outer_rect,
+                    frame_rect,
                     &c,
                     c.chamfer_pane_px,
                 );
