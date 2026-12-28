@@ -6,7 +6,8 @@ use super::{
     AMBER_ACCENT, BORDER_STEEL_CYAN, CHIP_BG, CHIP_BG_ACTIVE, CHIP_BG_HOVER, CHIP_BORDER,
     CHIP_BORDER_HOVER, CYAN_SOFT, CYAN_VIVID, STATUS_SLATE, TAG_BG,
 };
-use crate::ui::theme::bastion::{ResolvedCitadel, ThemeAssets, lerp_color};
+use crate::ui::theme::ThemeAssets;
+use crate::ui::theme::bastion::{ResolvedCitadel, lerp_color};
 use eframe::egui;
 
 /// Paints a small rotated square diamond outline or fill without relying on font glyphs.

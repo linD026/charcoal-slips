@@ -19,10 +19,15 @@
 
 pub mod alabaster;
 pub mod bastion;
+pub mod controls;
+pub mod load_theme;
+pub mod popups;
+pub mod toolbar;
+pub mod windows;
 
 // Generic theme facade re-exports shared across dark (`bastion`) and light (`alabaster`) packs.
-pub use bastion::{DecorSlot, ResolvedCitadel, apply_visuals, paint_vertical_gradient};
-pub use bastion::{controls, popups, toolbar, windows};
+pub use bastion::{ResolvedCitadel, apply_visuals, paint_vertical_gradient};
+pub use load_theme::{DecorSlot, ThemeAssets};
 
 /// Unified panel boundary, interlocking tab, and editor surface interface.
 ///

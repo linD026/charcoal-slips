@@ -74,7 +74,7 @@ These invariants prevent frame-by-frame width drift and visual clipping under `e
 
 ## 6. UI Regression Tests
 
-- `ui::theme::bastion::load_theme::tests::all_embedded_bastion_figs_decode_with_alpha`, `theme_assets_cache_per_context_and_clip_quads`, & `slot_draw_rect_preserves_aspect_ratio_and_caps_size` — verify all 8 embedded `figs/*.png` assets decode with true alpha, cache per `egui::Context`, clip UVs cleanly, and preserve aspect ratio within reveal caps.
+- `ui::theme::load_theme::tests::all_embedded_bastion_figs_decode_with_alpha`, `theme_assets_cache_per_context_and_clip_quads`, & `slot_draw_rect_preserves_aspect_ratio_and_caps_size` — verify all 8 embedded `figs/*.png` assets decode with true alpha, cache per `egui::Context`, clip UVs cleanly, and preserve aspect ratio within reveal caps.
 - `ui::theme::bastion::tests::gilded_bastion_palette_parses_without_fallback_and_clamps_chamfers` — checks all `CitadelTheme::gilded_bastion()` hex strings parse cleanly and chamfer helpers clamp on tiny rects.
 - `ui::theme::tests::fallback_font_definitions_append_after_defaults` & `read_candidate_font_rejects_non_ttf_and_missing_paths` — verify system symbol fallback installation.
 - `ui::panels::tests::folded_and_expanded_panels_never_overlap` — verifies all open/folded combinations remain disjoint with stable widths under Gilded Bastion Dark.

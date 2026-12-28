@@ -6,14 +6,7 @@
 //! stays modular instead of scattered across UI panels and windows.
 
 pub mod chat;
-pub mod controls;
-pub mod load_theme;
 pub mod panels;
-pub mod popups;
-pub mod toolbar;
-pub mod windows;
-
-pub use load_theme::{DecorSlot, ThemeAssets};
 
 use crate::config::{CitadelTheme, parse_hex};
 use eframe::egui;

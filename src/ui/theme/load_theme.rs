@@ -7,23 +7,23 @@
 
 use eframe::egui;
 
-const TOOLBAR_PNG: &[u8] = include_bytes!("figs/toolbar.png");
-const CHAT_LEFT_PNG: &[u8] = include_bytes!("figs/chat_left.png");
-const CHAT_RIGHT_PNG: &[u8] = include_bytes!("figs/chat_right.png");
-const SIDEBAR_PNG: &[u8] = include_bytes!("figs/sidebar.png");
-const PANE_BG_PNG: &[u8] = include_bytes!("figs/pane_bg.png");
-const POPUP_LIST_PNG: &[u8] = include_bytes!("figs/popup_list.png");
-const POPUP_DETAIL_PNG: &[u8] = include_bytes!("figs/popup_detail.png");
-const MODAL_CREST_PNG: &[u8] = include_bytes!("figs/modal_crest.png");
+const TOOLBAR_PNG: &[u8] = include_bytes!("bastion/figs/toolbar.png");
+const CHAT_LEFT_PNG: &[u8] = include_bytes!("bastion/figs/chat_left.png");
+const CHAT_RIGHT_PNG: &[u8] = include_bytes!("bastion/figs/chat_right.png");
+const SIDEBAR_PNG: &[u8] = include_bytes!("bastion/figs/sidebar.png");
+const PANE_BG_PNG: &[u8] = include_bytes!("bastion/figs/pane_bg.png");
+const POPUP_LIST_PNG: &[u8] = include_bytes!("bastion/figs/popup_list.png");
+const POPUP_DETAIL_PNG: &[u8] = include_bytes!("bastion/figs/popup_detail.png");
+const MODAL_CREST_PNG: &[u8] = include_bytes!("bastion/figs/modal_crest.png");
 
-const ALABASTER_TOOLBAR_PNG: &[u8] = include_bytes!("../alabaster/figs/toolbar.png");
-const ALABASTER_CHAT_LEFT_PNG: &[u8] = include_bytes!("../alabaster/figs/chat_left.png");
-const ALABASTER_CHAT_RIGHT_PNG: &[u8] = include_bytes!("../alabaster/figs/chat_right.png");
-const ALABASTER_SIDEBAR_PNG: &[u8] = include_bytes!("../alabaster/figs/sidebar.png");
-const ALABASTER_PANE_BG_PNG: &[u8] = include_bytes!("../alabaster/figs/pane_bg.png");
-const ALABASTER_POPUP_LIST_PNG: &[u8] = include_bytes!("../alabaster/figs/popup_list.png");
-const ALABASTER_POPUP_DETAIL_PNG: &[u8] = include_bytes!("../alabaster/figs/popup_detail.png");
-const ALABASTER_MODAL_CREST_PNG: &[u8] = include_bytes!("../alabaster/figs/modal_crest.png");
+const ALABASTER_TOOLBAR_PNG: &[u8] = include_bytes!("alabaster/figs/toolbar.png");
+const ALABASTER_CHAT_LEFT_PNG: &[u8] = include_bytes!("alabaster/figs/chat_left.png");
+const ALABASTER_CHAT_RIGHT_PNG: &[u8] = include_bytes!("alabaster/figs/chat_right.png");
+const ALABASTER_SIDEBAR_PNG: &[u8] = include_bytes!("alabaster/figs/sidebar.png");
+const ALABASTER_PANE_BG_PNG: &[u8] = include_bytes!("alabaster/figs/pane_bg.png");
+const ALABASTER_POPUP_LIST_PNG: &[u8] = include_bytes!("alabaster/figs/popup_list.png");
+const ALABASTER_POPUP_DETAIL_PNG: &[u8] = include_bytes!("alabaster/figs/popup_detail.png");
+const ALABASTER_MODAL_CREST_PNG: &[u8] = include_bytes!("alabaster/figs/modal_crest.png");
 
 /// Peak opacity baked into legacy procedurally generated overlay PNGs.
 const LEGACY_PNG_BASE_OPACITY: f32 = 0.68;
