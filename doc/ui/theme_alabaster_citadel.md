@@ -49,15 +49,15 @@ When `ui.dark_mode` is `false` (including legacy configs where `light_theme.cita
 
 ## 4. Standardized Decorative PNG Assets (`src/ui/theme/alabaster/figs/`)
 
-All 8 overlays are embedded via `include_bytes!` in `src/ui/theme/bastion/load_theme.rs` and cached per-context inside `ThemeAssets::get_for(ctx, false)`. The artwork uses crisp interlocking nested-square frames with top-center inner notches and rotated 45° diamond rings in cyan (`#00B8F5`), steel-blue (`#7FA6D6`), and amber-gold (`#F5A623`), plus a Venetian crimson trapezoid `modal_crest.png`:
+All 8 overlays are embedded via `include_bytes!` in `src/ui/theme/load_theme.rs` and cached per-context inside `ThemeAssets::get_for(ctx, false)`. While `chat_right.png` retains the signature `kei_halo` centerpiece nested inside thin framing lines and a 45° diamond ring, the other interlocking slots each use a distinct mutated overlapping-square layout (varied frame counts, overlap topology, notch positions, floating caps, and cyan/steel/amber role swaps) rather than repeating one stamp:
 
 | Asset | Size | `DecorSlot` |
 | --- | --- | --- |
-| `toolbar.png` | `2048×128` | `Toolbar` (right-aligned height-fill extending through mid-right) |
+| `toolbar.png` | `2048×128` | `Toolbar` (right-aligned height-fill with distinct `M02` horizontal triptych + `M07` bridged twin mutations) |
 | `chat_left.png` | `640×640` | `ChatLeft` (top-left nested geometric orbits) |
-| `chat_right.png` | `640×640` | `ChatRight` (bottom-right interlocking nested-square centerpiece) |
-| `sidebar.png` | `320×768` | `Sidebar` (vertical column anchored bottom-center) |
-| `pane_bg.png` | `768×768` | `PaneBg` (bottom-right subtle drafting rings) |
-| `popup_list.png` | `220×220` | `PopupList` (fit-to-bounds compact cluster) |
-| `popup_detail.png` | `360×300` | `Modal` & `PopupDetail` (bottom-right halo) |
+| `chat_right.png` | `640×640` | `ChatRight` (bottom-right signature `kei_halo` interlocking nested-square centerpiece) |
+| `sidebar.png` | `320×768` | `Sidebar` (vertical column anchored bottom-center with `M05` vertical spire mutation) |
+| `pane_bg.png` | `768×768` | `PaneBg` (bottom-right subtle drafting rings with muted `M09` minimal 2-frame + cap mutation) |
+| `popup_list.png` | `220×220` | `PopupList` (fit-to-bounds compact `M03` stepped 4-square stair) |
+| `popup_detail.png` | `360×300` | `Modal` & `PopupDetail` (bottom-right `M08` inverted L-corner cluster) |
 | `modal_crest.png` | `384×24` | Centered Venetian crimson trapezoid crest |
