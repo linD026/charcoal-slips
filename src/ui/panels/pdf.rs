@@ -463,15 +463,17 @@ impl CCslipsApp {
                             if c0 <= c1 && c0 < meta.chars.len() {
                                 let sel_color =
                                     egui::Color32::from_rgba_unmultiplied(60, 140, 255, 75);
-                                for ch in &meta.chars[c0..=c1] {
-                                    if ch.rect.right > ch.rect.left && ch.rect.top > ch.rect.bottom
-                                    {
-                                        painter.rect_filled(
-                                            tx.rect_pdf_to_screen(&ch.rect),
-                                            1.0,
-                                            sel_color,
-                                        );
-                                    }
+                                let line_rects = merge_selection_line_rects(
+                                    meta.chars[c0..=c1]
+                                        .iter()
+                                        .filter(|ch| {
+                                            ch.rect.right > ch.rect.left
+                                                && ch.rect.top > ch.rect.bottom
+                                        })
+                                        .map(|ch| tx.rect_pdf_to_screen(&ch.rect)),
+                                );
+                                for rect in line_rects {
+                                    painter.rect_filled(rect, 1.0, sel_color);
                                 }
                             }
                         }
@@ -605,5 +607,47 @@ impl CCslipsApp {
                 Path::new(&self.config.build.working_directory),
             );
         }
+    }
+}
+
+/// Merges adjacent character selection rectangles on the same visual line into wider spans
+/// so multi-word PDF selections emit one filled quad per line segment instead of one per glyph.
+fn merge_selection_line_rects(rects: impl Iterator<Item = egui::Rect>) -> Vec<egui::Rect> {
+    let mut merged: Vec<egui::Rect> = Vec::new();
+    for rect in rects {
+        if let Some(last) = merged.last_mut() {
+            let max_h = last.height().max(rect.height()).max(1.0);
+            let same_line = (rect.center().y - last.center().y).abs() <= max_h * 0.55;
+            let close_x =
+                rect.left() <= last.right() + max_h * 1.5 && rect.right() >= last.left() - max_h;
+            if same_line && close_x {
+                *last = last.union(rect);
+                continue;
+            }
+        }
+        merged.push(rect);
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_selection_line_rects_coalesces_same_line_and_splits_newlines() {
+        let r = |x0, y0, x1, y1| egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+        let merged = merge_selection_line_rects(
+            [
+                r(10.0, 10.0, 18.0, 22.0),
+                r(18.0, 10.0, 26.0, 22.0),
+                r(30.0, 11.0, 38.0, 23.0),
+                r(10.0, 30.0, 20.0, 42.0),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0], r(10.0, 10.0, 38.0, 23.0));
+        assert_eq!(merged[1], r(10.0, 30.0, 20.0, 42.0));
     }
 }

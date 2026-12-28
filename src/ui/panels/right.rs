@@ -6,6 +6,24 @@ use crate::monitor::{
 use crate::ui::panels::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use crate::{CCslipsApp, RightTab};
 use eframe::egui;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+#[derive(Clone)]
+struct CachedTerminalGalley {
+    log_len: usize,
+    log_hash: u64,
+    wrap_width_bits: u32,
+    theme: TerminalTheme,
+    galley: Arc<egui::Galley>,
+}
+
+fn hash_str(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
 
 fn highlight_logs(text: &str, font_size: f32, theme: &TerminalTheme) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
@@ -122,15 +140,42 @@ impl CCslipsApp {
                 }
                 RightTab::Terminal => {
                     let terminal_theme = self.config.ui.active_theme().terminal.clone();
+                    let cache_id = egui::Id::new("terminal_log_galley_cache");
 
                     egui::ScrollArea::both()
                         .stick_to_bottom(true)
                         .show(ui, |ui| {
                             let mut layouter =
                                 move |ui: &egui::Ui, string: &str, wrap_width: f32| {
+                                    let log_len = string.len();
+                                    let log_hash = hash_str(string);
+                                    let wrap_width_bits = wrap_width.to_bits();
+                                    if let Some(cached) = ui
+                                        .ctx()
+                                        .data(|d| d.get_temp::<CachedTerminalGalley>(cache_id))
+                                        && cached.log_len == log_len
+                                        && cached.log_hash == log_hash
+                                        && cached.wrap_width_bits == wrap_width_bits
+                                        && cached.theme == terminal_theme
+                                    {
+                                        return cached.galley;
+                                    }
                                     let mut job = highlight_logs(string, 12.0, &terminal_theme);
                                     job.wrap.max_width = wrap_width;
-                                    ui.fonts(|f| f.layout_job(job))
+                                    let galley = ui.fonts(|f| f.layout_job(job));
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            cache_id,
+                                            CachedTerminalGalley {
+                                                log_len,
+                                                log_hash,
+                                                wrap_width_bits,
+                                                theme: terminal_theme.clone(),
+                                                galley: Arc::clone(&galley),
+                                            },
+                                        );
+                                    });
+                                    galley
                                 };
                             let mut log_view = self.terminal_log.as_str();
                             ui.add(

@@ -302,58 +302,74 @@ impl eframe::App for CCslipsApp {
         {
             let _g_vis = crate::perf_scope!("frame.visuals");
             let active_theme = self.config.ui.active_theme();
-            let active_ui = &active_theme.ui;
-            let bg_color = parse_hex(&active_ui.bg_color);
-            let ui_selection_bg = parse_hex(&active_ui.ui_selection_bg);
-            let ui_selection_text = parse_hex(&active_ui.ui_selection_text);
-            let cursor_color = parse_hex(&active_ui.cursor);
-
-            let mut visuals = if self.config.ui.dark_mode {
-                egui::Visuals::dark()
-            } else {
-                egui::Visuals::light()
-            };
-
             let is_dark = self.config.ui.dark_mode;
-            let c_cfg = active_theme.citadel.clone().unwrap_or_else(|| {
-                if is_dark {
-                    config::CitadelTheme::gilded_bastion()
-                } else {
-                    config::CitadelTheme::alabaster_citadel()
-                }
+            let zoom_bits = self.config.ui.zoom_factor.to_bits();
+            let cache_id = egui::Id::new("ccslips_applied_visuals_key");
+            let needs_visuals_update = ctx.data(|d| {
+                !matches!(
+                    d.get_temp::<(bool, u32, config::ThemeConfig)>(cache_id),
+                    Some((prev_dark, prev_zoom, ref prev_theme))
+                        if prev_dark == is_dark
+                            && prev_zoom == zoom_bits
+                            && prev_theme == active_theme
+                )
             });
-            let c = ui::theme::ResolvedCitadel::from_config_with_mode(&c_cfg, is_dark);
-            let _ = bg_color;
-            ui::theme::apply_visuals(&mut visuals, &c);
-            visuals.selection.bg_fill = ui_selection_bg;
-            visuals.selection.stroke.color = ui_selection_text;
-            visuals.text_cursor.color = cursor_color;
+            if needs_visuals_update {
+                let active_ui = &active_theme.ui;
+                let bg_color = parse_hex(&active_ui.bg_color);
+                let ui_selection_bg = parse_hex(&active_ui.ui_selection_bg);
+                let ui_selection_text = parse_hex(&active_ui.ui_selection_text);
+                let cursor_color = parse_hex(&active_ui.cursor);
 
-            ctx.set_visuals(visuals);
-            ctx.style_mut(|style| {
-                use egui::{FontFamily, FontId, TextStyle};
-                style.text_styles = [
-                    (
-                        TextStyle::Heading,
-                        FontId::new(18.0, FontFamily::Proportional),
-                    ),
-                    (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-                    (
-                        TextStyle::Button,
-                        FontId::new(13.5, FontFamily::Proportional),
-                    ),
-                    (
-                        TextStyle::Monospace,
-                        FontId::new(13.5, FontFamily::Monospace),
-                    ),
-                    (
-                        TextStyle::Small,
-                        FontId::new(12.0, FontFamily::Proportional),
-                    ),
-                ]
-                .into();
-            });
-            ctx.set_zoom_factor(self.config.ui.zoom_factor);
+                let mut visuals = if is_dark {
+                    egui::Visuals::dark()
+                } else {
+                    egui::Visuals::light()
+                };
+
+                let c_cfg = active_theme.citadel.clone().unwrap_or_else(|| {
+                    if is_dark {
+                        config::CitadelTheme::gilded_bastion()
+                    } else {
+                        config::CitadelTheme::alabaster_citadel()
+                    }
+                });
+                let c = ui::theme::ResolvedCitadel::from_config_with_mode(&c_cfg, is_dark);
+                let _ = bg_color;
+                ui::theme::apply_visuals(&mut visuals, &c);
+                visuals.selection.bg_fill = ui_selection_bg;
+                visuals.selection.stroke.color = ui_selection_text;
+                visuals.text_cursor.color = cursor_color;
+
+                ctx.set_visuals(visuals);
+                ctx.style_mut(|style| {
+                    use egui::{FontFamily, FontId, TextStyle};
+                    style.text_styles = [
+                        (
+                            TextStyle::Heading,
+                            FontId::new(18.0, FontFamily::Proportional),
+                        ),
+                        (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+                        (
+                            TextStyle::Button,
+                            FontId::new(13.5, FontFamily::Proportional),
+                        ),
+                        (
+                            TextStyle::Monospace,
+                            FontId::new(13.5, FontFamily::Monospace),
+                        ),
+                        (
+                            TextStyle::Small,
+                            FontId::new(12.0, FontFamily::Proportional),
+                        ),
+                    ]
+                    .into();
+                });
+                ctx.set_zoom_factor(self.config.ui.zoom_factor);
+                ctx.data_mut(|d| {
+                    d.insert_temp(cache_id, (is_dark, zoom_bits, active_theme.clone()));
+                });
+            }
         }
 
         // ==========================================

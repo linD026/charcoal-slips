@@ -83,6 +83,11 @@ pub fn run_subagents_fork(
     let tasks_ref = &tasks;
     let ctx_ref = &ctx;
 
+    // Build one HTTP client per wave so concurrent workers share its TLS/connection pool
+    // and any learned endpoint capability flags (`temperature_unsupported`, `stream_options`).
+    let shared_client = ActiveClient::from_config(ctx.config);
+    let shared_client_ref = &shared_client;
+
     thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| {
@@ -92,7 +97,7 @@ pub fn run_subagents_fork(
                         break;
                     }
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        run_single_subagent(id, &tasks_ref[id], ctx_ref)
+                        run_single_subagent(id, &tasks_ref[id], ctx_ref, shared_client_ref)
                     }))
                     .unwrap_or_else(|_| {
                         let msg = "Sub-agent panicked unexpectedly.".to_string();
@@ -219,6 +224,7 @@ fn run_single_subagent(
     sub_id: usize,
     task: &ParsedSubagentTask,
     ctx: &SubagentForkCtx<'_>,
+    shared_client: &Result<ActiveClient, crate::ai::endpoints::ollama::OllamaError>,
 ) -> SubagentOutcome {
     let job_id = ctx.job_id;
     let tx = ctx.tx;
@@ -249,7 +255,7 @@ fn run_single_subagent(
 
     set_status("Starting...".to_string(), None);
 
-    let client = match ActiveClient::from_config(config) {
+    let client = match shared_client {
         Ok(c) => c,
         Err(err) => {
             let msg = format!("Error: {}", err);
@@ -312,7 +318,7 @@ fn run_single_subagent(
 
         let saw_delta = std::sync::atomic::AtomicBool::new(false);
         let turn_out = run_inference_turn(
-            &client,
+            client,
             &retry_policy,
             Some(ctx.cooldown.as_ref()),
             config.max_tokens,

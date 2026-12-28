@@ -37,7 +37,7 @@ pub fn parse_hex(hex: &str) -> egui::Color32 {
 }
 
 // --- Theme Structures ---
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct UiTheme {
     pub bg_color: String,
     pub ui_selection_bg: String,
@@ -63,13 +63,13 @@ pub struct SyntaxTheme {
     pub label: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SearchTheme {
     pub match_bg: String,
     pub current_match_bg: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct TerminalTheme {
     pub success: String,
     pub error: String,
@@ -80,7 +80,7 @@ pub struct TerminalTheme {
 }
 
 /// Geometry and layered surface palette for the named Citadel / Gilded Bastion dark theme.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct CitadelTheme {
     pub pane_gap_px: f32,
     pub outer_border_px: f32,
@@ -210,7 +210,7 @@ impl CitadelTheme {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ThemeConfig {
     #[serde(default)]
     pub name: String,
