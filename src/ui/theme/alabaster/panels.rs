@@ -2,10 +2,10 @@
 //! and editor surface helpers.
 
 use super::{CYAN_VIVID, EDITOR_ACTIVE_LINE, EDITOR_BG, INACTIVE_TAB_BG, OUTER_ICE_BLUE};
-use crate::ui::theme::bastion::{
-    ResolvedCitadel, lerp_color, paint_vertical_gradient, top_chamfered_points_asym,
+use crate::ui::theme::{
+    DecorSlot, ResolvedCitadel, ThemeAssets, lerp_color, paint_vertical_gradient,
+    top_chamfered_points_asym,
 };
-use crate::ui::theme::{DecorSlot, ThemeAssets};
 use eframe::egui;
 
 /// Builds the selected file row wash with ice-cyan tint and warm amber left accent.

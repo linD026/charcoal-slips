@@ -11,7 +11,7 @@ use crate::ai::SelectionContext;
 use crate::ai::chat::{
     compress_pmm_memory, refresh_models, rerun_entry, run_tool, send_chat_message,
 };
-use crate::ai::endpoints::ollama::ThinkMode;
+use crate::ai::endpoints::types::ThinkMode;
 use crate::ai::pmm::memory::AUTO_COMPRESS_PCT;
 use crate::ai::tools::chip_tools;
 use crate::ui::theme::UiPalette;
@@ -95,7 +95,7 @@ impl CCslipsApp {
 
     /// Snapshots `working_directory` and all open editor buffers (Central + General Editor tabs)
     /// for lock-free `read_file` and `list_dir` access on background agent threads.
-    pub(crate) fn ai_workspace_context(&mut self) -> Option<crate::ai::agent::WorkspaceContext> {
+    pub(crate) fn ai_workspace_context(&mut self) -> Option<crate::ai::runtime::WorkspaceContext> {
         let wd = self.config.build.working_directory.trim();
         if wd.is_empty() {
             return None;
@@ -116,7 +116,7 @@ impl CCslipsApp {
                     .or_insert_with(|| pane.editor.flat_text().to_string());
             }
         }
-        Some(crate::ai::agent::WorkspaceContext { root, open_buffers })
+        Some(crate::ai::runtime::WorkspaceContext { root, open_buffers })
     }
 
     /// Captures the focused document snapshot + focus span for AI tools whenever a file is open.
@@ -646,10 +646,10 @@ impl CCslipsApp {
                     (None, _) => "No workspace directory configured.".to_string(),
                     (Some(_), Some(bytes)) if bytes > 0 => format!(
                         "Open .ccslips/AGENT_MEMORY.md ({} / {}) in General Panel Markdown preview (click Edit to modify).\nLoaded only when the agent calls the memory tool.",
-                        crate::monitor::format_bytes(
+                        crate::utils::format_bytes(
                             usize::try_from(bytes).unwrap_or(usize::MAX)
                         ),
-                        crate::monitor::format_bytes(self.config.ai.memory_max_bytes),
+                        crate::utils::format_bytes(self.config.ai.memory_max_bytes),
                     ),
                     (Some(_), _) => {
                         "No saved agent memory yet (.ccslips/AGENT_MEMORY.md).\nCreated when the main agent calls the memory tool."

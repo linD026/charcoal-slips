@@ -1,8 +1,9 @@
 //! **Gilded Bastion Dark** AI Chat backdrop, double-line gold chamfered card frames,
 //! filigree section dividers, fortified composer chrome, and crimson diamond action chips.
 
-use super::{ResolvedCitadel, chamfered_gradient_shape, chamfered_points, lerp_color};
-use crate::ui::theme::ThemeAssets;
+use crate::ui::theme::{
+    ResolvedCitadel, ThemeAssets, chamfered_gradient_shape, chamfered_points, lerp_color,
+};
 use eframe::egui;
 
 /// Paints the split AI Chat decorative backdrop (`figs/chat_left.png` + `figs/chat_right.png`).

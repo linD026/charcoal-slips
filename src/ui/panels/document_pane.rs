@@ -10,8 +10,8 @@ use crate::config::{SyntaxTheme, parse_hex};
 use crate::editor::{VirtualCodeEditor, VirtualEditorOutput};
 use crate::fileops::{ExternalFileState, OpenFileSyncState};
 use crate::search::SearchState;
-use crate::ui::panels::cycle_match_index;
 use crate::ui::theme::UiPalette;
+use crate::ui::widgets::{cycle_match_index, render_tab_chip_frame};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 
@@ -102,68 +102,6 @@ pub fn format_workspace_rel_label(working_dir: &Path, path: &Path) -> String {
     } else {
         rel.display().to_string()
     }
-}
-
-/// Shared rounded frame wrapper for tab chips (PDF, Markdown, and Editor tabs).
-/// Returns the foreground color matching the chip's active/inactive state.
-pub fn render_tab_chip_frame(
-    ui: &mut egui::Ui,
-    palette: &UiPalette,
-    is_active: bool,
-    stroke_override: Option<egui::Color32>,
-    fg_override: Option<egui::Color32>,
-    add_contents: impl FnOnce(&mut egui::Ui, egui::Color32),
-) {
-    let fg = fg_override.unwrap_or(if is_active {
-        palette.body
-    } else {
-        palette.muted
-    });
-
-    if let Some(c) = palette.citadel {
-        let bg_idx = ui.painter().add(egui::Shape::Noop);
-        let resp = egui::Frame::none()
-            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    add_contents(ui, fg);
-                });
-            })
-            .response;
-        crate::ui::theme::panels::paint_interlocking_tab(
-            ui.painter(),
-            bg_idx,
-            resp.rect,
-            is_active,
-            stroke_override,
-            &c,
-        );
-        return;
-    }
-
-    let fill = if is_active {
-        palette.assistant_bg
-    } else {
-        palette.panel_bg
-    };
-    let stroke = stroke_override.unwrap_or(if is_active {
-        palette.info
-    } else {
-        palette.assistant_border
-    });
-
-    egui::Frame::none()
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, stroke))
-        .rounding(4.0)
-        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                add_contents(ui, fg);
-            });
-        });
 }
 
 /// Renders one VS Code-style file tab chip with icon, relative label, vector dirty dot,

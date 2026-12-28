@@ -5,7 +5,7 @@
 //! [`ConversationMemory`]. Closing with an empty memory is a no-op so previously saved
 //! history is never wiped accidentally.
 
-use crate::ai::endpoints::ollama::OllamaMessage;
+use crate::ai::endpoints::types::OllamaMessage;
 use crate::ai::pmm::memory::ConversationMemory;
 use crate::db::{open_existing_db, with_db_tx};
 use rusqlite::params;

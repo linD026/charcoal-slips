@@ -8,6 +8,7 @@
 use super::ToolSpec;
 use crate::ai::pmm::context::AgentContext;
 use crate::fileops::workspace::resolve_workspace_path;
+use crate::utils::{strip_line_ending, truncate_utf8_bytes};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::File;
@@ -196,19 +197,6 @@ struct ReadSlice {
     truncated_by_bytes: bool,
     truncated_mid_line: bool,
     is_live: bool,
-}
-
-pub(super) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
-    let mut end = max_bytes.min(s.len());
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
-fn strip_line_ending(line: &str) -> &str {
-    let no_lf = line.strip_suffix('\n').unwrap_or(line);
-    no_lf.strip_suffix('\r').unwrap_or(no_lf)
 }
 
 fn push_numbered_line(

@@ -1,12 +1,13 @@
 //! Chat session state, prompt routing, PMM boundary enforcement, in-place rerun,
 //! and Ollama model discovery.
 
-use crate::ai::agent::{AgentRequest, WorkspaceContext, run_agent_request};
-use crate::ai::endpoints::ollama::OllamaMessage;
+use crate::ai::agent::{AgentRequest, run_agent_request};
+use crate::ai::endpoints::types::OllamaMessage;
 use crate::ai::endpoints::{ActiveClient, EndpointCooldown};
 use crate::ai::pmm::compress::build_filtered_context;
 use crate::ai::pmm::memory::{ContextUsageBreakdown, ConversationMemory, estimate_tokens};
 use crate::ai::pmm::prompts::{build_user_prompt, compression_system_prompt, plan_phase_prompt};
+use crate::ai::runtime::WorkspaceContext;
 use crate::ai::tools::{ToolCaller, ToolSpec, push_unavailable_tools, tool_guidelines_for};
 use crate::ai::{
     AgentStep, AiEvent, AiStatus, RetryNotice, SelectionContext, SubagentState, TokenUsage,

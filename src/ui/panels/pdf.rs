@@ -8,7 +8,7 @@ use crate::CCslipsApp;
 use crate::pdf::BuildStatus;
 use crate::pdf::transform::{PageTransform, PdfPoint, quantize_scale};
 use crate::pdf::worker::LinkTarget;
-use crate::ui::panels::{cycle_match_index, render_match_navigator};
+use crate::ui::widgets::{cycle_match_index, render_match_navigator};
 use eframe::egui;
 use std::path::Path;
 

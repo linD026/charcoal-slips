@@ -175,16 +175,7 @@ impl MonitoredResource for EmbeddedPdfiumResource {
 // SYSTEM METRICS & UNIFIED MONITOR RENDERER
 // ==========================================
 
-/// Formats a byte count into a human-readable `B` / `KB` / `MB` string.
-pub fn format_bytes(bytes: usize) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.2} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{} B", bytes)
-    }
-}
+pub use crate::utils::format_bytes;
 
 /// Returns resident set size (RSS) in bytes from `/proc/self/status` on Linux, throttled to 1 Hz
 /// so per-frame `RightTab::Monitor` rendering never reads procfs 60 times a second.

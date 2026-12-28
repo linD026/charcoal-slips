@@ -5,13 +5,13 @@
 //! strictly stateless (never reading from or writing to PMM / `.ccslips/ccslips.db`).
 
 use crate::ai::OllamaMessage;
-use crate::ai::agent::{
-    SharedDocIndex, SharedWorkspace, WorkspaceToolLimits, agent_char_budget, assign_tool_call_ids,
-    execute_common_tool, format_tool_detail, run_inference_turn,
-};
 use crate::ai::endpoints::{ActiveClient, EndpointCooldown, RetryPolicy};
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{final_turn_nudge, subagent_system_prompt};
+use crate::ai::runtime::{
+    SharedDocIndex, SharedWorkspace, WorkspaceToolLimits, agent_char_budget, assign_tool_call_ids,
+    execute_common_tool, format_tool_detail, run_inference_turn,
+};
 use crate::ai::tools::fork_subagents::ParsedSubagentTask;
 use crate::ai::tools::report_status::parse_status_arg;
 use crate::ai::tools::{ToolCaller, push_unavailable_tools, tool_schemas_for};
@@ -224,7 +224,7 @@ fn run_single_subagent(
     sub_id: usize,
     task: &ParsedSubagentTask,
     ctx: &SubagentForkCtx<'_>,
-    shared_client: &Result<ActiveClient, crate::ai::endpoints::ollama::OllamaError>,
+    shared_client: &Result<ActiveClient, crate::ai::endpoints::types::OllamaError>,
 ) -> SubagentOutcome {
     let job_id = ctx.job_id;
     let tx = ctx.tx;

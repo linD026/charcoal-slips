@@ -213,7 +213,7 @@ impl CCslipsApp {
                     for (tab, label) in tabs {
                         let is_sel = st.active_tab == tab;
                         let mut clicked = false;
-                        crate::ui::panels::document_pane::render_tab_chip_frame(
+                        crate::ui::widgets::render_tab_chip_frame(
                             ui,
                             &palette,
                             is_sel,
@@ -880,7 +880,7 @@ fn render_ai_tab(
         .show(ui, |ui| {
             ui.label("Reasoning:");
             ui.horizontal_wrapped(|ui| {
-                use crate::ai::endpoints::ollama::ThinkMode;
+                use crate::ai::endpoints::types::ThinkMode;
                 let mut mode = ThinkMode::from_config(draft.ai.think, &draft.ai.think_effort);
                 let prev = mode;
                 egui::ComboBox::from_id_source("settings_ai_think_mode")

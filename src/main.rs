@@ -11,6 +11,7 @@ mod search;
 mod shortcuts;
 mod text_diff;
 mod ui;
+mod utils;
 
 use ai::*;
 use autocomplete::*;

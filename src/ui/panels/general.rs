@@ -12,13 +12,14 @@ use crate::ui::panels::document_pane::{
     DeletedNoticeAction, DocumentPane, TabChipAction, apply_sync_env_edits_for,
     format_workspace_rel_label, render_bracket_matches_for, render_conflict_bottom_bar,
     render_deleted_file_notice_bar, render_editor_with_conflicts, render_file_tab_chip,
-    render_search_matches_for, render_tab_chip_frame, render_vertical_cursors_for,
+    render_search_matches_for, render_vertical_cursors_for,
 };
 use crate::ui::panels::tabs::markdown_view::{
     MarkdownTabAction, MarkdownTabState, render_markdown_tab,
 };
 use crate::ui::panels::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use crate::ui::theme::UiPalette;
+use crate::ui::widgets::{cycle_match_index, render_tab_chip_frame};
 use eframe::egui;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -503,7 +504,7 @@ impl CCslipsApp {
         } else {
             0
         };
-        let next_slot = crate::ui::panels::cycle_match_index(cur_slot, total_slots, forward);
+        let next_slot = cycle_match_index(cur_slot, total_slots, forward);
 
         if next_slot == 0 {
             self.general_panel.focus_on_general_panel = false;
@@ -1375,27 +1376,12 @@ mod tests {
         let total_slots = 1 + gp.tabs.len();
 
         // Central(0) -> PDF(1) -> Markdown(2) -> Editor(3) -> Central(0)
-        assert_eq!(
-            crate::ui::panels::cycle_match_index(0, total_slots, true),
-            1
-        );
-        assert_eq!(
-            crate::ui::panels::cycle_match_index(1, total_slots, true),
-            2
-        );
-        assert_eq!(
-            crate::ui::panels::cycle_match_index(2, total_slots, true),
-            3
-        );
-        assert_eq!(
-            crate::ui::panels::cycle_match_index(3, total_slots, true),
-            0
-        );
+        assert_eq!(cycle_match_index(0, total_slots, true), 1);
+        assert_eq!(cycle_match_index(1, total_slots, true), 2);
+        assert_eq!(cycle_match_index(2, total_slots, true), 3);
+        assert_eq!(cycle_match_index(3, total_slots, true), 0);
         // Central(0) backward -> Editor(3)
-        assert_eq!(
-            crate::ui::panels::cycle_match_index(0, total_slots, false),
-            3
-        );
+        assert_eq!(cycle_match_index(0, total_slots, false), 3);
     }
 
     #[test]

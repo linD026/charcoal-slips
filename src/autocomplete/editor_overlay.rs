@@ -366,7 +366,7 @@ impl CCslipsApp {
                 flat_line.push(' ');
             }
             let line_no_cr = line.strip_suffix('\r').unwrap_or(line);
-            let code = crate::autocomplete::latex_index::strip_tex_comment(line_no_cr);
+            let code = crate::utils::strip_tex_comment(line_no_cr);
             flat_line.push_str(code);
             let masked_chars = line_no_cr[code.len()..].chars().count();
             for _ in 0..masked_chars {

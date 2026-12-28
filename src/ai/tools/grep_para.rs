@@ -1,12 +1,12 @@
 //! Read-only global paragraph indexer and ID-based extractor (`grep_para`).
 //!
 //! Operates strictly on the in-memory editor snapshot, strips all LaTeX `%` comments
-//! (reusing [`crate::autocomplete::latex_index::is_escaped_byte`]), joins across
+//! (reusing [`crate::utils::is_escaped_byte`]), joins across
 //! full-line comments transparently, and splits paragraphs on true blank lines and
 //! LaTeX structural commands (`\section`, `\subsection`, `\begin{...}`, `\end{...}`).
 
 use super::ToolSpec;
-use crate::autocomplete::latex_index::is_escaped_byte;
+use crate::utils::is_escaped_byte;
 use serde_json::{Value, json};
 
 const MAX_PARAGRAPH_CHARS: usize = 2400;

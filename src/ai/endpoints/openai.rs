@@ -5,7 +5,7 @@
 //! and converts responses directly into the shared `OllamaMessage` / `OllamaResponse` types
 //! used by `src/ai/agent.rs` and `src/ai/pmm/` so no extra provider trait layer is needed.
 
-use super::ollama::{
+use super::types::{
     OllamaError, OllamaMessage, OllamaResponse, OllamaToolCall, OllamaToolCallFunction, ThinkMode,
 };
 use super::{

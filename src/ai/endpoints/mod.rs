@@ -7,9 +7,10 @@
 
 pub mod ollama;
 pub mod openai;
+pub mod types;
 
 use crate::config::{AiApiFormat, AiConfig};
-use ollama::{OllamaClient, OllamaError, OllamaMessage, OllamaResponse};
+use ollama::OllamaClient;
 use openai::OpenAiClient;
 use regex::Regex;
 use reqwest::StatusCode;
@@ -20,6 +21,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+pub use types::{OllamaError, OllamaMessage, OllamaResponse};
 
 /// Hard upper bound applied when parsing server-indicated retry delays so malformed
 /// headers or bodies cannot sleep indefinitely or panic `Duration::from_secs_f64`.

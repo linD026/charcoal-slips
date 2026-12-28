@@ -1,6 +1,6 @@
 //! Conversation context, deduplicated paragraph-fetch tracking, and budget trimming.
 
-use crate::ai::endpoints::ollama::OllamaMessage;
+use crate::ai::endpoints::types::OllamaMessage;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -225,7 +225,7 @@ fn message_chars(msg: &OllamaMessage) -> usize {
     if let Some(ref calls) = msg.tool_calls {
         for tc in calls {
             chars += tc.function.name.chars().count()
-                + crate::ai::endpoints::ollama::json_value_approx_bytes(&tc.function.arguments);
+                + crate::ai::endpoints::types::json_value_approx_bytes(&tc.function.arguments);
         }
     }
     chars

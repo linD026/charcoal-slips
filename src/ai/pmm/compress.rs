@@ -12,7 +12,7 @@
 //! - Sends only the filtered Stage-1 context (never raw noisy history) with `tools: None` and
 //!   `Think: Off` so summarization stays fast and cheap.
 
-use crate::ai::endpoints::ollama::OllamaMessage;
+use crate::ai::endpoints::types::OllamaMessage;
 use crate::text_diff::truncate_chars;
 use std::collections::BTreeSet;
 

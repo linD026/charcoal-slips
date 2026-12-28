@@ -6,8 +6,8 @@
 //! Scoped strictly to [`super::ToolScope::MainOnly`] so worker sub-agents remain stateless.
 
 use super::ToolSpec;
-use super::read_file::truncate_utf8_bytes;
 use crate::ai::pmm::context::AgentContext;
+use crate::utils::truncate_utf8_bytes;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{Read, Write};

@@ -20,14 +20,21 @@
 pub mod alabaster;
 pub mod bastion;
 pub mod controls;
+pub mod geometry;
 pub mod load_theme;
+pub mod palette;
 pub mod popups;
 pub mod toolbar;
 pub mod windows;
 
 // Generic theme facade re-exports shared across dark (`bastion`) and light (`alabaster`) packs.
-pub use bastion::{ResolvedCitadel, apply_visuals, paint_vertical_gradient};
+pub use crate::utils::format_duration_ms;
+pub use geometry::{
+    chamfered_gradient_shape, chamfered_points, lerp_color, paint_horizontal_3stop_gradient,
+    paint_vertical_gradient, top_chamfered_points_asym, vertical_gradient_shape,
+};
 pub use load_theme::{DecorSlot, ThemeAssets};
+pub use palette::{ResolvedCitadel, apply_visuals};
 
 /// Unified panel boundary, interlocking tab, and editor surface interface.
 ///
@@ -482,15 +489,6 @@ pub fn pill_badge(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool) 
 /// Renders a rounded pill badge with an explanatory hover tooltip.
 pub fn pill_badge_tip(ui: &mut egui::Ui, text: &str, fg: egui::Color32, mono: bool, tooltip: &str) {
     pill_badge(ui, text, fg, mono).on_hover_text(tooltip);
-}
-
-/// Formats millisecond durations concisely (`"240 ms"` or `"1.42 s"`).
-pub fn format_duration_ms(ms: u64) -> String {
-    if ms >= 1000 {
-        format!("{:.2} s", ms as f64 / 1000.0)
-    } else {
-        format!("{} ms", ms)
-    }
 }
 
 const FALLBACK_FONT_NAME: &str = "system_symbol_fallback";

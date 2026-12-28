@@ -1,7 +1,7 @@
 //! Bastion-styled reusable controls: chamfered crimson CTAs, steel-blue checkboxes,
 //! and framed toggle buttons (`Settings`, `Browse`).
 
-use super::bastion::{ResolvedCitadel, chamfered_gradient_shape, lerp_color};
+use super::{ResolvedCitadel, chamfered_gradient_shape, lerp_color};
 use eframe::egui;
 
 /// Renders a chamfered Venetian-crimson gradient primary CTA button (`Build`, `Save & Apply`, `Send`)

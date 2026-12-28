@@ -7,6 +7,7 @@ use crate::fileops::collect_workspace_files;
 use crate::fileops::workspace::{
     canonical_wd_if_needed, relative_workspace_path_with_canon, tier_from_relative_path,
 };
+use crate::utils::{is_escaped_byte, strip_tex_comment};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -829,17 +830,6 @@ fn find_enclosing_braces(bytes: &[u8], pos: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// Returns `true` when `bytes[idx]` is preceded by an odd number of `\` characters.
-pub fn is_escaped_byte(bytes: &[u8], idx: usize) -> bool {
-    let mut backslashes = 0usize;
-    let mut k = idx;
-    while k > 0 && bytes[k - 1] == b'\\' {
-        backslashes += 1;
-        k -= 1;
-    }
-    !backslashes.is_multiple_of(2)
-}
-
 fn find_cmd_before_brace(line: &str, open_brace: usize) -> Option<(usize, &str)> {
     let bytes = line.as_bytes();
     let mut i = open_brace;
@@ -1335,16 +1325,6 @@ pub fn resolve_asset_path(
         }
     }
     None
-}
-
-pub(crate) fn strip_tex_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'%' && !is_escaped_byte(bytes, i) {
-            return &line[..i];
-        }
-    }
-    line
 }
 
 fn split_comma_spans(slice: &str, base_offset: usize) -> Vec<(usize, usize, &str)> {

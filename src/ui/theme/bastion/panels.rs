@@ -1,10 +1,9 @@
 //! **Gilded Bastion Dark** panel, concentric moat wall, tab chip, and file-row painters.
 
-use super::{
-    ResolvedCitadel, chamfered_points, lerp_color, paint_vertical_gradient,
+use crate::ui::theme::{
+    DecorSlot, ResolvedCitadel, ThemeAssets, chamfered_points, lerp_color, paint_vertical_gradient,
     top_chamfered_points_asym,
 };
-use crate::ui::theme::{DecorSlot, ThemeAssets};
 use eframe::egui;
 
 /// Returns the uniform inset from `outer_rect` to the inner 90-degree square boundary

@@ -15,12 +15,12 @@
 //! - Deleting a file or directory removes matching rows.
 //! - Normal app exit persists changes atomically only when `dirty`.
 
-use super::latex_index::{is_escaped_byte, strip_tex_comment};
 use crate::db::{open_existing_db, with_db_tx};
 use crate::fileops::workspace::{
     collect_workspace_files, relative_workspace_path, tier_from_relative_path,
 };
 use crate::text_diff::truncate_chars;
+use crate::utils::{is_escaped_byte, strip_tex_comment};
 use eframe::egui;
 use rusqlite::params;
 use std::collections::HashMap;

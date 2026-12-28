@@ -2,14 +2,14 @@
 //!
 //! Lists immediate or bounded-depth (`1..=3`) non-ignored entries strictly inside the
 //! canonicalized workspace root, reusing `fileops::workspace::resolve_workspace_path`,
-//! `is_ignored_workspace_component`, and `monitor::format_bytes`.
+//! `is_ignored_workspace_component`, and `utils::format_bytes`.
 
 use super::ToolSpec;
 use crate::ai::pmm::context::AgentContext;
 use crate::fileops::workspace::{
     has_ignored_component, is_ignored_workspace_component, resolve_workspace_path,
 };
-use crate::monitor::format_bytes;
+use crate::utils::format_bytes;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs;

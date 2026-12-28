@@ -5,9 +5,10 @@
 //! (such as `\newcommand{\sys}{...}`) and skipping macro definition lines so jumps
 //! land at the macro **usage** site rather than its preamble/macro definition.
 
-use crate::autocomplete::latex_index::{is_escaped_byte, resolve_asset_path};
+use crate::autocomplete::latex_index::resolve_asset_path;
 use crate::fileops::{collect_workspace_files, workspace_tier};
 use crate::pdf::synctex::{FloatHint, FloatKind, InverseJumpResult, WordContext};
+use crate::utils::is_escaped_byte;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};

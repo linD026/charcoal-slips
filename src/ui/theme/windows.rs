@@ -1,6 +1,6 @@
 //! **Gilded Bastion Dark** shared floating-window backdrop and modal section-tab baseline.
 
-use super::{DecorSlot, ResolvedCitadel, ThemeAssets};
+use super::{DecorSlot, ResolvedCitadel, ThemeAssets, vertical_gradient_shape};
 use eframe::egui;
 
 /// Runs `body` inside a floating window while painting the shared **Gilded Bastion Dark**
@@ -22,14 +22,11 @@ pub fn with_window_backdrop<R>(
         let mut shapes = Vec::with_capacity(4);
 
         // 1. Vertical modal gradient fill strictly inside the body rect.
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(body_rect.left_top(), c.keep_modal_grad[0]);
-        mesh.colored_vertex(body_rect.right_top(), c.keep_modal_grad[0]);
-        mesh.colored_vertex(body_rect.right_bottom(), c.keep_modal_grad[1]);
-        mesh.colored_vertex(body_rect.left_bottom(), c.keep_modal_grad[1]);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        shapes.push(egui::Shape::mesh(mesh));
+        shapes.push(vertical_gradient_shape(
+            body_rect,
+            c.keep_modal_grad[0],
+            c.keep_modal_grad[1],
+        ));
 
         // 2. Faint decorative backdrop PNG behind controls.
         if let Some(decor) =

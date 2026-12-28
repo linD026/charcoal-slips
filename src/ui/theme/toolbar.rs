@@ -1,7 +1,6 @@
 //! **Gilded Bastion Dark** global toolbar backdrop painter.
 
-use super::bastion::paint_horizontal_3stop_gradient;
-use super::{DecorSlot, ResolvedCitadel, ThemeAssets};
+use super::{DecorSlot, ResolvedCitadel, ThemeAssets, paint_horizontal_3stop_gradient};
 use eframe::egui;
 
 /// Paints the symmetrical 3-stop ribbon gradient, top/bottom dark-gold hairlines,

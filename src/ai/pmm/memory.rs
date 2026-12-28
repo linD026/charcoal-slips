@@ -4,7 +4,7 @@
 //! [`ConversationMemory`]. Stateless builtin actions (such as `Ctrl+I` Grammar)
 //! bypass PMM by default unless the user explicitly clicks "Add to Memory".
 
-use crate::ai::endpoints::ollama::OllamaMessage;
+use crate::ai::endpoints::types::OllamaMessage;
 use std::mem::size_of;
 
 /// Auto-compression threshold percentage of `num_ctx`.

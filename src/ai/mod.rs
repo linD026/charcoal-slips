@@ -16,10 +16,11 @@ pub mod chat;
 pub mod endpoints;
 pub mod pmm;
 pub mod response;
+pub mod runtime;
 pub mod subagent;
 pub mod tools;
 
-use crate::ai::endpoints::ollama::{OllamaMessage, OllamaResponse, ThinkMode};
+use crate::ai::endpoints::types::{OllamaMessage, OllamaResponse, ThinkMode};
 use crate::config::{AiApiFormat, AiConfig};
 use std::mem::size_of;
 use std::path::PathBuf;

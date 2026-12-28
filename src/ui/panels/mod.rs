@@ -260,62 +260,6 @@ pub fn active_target_dir(current_file: Option<&PathBuf>, working_dir: &str) -> P
     PathBuf::from(working_dir)
 }
 
-/// Advances or rewinds a match index with wrap-around across `total` matches.
-pub fn cycle_match_index(current: usize, total: usize, forward: bool) -> usize {
-    if total == 0 {
-        return 0;
-    }
-    let idx = current.min(total - 1);
-    if forward {
-        (idx + 1) % total
-    } else if idx == 0 {
-        total - 1
-    } else {
-        idx - 1
-    }
-}
-
-/// Renders a shared `[<]  current / total  [>]` search-match navigator.
-/// Returns `Some(new_index)` when the user clicks Previous or Next.
-pub fn render_match_navigator(
-    ui: &mut egui::Ui,
-    current: usize,
-    total: usize,
-    enabled: bool,
-    reached_end: bool,
-) -> Option<usize> {
-    let label = if total == 0 {
-        "0 / 0".to_string()
-    } else if reached_end {
-        format!("End ({} left)", total)
-    } else {
-        format!("{} / {}", current.min(total - 1) + 1, total)
-    };
-
-    let nav_enabled = enabled && total > 0;
-    let mut next_target = None;
-
-    if ui
-        .add_enabled(nav_enabled, egui::Button::new("<"))
-        .on_hover_text("Previous Match")
-        .clicked()
-    {
-        next_target = Some(cycle_match_index(current, total, false));
-    }
-
-    ui.label(label);
-
-    if ui
-        .add_enabled(nav_enabled, egui::Button::new(">"))
-        .on_hover_text("Next Match")
-        .clicked()
-    {
-        next_target = Some(cycle_match_index(current, total, true));
-    }
-
-    next_target
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,14 +419,5 @@ mod tests {
             (right_w - 320.0).abs() < 1.0,
             "right_w drifted to {right_w}"
         );
-    }
-
-    #[test]
-    fn cycle_match_index_wraps_both_directions() {
-        assert_eq!(cycle_match_index(0, 0, true), 0);
-        assert_eq!(cycle_match_index(0, 4, false), 3);
-        assert_eq!(cycle_match_index(3, 4, true), 0);
-        assert_eq!(cycle_match_index(2, 4, true), 3);
-        assert_eq!(cycle_match_index(2, 4, false), 1);
     }
 }
