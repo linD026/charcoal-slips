@@ -18,9 +18,12 @@ pub use load_theme::{DecorSlot, ThemeAssets};
 use crate::config::{CitadelTheme, parse_hex};
 use eframe::egui;
 
-/// Pre-parsed colors and geometry metrics for the **Gilded Bastion Dark** theme.
+/// Pre-parsed colors and geometry metrics for the active theme pack
+/// (**Gilded Bastion Dark** or **Alabaster Citadel**).
 #[derive(Clone, Copy, Debug)]
 pub struct ResolvedCitadel {
+    /// `true` for dark themes (**Gilded Bastion Dark**), `false` for light (**Alabaster Citadel**).
+    pub is_dark: bool,
     pub pane_gap_px: f32,
     pub outer_border_px: f32,
     pub moat_trench_px: f32,
@@ -51,6 +54,7 @@ pub struct ResolvedCitadel {
     pub decor_blue_fill: egui::Color32,
     pub accent_success: egui::Color32,
     pub accent_success_bg: egui::Color32,
+    pub accent_warm: egui::Color32,
     pub text_primary: egui::Color32,
     pub text_secondary: egui::Color32,
     pub text_muted: egui::Color32,
@@ -59,9 +63,16 @@ pub struct ResolvedCitadel {
 }
 
 impl ResolvedCitadel {
-    /// Parses a [`CitadelTheme`] into GPU-ready `Color32` values once per frame/palette build.
+    /// Parses a dark-mode [`CitadelTheme`] into GPU-ready `Color32` values (tests only).
+    #[cfg(test)]
     pub fn from_config(cfg: &CitadelTheme) -> Self {
+        Self::from_config_with_mode(cfg, true)
+    }
+
+    /// Parses a [`CitadelTheme`] with explicit dark/light polarity (`is_dark`).
+    pub fn from_config_with_mode(cfg: &CitadelTheme, is_dark: bool) -> Self {
         Self {
+            is_dark,
             pane_gap_px: cfg.pane_gap_px.max(0.0),
             outer_border_px: cfg.outer_border_px.max(0.5),
             moat_trench_px: cfg.moat_trench_px.max(0.0),
@@ -108,6 +119,7 @@ impl ResolvedCitadel {
             decor_blue_fill: parse_hex(&cfg.decor_blue_fill),
             accent_success: parse_hex(&cfg.accent_success),
             accent_success_bg: parse_hex(&cfg.accent_success_bg),
+            accent_warm: parse_hex(&cfg.accent_warm),
             text_primary: parse_hex(&cfg.text_primary),
             text_secondary: parse_hex(&cfg.text_secondary),
             text_muted: parse_hex(&cfg.text_muted),
@@ -117,9 +129,25 @@ impl ResolvedCitadel {
     }
 }
 
-/// Applies **Gilded Bastion Dark** surface, widget, and floating-window chrome colors to `visuals`.
+/// Applies **Gilded Bastion Dark** or **Alabaster Citadel** surface, widget, and
+/// floating-window chrome colors to `visuals`.
 pub fn apply_visuals(visuals: &mut egui::Visuals, c: &ResolvedCitadel) {
     let input_round = egui::Rounding::same(c.chamfer_input_px);
+    let (inactive_weak, hovered_weak, shadow_alpha_popup, shadow_alpha_win) = if c.is_dark {
+        (
+            egui::Color32::from_rgb(0x23, 0x21, 0x2D),
+            egui::Color32::from_rgb(0x2C, 0x29, 0x38),
+            150,
+            180,
+        )
+    } else {
+        (
+            egui::Color32::from_rgb(0xF3, 0xF7, 0xFD),
+            egui::Color32::from_rgb(0xE3, 0xEE, 0xFA),
+            36,
+            48,
+        )
+    };
     visuals.panel_fill = c.moat_bg;
     visuals.window_fill = c.keep_modal_grad[0];
     visuals.window_stroke = egui::Stroke::new(1.0, c.line_gold_primary);
@@ -133,13 +161,12 @@ pub fn apply_visuals(visuals: &mut egui::Visuals, c: &ResolvedCitadel) {
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, c.text_secondary);
     visuals.widgets.noninteractive.rounding = input_round;
     visuals.widgets.inactive.bg_fill = c.input_bg;
-    // Elevated secondary button surface + dark-gold outline (`dark_details/`).
-    visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(0x23, 0x21, 0x2D);
+    visuals.widgets.inactive.weak_bg_fill = inactive_weak;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, c.line_gold_dim);
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, c.text_primary);
     visuals.widgets.inactive.rounding = input_round;
     visuals.widgets.hovered.bg_fill = c.keep_modal_grad[0];
-    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(0x2C, 0x29, 0x38);
+    visuals.widgets.hovered.weak_bg_fill = hovered_weak;
     visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, c.line_gold_primary);
     visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, c.text_primary);
     visuals.widgets.hovered.rounding = input_round;
@@ -152,8 +179,8 @@ pub fn apply_visuals(visuals: &mut egui::Visuals, c: &ResolvedCitadel) {
     visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, c.text_primary);
     visuals.widgets.open.rounding = input_round;
     visuals.selection.bg_fill = c.decor_blue_fill;
-    visuals.popup_shadow.color = egui::Color32::from_black_alpha(150);
-    visuals.window_shadow.color = egui::Color32::from_black_alpha(180);
+    visuals.popup_shadow.color = egui::Color32::from_black_alpha(shadow_alpha_popup);
+    visuals.window_shadow.color = egui::Color32::from_black_alpha(shadow_alpha_win);
 }
 
 /// Returns the 8 vertices of a clockwise 45-degree chamfered rectangle clamped to fit `rect`.
@@ -342,5 +369,50 @@ mod tests {
         assert!(top_pts[0].x <= top_pts[1].x);
         assert_eq!(top_pts[3].y, tiny.bottom());
         assert_eq!(top_pts[4].y, tiny.bottom());
+    }
+
+    #[test]
+    fn alabaster_citadel_palette_parses_without_fallback_and_has_light_polarity() {
+        let resolved =
+            ResolvedCitadel::from_config_with_mode(&CitadelTheme::alabaster_citadel(), false);
+        let magenta = egui::Color32::from_rgb(255, 0, 255);
+        assert!(!resolved.is_dark);
+        for col in [
+            resolved.moat_bg,
+            resolved.input_bg,
+            resolved.toolbar_grad[0],
+            resolved.toolbar_grad[1],
+            resolved.toolbar_grad[2],
+            resolved.sidebar_grad[0],
+            resolved.sidebar_grad[1],
+            resolved.citadel_grad[0],
+            resolved.citadel_grad[1],
+            resolved.keep_modal_grad[0],
+            resolved.keep_modal_grad[1],
+            resolved.button_primary_grad[0],
+            resolved.button_primary_grad[1],
+            resolved.line_gold_primary,
+            resolved.line_gold_bright,
+            resolved.line_gold_dim,
+            resolved.line_inner_wall,
+            resolved.line_control,
+            resolved.decor_blue_line,
+            resolved.decor_blue_accent,
+            resolved.decor_blue_fill,
+            resolved.accent_success,
+            resolved.accent_success_bg,
+            resolved.accent_warm,
+            resolved.text_primary,
+            resolved.text_secondary,
+            resolved.text_muted,
+            resolved.chat_user_bg,
+            resolved.chat_assistant_bg,
+        ] {
+            assert_ne!(col, magenta, "unexpected invalid hex fallback");
+        }
+        assert_ne!(
+            panels::editor_surface_bg(&resolved),
+            panels::editor_active_line_bg(&resolved)
+        );
     }
 }

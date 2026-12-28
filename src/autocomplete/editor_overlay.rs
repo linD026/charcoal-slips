@@ -137,13 +137,15 @@ impl CCslipsApp {
         };
 
         let working_dir = Path::new(&self.config.build.working_directory);
+        let palette = crate::ui::theme::UiPalette::from_app(self);
         let theme = self.config.ui.active_theme();
         let bg_color = parse_hex(&theme.ui.popup_bg);
-        let citadel = theme
-            .citadel
-            .as_ref()
-            .map(crate::ui::theme::ResolvedCitadel::from_config);
-        let accent = egui::Color32::from_rgb(130, 185, 255);
+        let citadel = palette.citadel;
+        let accent = if citadel.is_some_and(|c| !c.is_dark) {
+            palette.info
+        } else {
+            egui::Color32::from_rgb(130, 185, 255)
+        };
 
         egui::Area::new(egui::Id::new("latex_hover_card"))
             .fixed_pos(card.anchor_pos)

@@ -57,15 +57,20 @@ impl UiPalette {
             parse_hex(&term.info),
             parse_hex(&term.warning),
         );
+        let is_dark = app.config.ui.dark_mode;
         let citadel_opt = theme
             .citadel
             .as_ref()
-            .map(ResolvedCitadel::from_config)
+            .map(|cfg| ResolvedCitadel::from_config_with_mode(cfg, is_dark))
             .or_else(|| {
-                app.config
-                    .ui
-                    .dark_mode
-                    .then(|| ResolvedCitadel::from_config(&CitadelTheme::gilded_bastion()))
+                Some(if is_dark {
+                    ResolvedCitadel::from_config_with_mode(&CitadelTheme::gilded_bastion(), true)
+                } else {
+                    ResolvedCitadel::from_config_with_mode(
+                        &CitadelTheme::alabaster_citadel(),
+                        false,
+                    )
+                })
             });
         if let Some(c) = citadel_opt {
             Self {
@@ -80,7 +85,11 @@ impl UiPalette {
                 err,
                 succ: c.accent_success,
                 info: c.decor_blue_accent,
-                warn: c.line_gold_bright,
+                warn: if c.is_dark {
+                    c.line_gold_bright
+                } else {
+                    c.accent_warm
+                },
                 citadel: Some(c),
             }
         } else {
@@ -105,24 +114,46 @@ impl UiPalette {
     /// Derives a [`MarkdownStyle`] matching this palette at the requested font size.
     pub fn markdown_style(&self, font_size: f32) -> MarkdownStyle {
         if let Some(c) = self.citadel {
-            // Exact Section 3 Markdown preview tokens for **Gilded Bastion Dark**.
-            MarkdownStyle {
-                font_size,
-                body: egui::Color32::from_rgb(0xE6, 0xE1, 0xD9),
-                muted: c.text_secondary,
-                h1: egui::Color32::from_rgb(0xF5, 0xEF, 0xE6),
-                heading: c.line_gold_bright,
-                bold: egui::Color32::from_rgb(0xF4, 0xE1, 0xB3),
-                accent: c.line_gold_primary,
-                nested_accent: c.decor_blue_line,
-                quote_accent: egui::Color32::from_rgb(0x5B, 0x7D, 0xB8),
-                quote_bg: egui::Color32::from_rgba_unmultiplied(0x4D, 0x6A, 0x9E, 20),
-                code_fg: c.line_gold_bright,
-                code_bg: egui::Color32::from_rgb(0x1E, 0x1D, 0x28),
-                block_bg: egui::Color32::from_rgb(0x10, 0x0F, 0x17),
-                border: egui::Color32::from_rgb(0x2C, 0x29, 0x3A),
-                table_header_bg: egui::Color32::from_rgb(0x1D, 0x1B, 0x28),
-                table_stripe_bg: egui::Color32::from_rgb(0x13, 0x12, 0x1B),
+            if c.is_dark {
+                // Exact Section 3 Markdown preview tokens for **Gilded Bastion Dark**.
+                MarkdownStyle {
+                    font_size,
+                    body: egui::Color32::from_rgb(0xE6, 0xE1, 0xD9),
+                    muted: c.text_secondary,
+                    h1: egui::Color32::from_rgb(0xF5, 0xEF, 0xE6),
+                    heading: c.line_gold_bright,
+                    bold: egui::Color32::from_rgb(0xF4, 0xE1, 0xB3),
+                    accent: c.line_gold_primary,
+                    nested_accent: c.decor_blue_line,
+                    quote_accent: egui::Color32::from_rgb(0x5B, 0x7D, 0xB8),
+                    quote_bg: egui::Color32::from_rgba_unmultiplied(0x4D, 0x6A, 0x9E, 20),
+                    code_fg: c.line_gold_bright,
+                    code_bg: egui::Color32::from_rgb(0x1E, 0x1D, 0x28),
+                    block_bg: egui::Color32::from_rgb(0x10, 0x0F, 0x17),
+                    border: egui::Color32::from_rgb(0x2C, 0x29, 0x3A),
+                    table_header_bg: egui::Color32::from_rgb(0x1D, 0x1B, 0x28),
+                    table_stripe_bg: egui::Color32::from_rgb(0x13, 0x12, 0x1B),
+                }
+            } else {
+                // Crisp high-contrast Markdown preview tokens for **Alabaster Citadel**.
+                MarkdownStyle {
+                    font_size,
+                    body: c.text_primary,
+                    muted: c.text_secondary,
+                    h1: c.text_primary,
+                    heading: egui::Color32::from_rgb(0x00, 0x77, 0xCC),
+                    bold: egui::Color32::from_rgb(0x1B, 0x66, 0xE0),
+                    accent: c.accent_warm,
+                    nested_accent: c.decor_blue_line,
+                    quote_accent: c.decor_blue_accent,
+                    quote_bg: egui::Color32::from_rgba_unmultiplied(0x00, 0xB8, 0xF5, 18),
+                    code_fg: c.accent_success,
+                    code_bg: c.input_bg,
+                    block_bg: c.input_bg,
+                    border: c.line_inner_wall,
+                    table_header_bg: egui::Color32::from_rgb(0xE6, 0xEF, 0xFA),
+                    table_stripe_bg: egui::Color32::from_rgb(0xF7, 0xFA, 0xFE),
+                }
             }
         } else {
             MarkdownStyle {

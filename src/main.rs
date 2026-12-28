@@ -314,14 +314,17 @@ impl eframe::App for CCslipsApp {
                 egui::Visuals::light()
             };
 
-            if let Some(ref c_cfg) = active_theme.citadel {
-                let c = ui::theme::ResolvedCitadel::from_config(c_cfg);
-                ui::theme::apply_visuals(&mut visuals, &c);
-            } else {
-                visuals.panel_fill = bg_color;
-                visuals.window_fill = bg_color;
-                visuals.extreme_bg_color = bg_color;
-            }
+            let is_dark = self.config.ui.dark_mode;
+            let c_cfg = active_theme.citadel.clone().unwrap_or_else(|| {
+                if is_dark {
+                    config::CitadelTheme::gilded_bastion()
+                } else {
+                    config::CitadelTheme::alabaster_citadel()
+                }
+            });
+            let c = ui::theme::ResolvedCitadel::from_config_with_mode(&c_cfg, is_dark);
+            let _ = bg_color;
+            ui::theme::apply_visuals(&mut visuals, &c);
             visuals.selection.bg_fill = ui_selection_bg;
             visuals.selection.stroke.color = ui_selection_text;
             visuals.text_cursor.color = cursor_color;

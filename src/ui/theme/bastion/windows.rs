@@ -18,7 +18,7 @@ pub fn with_window_backdrop<R>(
         // frame shrinks tightly around content; use `ui.min_rect()` so the gradient, hairline,
         // and bottom constellation PNG never extend past the window border.
         let body_rect = ui.min_rect();
-        let assets = ThemeAssets::get(ui.ctx());
+        let assets = ThemeAssets::get_for(ui.ctx(), c.is_dark);
         let mut shapes = Vec::with_capacity(4);
 
         // 1. Vertical modal gradient fill strictly inside the body rect.

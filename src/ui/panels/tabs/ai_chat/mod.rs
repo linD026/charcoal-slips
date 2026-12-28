@@ -845,7 +845,14 @@ impl CCslipsApp {
             let (badge_text, badge_color) = if self.chat.is_generating {
                 ("STREAMING...", c.decor_blue_accent)
             } else if attached_sel.is_some() {
-                ("SELECTION ATTACHED", c.line_gold_bright)
+                (
+                    "SELECTION ATTACHED",
+                    if c.is_dark {
+                        c.line_gold_bright
+                    } else {
+                        c.accent_warm
+                    },
+                )
             } else {
                 ("READY", c.accent_success)
             };

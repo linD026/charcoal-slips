@@ -1,4 +1,5 @@
-//! Lazy GPU texture loader and UV-clipped painters for embedded `figs/*.png` theme assets.
+//! Lazy GPU texture loader and UV-clipped painters for embedded `figs/*.png` theme assets
+//! (**Gilded Bastion Dark** under `bastion/figs/` and **Alabaster Citadel** under `alabaster/figs/`).
 //!
 //! Only decorative layers (backdrop artwork and floating-modal crest) are loaded as PNGs;
 //! resizable pane walls, tabs, cards, badges, and buttons stay procedural for crisp DPI
@@ -14,6 +15,15 @@ const PANE_BG_PNG: &[u8] = include_bytes!("figs/pane_bg.png");
 const POPUP_LIST_PNG: &[u8] = include_bytes!("figs/popup_list.png");
 const POPUP_DETAIL_PNG: &[u8] = include_bytes!("figs/popup_detail.png");
 const MODAL_CREST_PNG: &[u8] = include_bytes!("figs/modal_crest.png");
+
+const ALABASTER_TOOLBAR_PNG: &[u8] = include_bytes!("../alabaster/figs/toolbar.png");
+const ALABASTER_CHAT_LEFT_PNG: &[u8] = include_bytes!("../alabaster/figs/chat_left.png");
+const ALABASTER_CHAT_RIGHT_PNG: &[u8] = include_bytes!("../alabaster/figs/chat_right.png");
+const ALABASTER_SIDEBAR_PNG: &[u8] = include_bytes!("../alabaster/figs/sidebar.png");
+const ALABASTER_PANE_BG_PNG: &[u8] = include_bytes!("../alabaster/figs/pane_bg.png");
+const ALABASTER_POPUP_LIST_PNG: &[u8] = include_bytes!("../alabaster/figs/popup_list.png");
+const ALABASTER_POPUP_DETAIL_PNG: &[u8] = include_bytes!("../alabaster/figs/popup_detail.png");
+const ALABASTER_MODAL_CREST_PNG: &[u8] = include_bytes!("../alabaster/figs/modal_crest.png");
 
 /// Peak opacity baked into legacy procedurally generated overlay PNGs.
 const LEGACY_PNG_BASE_OPACITY: f32 = 0.68;
@@ -229,24 +239,52 @@ fn opacity_tint(target_opacity: f32, base_opacity: f32) -> egui::Color32 {
 }
 
 impl ThemeAssets {
-    /// Returns cached [`ThemeAssets`] for `ctx`, decoding embedded PNGs once on first access.
-    pub fn get(ctx: &egui::Context) -> Self {
-        let id = egui::Id::new("gilded_bastion_theme_assets");
+    /// Returns cached [`ThemeAssets`] for the active theme pack (`is_dark` selects
+    /// **Gilded Bastion Dark** vs **Alabaster Citadel**), decoding embedded PNGs once per context.
+    pub fn get_for(ctx: &egui::Context, is_dark: bool) -> Self {
+        let id = egui::Id::new(if is_dark {
+            "gilded_bastion_theme_assets"
+        } else {
+            "alabaster_citadel_theme_assets"
+        });
         if let Some(cached) = ctx.data(|d| d.get_temp::<Self>(id)) {
             return cached;
         }
-        let assets = Self {
-            toolbar: load_texture(ctx, "gb_decor_toolbar", TOOLBAR_PNG),
-            chat_left: load_texture(ctx, "gb_decor_chat_left", CHAT_LEFT_PNG),
-            chat_right: load_texture(ctx, "gb_decor_chat_right", CHAT_RIGHT_PNG),
-            sidebar: load_texture(ctx, "gb_decor_sidebar", SIDEBAR_PNG),
-            pane_bg: load_texture(ctx, "gb_decor_pane_bg", PANE_BG_PNG),
-            popup_list: load_texture(ctx, "gb_decor_popup_list", POPUP_LIST_PNG),
-            popup_detail: load_texture(ctx, "gb_decor_popup_detail", POPUP_DETAIL_PNG),
-            modal_crest: load_texture(ctx, "gb_modal_crest", MODAL_CREST_PNG),
+        let assets = if is_dark {
+            Self {
+                toolbar: load_texture(ctx, "gb_decor_toolbar", TOOLBAR_PNG),
+                chat_left: load_texture(ctx, "gb_decor_chat_left", CHAT_LEFT_PNG),
+                chat_right: load_texture(ctx, "gb_decor_chat_right", CHAT_RIGHT_PNG),
+                sidebar: load_texture(ctx, "gb_decor_sidebar", SIDEBAR_PNG),
+                pane_bg: load_texture(ctx, "gb_decor_pane_bg", PANE_BG_PNG),
+                popup_list: load_texture(ctx, "gb_decor_popup_list", POPUP_LIST_PNG),
+                popup_detail: load_texture(ctx, "gb_decor_popup_detail", POPUP_DETAIL_PNG),
+                modal_crest: load_texture(ctx, "gb_modal_crest", MODAL_CREST_PNG),
+            }
+        } else {
+            Self {
+                toolbar: load_texture(ctx, "ac_decor_toolbar", ALABASTER_TOOLBAR_PNG),
+                chat_left: load_texture(ctx, "ac_decor_chat_left", ALABASTER_CHAT_LEFT_PNG),
+                chat_right: load_texture(ctx, "ac_decor_chat_right", ALABASTER_CHAT_RIGHT_PNG),
+                sidebar: load_texture(ctx, "ac_decor_sidebar", ALABASTER_SIDEBAR_PNG),
+                pane_bg: load_texture(ctx, "ac_decor_pane_bg", ALABASTER_PANE_BG_PNG),
+                popup_list: load_texture(ctx, "ac_decor_popup_list", ALABASTER_POPUP_LIST_PNG),
+                popup_detail: load_texture(
+                    ctx,
+                    "ac_decor_popup_detail",
+                    ALABASTER_POPUP_DETAIL_PNG,
+                ),
+                modal_crest: load_texture(ctx, "ac_modal_crest", ALABASTER_MODAL_CREST_PNG),
+            }
         };
         ctx.data_mut(|d| d.insert_temp(id, assets.clone()));
         assets
+    }
+
+    /// Convenience wrapper returning **Gilded Bastion Dark** assets.
+    #[cfg(test)]
+    pub fn get(ctx: &egui::Context) -> Self {
+        Self::get_for(ctx, true)
     }
 
     /// Builds a single clipped decorative quad shape for `slot` at default scale (`1.0`).
@@ -382,16 +420,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_embedded_bastion_figs_decode_with_alpha() {
+    fn all_embedded_theme_figs_decode_with_alpha() {
         let cases = [
-            ("figs/toolbar.png", TOOLBAR_PNG),
-            ("figs/chat_left.png", CHAT_LEFT_PNG),
-            ("figs/chat_right.png", CHAT_RIGHT_PNG),
-            ("figs/sidebar.png", SIDEBAR_PNG),
-            ("figs/pane_bg.png", PANE_BG_PNG),
-            ("figs/popup_list.png", POPUP_LIST_PNG),
-            ("figs/popup_detail.png", POPUP_DETAIL_PNG),
-            ("figs/modal_crest.png", MODAL_CREST_PNG),
+            ("bastion/figs/toolbar.png", TOOLBAR_PNG),
+            ("bastion/figs/chat_left.png", CHAT_LEFT_PNG),
+            ("bastion/figs/chat_right.png", CHAT_RIGHT_PNG),
+            ("bastion/figs/sidebar.png", SIDEBAR_PNG),
+            ("bastion/figs/pane_bg.png", PANE_BG_PNG),
+            ("bastion/figs/popup_list.png", POPUP_LIST_PNG),
+            ("bastion/figs/popup_detail.png", POPUP_DETAIL_PNG),
+            ("bastion/figs/modal_crest.png", MODAL_CREST_PNG),
+            ("alabaster/figs/toolbar.png", ALABASTER_TOOLBAR_PNG),
+            ("alabaster/figs/chat_left.png", ALABASTER_CHAT_LEFT_PNG),
+            ("alabaster/figs/chat_right.png", ALABASTER_CHAT_RIGHT_PNG),
+            ("alabaster/figs/sidebar.png", ALABASTER_SIDEBAR_PNG),
+            ("alabaster/figs/pane_bg.png", ALABASTER_PANE_BG_PNG),
+            ("alabaster/figs/popup_list.png", ALABASTER_POPUP_LIST_PNG),
+            (
+                "alabaster/figs/popup_detail.png",
+                ALABASTER_POPUP_DETAIL_PNG,
+            ),
+            ("alabaster/figs/modal_crest.png", ALABASTER_MODAL_CREST_PNG),
         ];
         for (name, bytes) in cases {
             let img = decode_png_color_image(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -415,9 +464,11 @@ mod tests {
         let ctx = egui::Context::default();
         let a1 = ThemeAssets::get(&ctx);
         let a2 = ThemeAssets::get(&ctx);
+        let l1 = ThemeAssets::get_for(&ctx, false);
         assert_eq!(a1.chat_left.id(), a2.chat_left.id());
         assert_eq!(a1.chat_right.id(), a2.chat_right.id());
         assert_eq!(a1.modal_crest.id(), a2.modal_crest.id());
+        assert_ne!(a1.toolbar.id(), l1.toolbar.id());
 
         let draw = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0));
         let clip = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(50.0, 40.0));

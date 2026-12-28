@@ -1,0 +1,58 @@
+# Alabaster Citadel Light Theme (`src/ui/theme/alabaster/`, `src/config.rs`)
+
+**Alabaster Citadel** is the built-in cyber-geometric light theme for **Charcoal Slips (`ccslips`)**, sharing the standardized 8-slot `figs/*.png` contract and procedural painter engine with **Gilded Bastion Dark** (`src/ui/theme/bastion/`) via `ResolvedCitadel::is_dark`.
+
+When `ui.dark_mode` is `false` (including legacy configs where `light_theme.citadel` is `null`), `UiPalette::from_app()` and `src/main.rs` automatically apply `CitadelTheme::alabaster_citadel()`.
+
+## 1. Visual Palette (`CitadelTheme::alabaster_citadel()`)
+
+| Group | Field | Default | Role |
+| --- | --- | --- | --- |
+| Surfaces | `moat_bg` | `#DCE5F2` | Pale blueprint-mist moat canvas & gutters |
+| Surfaces | `input_bg` | `#F1F6FC` | Recessed inputs & prompt box |
+| Surfaces | `toolbar_gradient` | `["#EDF2FA", "#F7FAFF", "#EDF2FA"]` | Symmetrical 3-stop top toolbar ribbon |
+| Surfaces | `sidebar_gradient` | `["#EEF3FA", "#E6EDF7"]` | Flanking `Workspace` & right utility panels |
+| Surfaces | `citadel_gradient` | `["#FFFFFF", "#F7FAFE"]` | Core pane headers, PDF & Markdown tabs |
+| Surfaces | `keep_modal_gradient` | `["#FFFFFF", "#F2F7FD"]` | Elevated floating modals (`Settings`, `Tools`, etc.) |
+| Editor | `editor_surface_bg()` | `#FCF6F9` | Subtle blush-white recessed code editor section below tab baseline |
+| Editor | `editor_active_line_bg()` | `#EAF2FF` | Cool blue-white full-width wrapped cursor line |
+| Borders | `line_gold_primary` | `#7FA6D6` | Steel-blue outer concentric wall & secondary accents |
+| Borders | `line_inner_wall` | `#C5D8EE` | Pale-blue inner concentric wall & baselines |
+| Borders | `line_gold_bright` | `#00B8F5` | Electric cyan active tab top ridge & highlights |
+| Borders | `line_gold_dim` | `#9BB8DA` | Soft steel-blue button & divider hairlines |
+| Borders | `line_control` | `#C0D3E8` | Inactive controls & tab outlines |
+| Accents | `button_primary_gradient` | `["#00B8F5", "#1B66E0"]` | Cyan-to-cobalt CTAs (`Build`, `Save & Apply`, `Send`) with white text & `#F5A623` rim |
+| Accents | `accent_warm` | `#F5A623` | Tech amber-gold corner joins, active file left edge, diamond pips |
+| Accents | `decor_blue_accent` / `decor_blue_fill` | `#1B66E0` / `#D2E6FF` | Deep cobalt text accents, selection fill, active file wash |
+| Accents | `accent_success` / `accent_success_bg` | `#14A875` / `#DFF7F0` | Verdigris mint `Done` badge and LaTeX comments |
+| Accents | `accent_crimson` | `#B0364C` | Centered Venetian crimson trapezoid modal crest |
+| Text | `text_primary` / `text_secondary` / `text_muted` | `#1A2433` / `#50657E` / `#8497B0` | Carbon navy prose, steel-blue labels, slate line numbers |
+| Chat | `chat_user_bg` / `chat_assistant_bg` | `#E2F0FF` / `#F8FBFF` | `You` (right-aligned 90%) and `Assistant` double-line cards |
+
+## 2. Syntax, Search, Terminal & Markdown
+
+- **LaTeX Syntax:** `normal: #1A2433`, `command: #0077CC`, `comment: #14A875`, `bracket: #B0364C`, `math: #D97706`, `label: #4A5BD1`, `editor_selection_bg: #00B8F529`.
+- **Search:** `match_bg: #F5A62340`, `current_match_bg: #00B8F566`.
+- **Markdown Preview:** `#1A2433` body, `#0077CC` headings, `#1B66E0` bold & quotes, `#F5A623` H1 rule, `#14A875` inline code, `#F1F6FC` code blocks, `#E6EFFA` table headers.
+
+## 3. Shared Chrome & AI Chat Parity
+
+- Reuses `src/ui/theme/bastion/{controls,panels,chat,toolbar,windows,popups}.rs` with zero duplicated geometry code (`is_dark == false`).
+- **Interlocking 45° chamfered tabs** with electric cyan `#00B8F5` top edge.
+- **AI Chat:** drops all placeholder HUD text & fake chips; mirrors Bastion's decoupled layout (`Grammar` / `Compress` rendered as pale ice-cyan `#EEF6FF` bordered chips with `#00B8F5` `✦` diamond pips, fortified prompt box with live top status ribbon, Row 1 `[Ollama/OpenAI | Model | Refresh | Think: | Send]`, Row 2 `[PMM | Clear | Tools | Memory]`).
+- **Toolbar Toggle:** displays `☀ Alabaster` / `🌙 Bastion`.
+
+## 4. Standardized Decorative PNG Assets (`src/ui/theme/alabaster/figs/`)
+
+All 8 overlays are embedded via `include_bytes!` in `src/ui/theme/bastion/load_theme.rs` and cached per-context inside `ThemeAssets::get_for(ctx, false)`. The artwork uses crisp interlocking nested-square frames with top-center inner notches and rotated 45° diamond rings in cyan (`#00B8F5`), steel-blue (`#7FA6D6`), and amber-gold (`#F5A623`), plus a Venetian crimson trapezoid `modal_crest.png`:
+
+| Asset | Size | `DecorSlot` |
+| --- | --- | --- |
+| `toolbar.png` | `2048×128` | `Toolbar` (right-aligned height-fill extending through mid-right) |
+| `chat_left.png` | `640×640` | `ChatLeft` (top-left nested geometric orbits) |
+| `chat_right.png` | `640×640` | `ChatRight` (bottom-right interlocking nested-square centerpiece) |
+| `sidebar.png` | `320×768` | `Sidebar` (vertical column anchored bottom-center) |
+| `pane_bg.png` | `768×768` | `PaneBg` (bottom-right subtle drafting rings) |
+| `popup_list.png` | `220×220` | `PopupList` (fit-to-bounds compact cluster) |
+| `popup_detail.png` | `360×300` | `Modal` & `PopupDetail` (bottom-right halo) |
+| `modal_crest.png` | `384×24` | Centered Venetian crimson trapezoid crest |

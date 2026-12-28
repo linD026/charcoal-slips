@@ -157,6 +157,8 @@ impl CCslipsApp {
             } else {
                 format!("🌙 {}", active_name)
             }
+        } else if active_name.contains("Alabaster Citadel") {
+            "☀ Alabaster".to_string()
         } else {
             format!("☀ {}", active_name)
         };

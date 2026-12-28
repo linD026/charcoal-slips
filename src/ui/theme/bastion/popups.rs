@@ -1,4 +1,5 @@
-//! **Gilded Bastion Dark** popup overlay helpers (`autocomplete` list, detail, hover).
+//! Popup overlay decorative helpers (`autocomplete` list, detail, and hover cards)
+//! for both **Gilded Bastion Dark** and **Alabaster Citadel**.
 
 use super::{DecorSlot, ResolvedCitadel, ThemeAssets};
 use eframe::egui;
@@ -14,7 +15,7 @@ pub fn paint_popup_decor_slot(
     opacity_scale: f32,
     c: &ResolvedCitadel,
 ) {
-    ThemeAssets::get(ctx).draw_decor_slot(
+    ThemeAssets::get_for(ctx, c.is_dark).draw_decor_slot(
         painter,
         shape_idx,
         rect,

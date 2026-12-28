@@ -21,7 +21,7 @@ pub fn paint_toolbar_backdrop(ui: &egui::Ui, rect: egui::Rect, c: &ResolvedCitad
         [rect.left_bottom(), rect.right_bottom()],
         egui::Stroke::new(1.0, c.line_gold_dim),
     );
-    ThemeAssets::get(ui.ctx()).draw_decor(
+    ThemeAssets::get_for(ui.ctx(), c.is_dark).draw_decor(
         ui.painter(),
         rect,
         DecorSlot::Toolbar,

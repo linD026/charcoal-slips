@@ -1046,11 +1046,25 @@ impl CCslipsApp {
             return;
         };
 
+        let is_dark = self.config.ui.dark_mode;
         let theme = self.config.ui.active_theme();
         let citadel = theme
             .citadel
             .as_ref()
-            .map(crate::ui::theme::ResolvedCitadel::from_config);
+            .map(|cfg| crate::ui::theme::ResolvedCitadel::from_config_with_mode(cfg, is_dark))
+            .or_else(|| {
+                Some(if is_dark {
+                    crate::ui::theme::ResolvedCitadel::from_config_with_mode(
+                        &crate::config::CitadelTheme::gilded_bastion(),
+                        true,
+                    )
+                } else {
+                    crate::ui::theme::ResolvedCitadel::from_config_with_mode(
+                        &crate::config::CitadelTheme::alabaster_citadel(),
+                        false,
+                    )
+                })
+            });
         let bg_color = parse_hex(&theme.ui.popup_bg);
         let highlight_color = parse_hex(&theme.ui.popup_selected_text);
         let detail_size = (self.config.editor.font_size * 0.95).max(13.0);

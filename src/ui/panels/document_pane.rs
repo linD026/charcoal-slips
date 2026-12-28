@@ -228,7 +228,7 @@ pub fn render_file_tab_chip(
                 dot_resp.on_hover_text("Unsaved changes");
             }
 
-            // Frameless close glyph (`expect.png`) so global dark-gold button borders stay off tabs.
+            // Frameless close glyph so global button borders stay off tabs.
             if ui
                 .add(egui::Button::new(egui::RichText::new("×").color(fg)).frame(false))
                 .on_hover_text(close_tooltip)

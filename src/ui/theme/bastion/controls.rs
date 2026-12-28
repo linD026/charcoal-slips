@@ -18,15 +18,16 @@ pub fn chamfered_cta_button(
     };
 
     let font_id = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(
-        text.to_string(),
-        font_id,
-        if enabled {
-            c.text_primary
-        } else {
-            c.text_muted
-        },
-    );
+    let cta_fg = if !enabled {
+        c.text_muted
+    } else if c.is_dark {
+        c.text_primary
+    } else {
+        egui::Color32::WHITE
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font_id, cta_fg);
     // Reuse `ui.spacing().button_padding` so CTA buttons match `egui::Button` width invariants.
     let pad = ui.spacing().button_padding;
     let desired = (galley.size() + pad * 2.0).max(min_size);
@@ -57,14 +58,18 @@ pub fn chamfered_cta_button(
         };
         let mid = lerp_color(tl, br, 0.5);
         let stroke = if enabled {
-            egui::Stroke::new(
-                1.0,
+            let rim = if c.is_dark {
                 if resp.hovered() {
                     c.line_gold_bright
                 } else {
                     c.line_gold_primary
-                },
-            )
+                }
+            } else if resp.hovered() {
+                c.accent_warm
+            } else {
+                lerp_color(c.line_gold_primary, c.accent_warm, 0.55)
+            };
+            egui::Stroke::new(1.0, rim)
         } else {
             egui::Stroke::new(1.0, c.line_control)
         };
@@ -78,7 +83,7 @@ pub fn chamfered_cta_button(
             stroke,
         ));
         let text_pos = rect.center() - galley.size() * 0.5;
-        ui.painter().galley(text_pos, galley, c.text_primary);
+        ui.painter().galley(text_pos, galley, cta_fg);
     }
     resp
 }
@@ -100,11 +105,26 @@ pub fn themed_checkbox(
         let prev_fg = visuals.widgets.inactive.fg_stroke;
         let prev_h_fill = visuals.widgets.hovered.bg_fill;
         let prev_h_stroke = visuals.widgets.hovered.bg_stroke;
-        visuals.widgets.inactive.bg_fill = c.decor_blue_fill;
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, c.decor_blue_accent);
-        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.6, c.text_primary);
-        visuals.widgets.hovered.bg_fill = c.decor_blue_fill;
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, c.text_primary);
+        let (cb_fill, cb_stroke, cb_fg, cb_h_stroke) = if c.is_dark {
+            (
+                c.decor_blue_fill,
+                c.decor_blue_accent,
+                c.text_primary,
+                c.text_primary,
+            )
+        } else {
+            (
+                c.decor_blue_fill,
+                c.line_gold_bright,
+                c.decor_blue_accent,
+                c.decor_blue_accent,
+            )
+        };
+        visuals.widgets.inactive.bg_fill = cb_fill;
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, cb_stroke);
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.6, cb_fg);
+        visuals.widgets.hovered.bg_fill = cb_fill;
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, cb_h_stroke);
         let resp = ui.checkbox(checked, text);
         let visuals = ui.visuals_mut();
         visuals.widgets.inactive.bg_fill = prev_fill;

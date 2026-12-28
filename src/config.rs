@@ -165,6 +165,49 @@ impl CitadelTheme {
             chat_assistant_bg: "#151520".into(),
         }
     }
+
+    /// Returns the built-in **Alabaster Citadel** (cyber-geometric light mode) theme configuration.
+    pub fn alabaster_citadel() -> Self {
+        Self {
+            pane_gap_px: 6.0,
+            outer_border_px: 1.0,
+            moat_trench_px: 3.5,
+            inner_border_px: 1.0,
+            chamfer_pane_px: 8.0,
+            chamfer_modal_px: 8.0,
+            chamfer_button_primary_px: 5.0,
+            chamfer_tab_active_px: 5.0,
+            chamfer_chat_card_px: 6.0,
+            chamfer_input_px: 2.0,
+            modal_crest_width_px: 96.0,
+            modal_crest_height_px: 3.0,
+            constellation_opacity: 0.18,
+            moat_bg: "#DCE5F2".into(),
+            input_bg: "#F1F6FC".into(),
+            toolbar_gradient: ["#EDF2FA".into(), "#F7FAFF".into(), "#EDF2FA".into()],
+            sidebar_gradient: ["#EEF3FA".into(), "#E6EDF7".into()],
+            citadel_gradient: ["#FFFFFF".into(), "#F7FAFE".into()],
+            keep_modal_gradient: ["#FFFFFF".into(), "#F2F7FD".into()],
+            button_primary_gradient: ["#00B8F5".into(), "#1B66E0".into()],
+            line_gold_primary: "#7FA6D6".into(),
+            line_gold_bright: "#00B8F5".into(),
+            line_gold_dim: "#9BB8DA".into(),
+            line_inner_wall: "#C5D8EE".into(),
+            line_control: "#C0D3E8".into(),
+            decor_blue_line: "#00B8F5".into(),
+            decor_blue_accent: "#1B66E0".into(),
+            decor_blue_fill: "#D2E6FF".into(),
+            accent_crimson: "#B0364C".into(),
+            accent_success: "#14A875".into(),
+            accent_success_bg: "#DFF7F0".into(),
+            accent_warm: "#F5A623".into(),
+            text_primary: "#1A2433".into(),
+            text_secondary: "#50657E".into(),
+            text_muted: "#8497B0".into(),
+            chat_user_bg: "#E2F0FF".into(),
+            chat_assistant_bg: "#F8FBFF".into(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -491,7 +534,7 @@ impl UiConfig {
         if self.dark_mode {
             "Gilded Bastion Dark"
         } else {
-            "Light"
+            "Alabaster Citadel"
         }
     }
 
@@ -793,42 +836,42 @@ impl Default for CCslipsConfig {
         .collect();
 
         let default_light_theme = ThemeConfig {
-            name: "Light".into(),
+            name: "Alabaster Citadel".into(),
             ui: UiTheme {
-                bg_color: "#F9F9F8".into(),
-                ui_selection_bg: "#CCE3FF".into(), // Light blue for file tree
-                ui_selection_text: "#000000".into(), // Black text for readability
-                editor_selection_bg: "#003E8A88".into(), // Translucent for syntax highlighting
-                cursor: "#000000".into(),
-                gutter_text: "#8A8A8A".into(),
-                ai_button_bg: "#28A745".into(),
+                bg_color: "#DCE5F2".into(),
+                ui_selection_bg: "#D2E6FF".into(),
+                ui_selection_text: "#1A2433".into(),
+                editor_selection_bg: "#00B8F529".into(),
+                cursor: "#1B66E0".into(),
+                gutter_text: "#8497B0".into(),
+                ai_button_bg: "#1B66E0".into(),
                 ai_button_text: "#FFFFFF".into(),
-                popup_bg: "#F9F9F8".into(),
-                popup_selected_text: "#005CC5".into(),
-                bracket_match_bg: "#DDDDDD".into(),
-                bracket_match_stroke: "#DDAA00".into(),
+                popup_bg: "#FFFFFF".into(),
+                popup_selected_text: "#1B66E0".into(),
+                bracket_match_bg: "#D2E6FF".into(),
+                bracket_match_stroke: "#F5A623".into(),
             },
             syntax: SyntaxTheme {
-                normal: "#24292E".into(),
-                command: "#005CC5".into(),
-                comment: "#6A737D".into(),
-                bracket: "#D73A49".into(),
-                math: "#6F42C1".into(),
-                label: "#959DA5".into(),
+                normal: "#1A2433".into(),
+                command: "#0077CC".into(),
+                comment: "#14A875".into(),
+                bracket: "#B0364C".into(),
+                math: "#D97706".into(),
+                label: "#4A5BD1".into(),
             },
             search: SearchTheme {
-                match_bg: "#FFD70064".into(),
-                current_match_bg: "#FF8C00B4".into(),
+                match_bg: "#F5A62340".into(),
+                current_match_bg: "#00B8F566".into(),
             },
             terminal: TerminalTheme {
-                success: "#116329".into(),
-                error: "#CB2431".into(),
-                info: "#0366D6".into(),
-                warning: "#9A6700".into(),
-                ai: "#8B008B".into(),
-                text: "#586069".into(),
+                success: "#14A875".into(),
+                error: "#B0364C".into(),
+                info: "#1B66E0".into(),
+                warning: "#D97706".into(),
+                ai: "#4A5BD1".into(),
+                text: "#50657E".into(),
             },
-            citadel: None,
+            citadel: Some(CitadelTheme::alabaster_citadel()),
         };
 
         let default_dark_theme = ThemeConfig {

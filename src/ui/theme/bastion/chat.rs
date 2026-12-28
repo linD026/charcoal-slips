@@ -6,7 +6,7 @@ use eframe::egui;
 
 /// Paints the split AI Chat decorative backdrop (`figs/chat_left.png` + `figs/chat_right.png`).
 pub fn paint_chat_backdrop(ui: &egui::Ui, rect: egui::Rect, c: &ResolvedCitadel) {
-    let assets = ThemeAssets::get(ui.ctx());
+    let assets = ThemeAssets::get_for(ui.ctx(), c.is_dark);
     assets.draw_chat_backdrop(
         ui.painter(),
         rect,
@@ -137,12 +137,16 @@ pub fn chat_card_shape(
         ));
     }
 
-    let corner_col = egui::Color32::from_rgba_unmultiplied(
-        c.line_gold_bright.r(),
-        c.line_gold_bright.g(),
-        c.line_gold_bright.b(),
-        180,
-    );
+    let corner_col = if c.is_dark {
+        egui::Color32::from_rgba_unmultiplied(
+            c.line_gold_bright.r(),
+            c.line_gold_bright.g(),
+            c.line_gold_bright.b(),
+            180,
+        )
+    } else {
+        c.accent_warm
+    };
     push_corner_brackets(
         &mut shapes,
         rect,
@@ -184,7 +188,11 @@ fn push_filigree_plaque(
     ));
 
     let pip_r = 3.2;
-    let pip_col = c.line_gold_bright;
+    let pip_col = if c.is_dark {
+        c.line_gold_bright
+    } else {
+        c.accent_warm
+    };
     push_diamond_pip(
         shapes,
         egui::pos2(plaque_rect.left() + 9.0, center.y),
@@ -220,12 +228,17 @@ pub fn paint_filigree_divider(ui: &mut egui::Ui, label: &str, c: &ResolvedCitade
 
     // Measure plaque first via a temporary Vec so horizontal hairlines stop flush at its edges.
     let mut plaque_shapes = Vec::new();
+    let divider_text_col = if c.is_dark {
+        c.line_gold_bright
+    } else {
+        c.text_secondary
+    };
     let plaque_w = push_filigree_plaque(
         &mut plaque_shapes,
         ui.painter(),
         rect.center(),
         label,
-        c.line_gold_bright,
+        divider_text_col,
         c,
         (w - 24.0).max(48.0),
     );
@@ -375,12 +388,17 @@ pub fn paint_composer_frame(
         ));
     }
 
+    let composer_corner = if c.is_dark {
+        c.line_gold_bright
+    } else {
+        c.accent_warm
+    };
     push_corner_brackets(
         &mut shapes,
         box_rect,
         cut,
         8.0,
-        egui::Stroke::new(1.25, c.line_gold_bright),
+        egui::Stroke::new(1.25, composer_corner),
     );
 
     let ribbon_center = egui::pos2(box_rect.center().x, box_rect.top());
@@ -437,37 +455,55 @@ pub fn crimson_chip_button(
     };
 
     if ui.is_rect_visible(rect) {
-        let (tl, br) = if !enabled {
-            (c.sidebar_grad[0], c.sidebar_grad[1])
-        } else if resp.is_pointer_button_down_on() {
-            (c.button_primary_grad[1], c.button_primary_grad[1])
-        } else if resp.hovered() {
+        let (tl, br, stroke_col, pip_col) = if !enabled {
             (
-                lerp_color(c.button_primary_grad[0], egui::Color32::WHITE, 0.14),
-                c.button_primary_grad[0],
+                c.sidebar_grad[0],
+                c.sidebar_grad[1],
+                c.line_control,
+                c.text_muted,
             )
+        } else if c.is_dark {
+            let (t, b) = if resp.is_pointer_button_down_on() {
+                (c.button_primary_grad[1], c.button_primary_grad[1])
+            } else if resp.hovered() {
+                (
+                    lerp_color(c.button_primary_grad[0], egui::Color32::WHITE, 0.14),
+                    c.button_primary_grad[0],
+                )
+            } else {
+                (c.button_primary_grad[0], c.button_primary_grad[1])
+            };
+            let s = if resp.hovered() {
+                c.line_gold_bright
+            } else {
+                lerp_color(c.line_gold_dim, c.line_gold_primary, 0.72)
+            };
+            (t, b, s, c.line_gold_bright)
         } else {
-            (c.button_primary_grad[0], c.button_primary_grad[1])
+            // Alabaster Citadel: pale ice-cyan bordered quick-action chips with cyan diamond pip.
+            let fill = if resp.is_pointer_button_down_on() {
+                c.decor_blue_fill
+            } else if resp.hovered() {
+                egui::Color32::from_rgb(0xE0, 0xF1, 0xFF)
+            } else {
+                egui::Color32::from_rgb(0xEE, 0xF6, 0xFF)
+            };
+            let s = if resp.hovered() {
+                c.line_gold_bright
+            } else {
+                c.line_gold_primary
+            };
+            (fill, fill, s, c.line_gold_bright)
         };
-        let stroke = if enabled {
-            egui::Stroke::new(
-                1.0,
-                if resp.hovered() {
-                    c.line_gold_bright
-                } else {
-                    lerp_color(c.line_gold_dim, c.line_gold_primary, 0.72)
-                },
-            )
-        } else {
-            egui::Stroke::new(1.0, c.line_control)
-        };
-        ui.painter()
-            .add(chamfered_gradient_shape(rect, 4.0, tl, tl, br, br, stroke));
-        let pip_col = if enabled {
-            c.line_gold_bright
-        } else {
-            c.text_muted
-        };
+        ui.painter().add(chamfered_gradient_shape(
+            rect,
+            4.0,
+            tl,
+            tl,
+            br,
+            br,
+            egui::Stroke::new(1.0, stroke_col),
+        ));
         paint_diamond_pip(
             ui.painter(),
             egui::pos2(rect.left() + pad_x + 3.0, rect.center().y),
