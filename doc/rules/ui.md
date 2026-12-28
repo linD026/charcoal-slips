@@ -13,3 +13,13 @@ Agents modifying user-facing UI, shortcuts, gestures, or modals must follow thes
      - For two-column `egui::Grid` forms, measure the widest column-0 label using `ui.fonts(...)` instead of guessing a fixed offset.
    - Set `.wrap(true)` or `.truncate(true)` on dynamic status, hint, or path labels so long text never stretches the window.
    - `desired_width(f32::INFINITY)` is allowed only inside containers with an explicit finite width (such as a `SidePanel` or a `Frame` where `ui.set_width`/`ui.set_max_width` is already set).
+3. **Theme Documentation Format (`doc/ui/theme_<name>.md`):**
+   - Every theme added under `src/ui/theme/<topic>/` must have a dedicated `doc/ui/theme_<name>.md` following the canonical 7-section structure established by `doc/ui/theme_gilded_bastion.md`:
+     1. **Visual Identity & Architectural Principles** — layout geometry, framing/chamfers, color hierarchy, and overlay philosophy.
+     2. **Surfaces, Gradients & Geometry (`CitadelTheme`)** — table listing every `CitadelTheme` metric/surface field, default hex/value, and role (including any theme-specific editor surface/active-line overrides).
+     3. **Structural Lines, Accents & Typography** — table of line/accent/text tokens (plus any theme-local constants), followed by a `### Component-Specific Refinements` subsection documenting decoupled modules, tabs, AI Chat chrome, controls, and toolbar behavior.
+     4. **LaTeX Syntax, Search & Terminal Tokens** — table of `ui`, `syntax`, `search`, and `terminal` defaults from `src/config.rs`.
+     5. **Markdown Preview Palette (`UiPalette::markdown_style`)** — complete element-by-element table covering `body`, `muted`, `H1` (with bottom rule/alpha), `H2` (with bottom rule), `H3–H6` blend, inline `**bold**`, top-level and nested bullets, inline code, fenced code blocks, blockquotes, inline math (if customized), horizontal rule, tables (header/stripe/border/rule), checked task boxes, any surface-scoped drag-selection tint, and the `.md` source-highlighting note.
+     6. **Standardized Theme Pack & Decorative PNG Assets (`src/ui/theme/<topic>/figs/`)** — asset loader/caching note (`src/ui/theme/load_theme.rs`, `ThemeAssets::get_for`), an 8-row asset table (`toolbar`, `chat_left`, `chat_right`, `sidebar`, `pane_bg`, `popup_list`, `popup_detail`, `modal_crest` with size and `DecorSlot`/role), and a surface Z-order table (`Surface | Slot | Target Opacity × base | Helper / Z-Order`).
+     7. **Mode Counterpart & Fallback Preservation** — how the opposite dark/light mode or `citadel: None` fallback behaves.
+   - Update the corresponding `doc/ui/theme_<name>.md` whenever theme colors, Markdown tokens, layout rules, or `figs/*.png` assets change.
