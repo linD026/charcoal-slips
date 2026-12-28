@@ -337,9 +337,128 @@ pub fn paint_chat_section_boundary(ui: &mut egui::Ui, c: &ResolvedCitadel) {
     ui.painter().add(egui::Shape::Vec(shapes));
 }
 
+/// Appends sculpted double-bar gilded brass corner clasps (outer twin rails, corner rivet
+/// cap, stepped end-collars with diamond finials, and nested inner corner brace) at all four
+/// corners of the **Gilded Bastion Dark** AI Chat composer box.
+fn push_ornate_composer_corners(
+    shapes: &mut Vec<egui::Shape>,
+    rect: egui::Rect,
+    c: &ResolvedCitadel,
+) {
+    let max_arm = (rect.width().min(rect.height()) * 0.28).max(0.0);
+    let arm = 18.0_f32.min(max_arm);
+    if arm < 8.0 {
+        return;
+    }
+    let scale = arm / 18.0;
+    let bright = c.line_gold_bright;
+    let gold = c.line_gold_primary;
+    let dim = c.line_gold_dim;
+    let bar_fill = lerp_color(c.input_bg, dim, 0.52);
+    let pocket_fill = lerp_color(c.input_bg, dim, 0.26);
+
+    let corners = [
+        (rect.left_top(), 1.0_f32, 1.0_f32),
+        (rect.right_top(), -1.0_f32, 1.0_f32),
+        (rect.right_bottom(), -1.0_f32, -1.0_f32),
+        (rect.left_bottom(), 1.0_f32, -1.0_f32),
+    ];
+
+    for (origin, dx, dy) in corners {
+        let p =
+            |u: f32, v: f32| egui::pos2(origin.x + dx * (u * scale), origin.y + dy * (v * scale));
+        let gap = 3.0 * scale;
+
+        // 1. Recessed brass backing bars along the horizontal and vertical arms.
+        let h_bar = egui::Rect::from_two_pos(p(-1.2, -1.2), p(arm / scale, gap / scale));
+        let v_bar = egui::Rect::from_two_pos(p(-1.2, -1.2), p(gap / scale, arm / scale));
+        shapes.push(egui::Shape::rect_filled(h_bar, 0.0, bar_fill));
+        shapes.push(egui::Shape::rect_filled(v_bar, 0.0, bar_fill));
+
+        // 2. Inner sculpted corner pocket gusset (chamfered step matching baroque clasp).
+        let pocket = vec![
+            p(3.0, 3.0),
+            p(10.0, 3.0),
+            p(10.0, 6.2),
+            p(7.6, 7.6),
+            p(6.2, 10.0),
+            p(3.0, 10.0),
+        ];
+        shapes.push(egui::Shape::convex_polygon(
+            pocket.clone(),
+            pocket_fill,
+            egui::Stroke::new(0.85, gold),
+        ));
+        // Inner accent glint inside the corner pocket.
+        shapes.push(egui::Shape::line_segment(
+            [p(4.6, 4.6), p(7.6, 4.6)],
+            egui::Stroke::new(0.75, dim),
+        ));
+        shapes.push(egui::Shape::line_segment(
+            [p(4.6, 4.6), p(4.6, 7.6)],
+            egui::Stroke::new(0.75, dim),
+        ));
+
+        // 3. Twin parallel gilded rails (outer bright gold + inner antique gold).
+        shapes.push(egui::Shape::line(
+            vec![p(0.0, 17.5), p(0.0, 0.0), p(17.5, 0.0)],
+            egui::Stroke::new(1.15, bright),
+        ));
+        shapes.push(egui::Shape::line(
+            vec![p(-1.3, 16.5), p(-1.3, -1.3), p(16.5, -1.3)],
+            egui::Stroke::new(0.75, dim),
+        ));
+        shapes.push(egui::Shape::line(
+            vec![p(3.0, 17.5), p(3.0, 3.0), p(17.5, 3.0)],
+            egui::Stroke::new(0.95, gold),
+        ));
+
+        // 4. Stepped end-cap collars and tiny diamond finials where each arm joins the frame.
+        shapes.push(egui::Shape::line_segment(
+            [p(17.5, -2.0), p(17.5, 4.2)],
+            egui::Stroke::new(1.2, bright),
+        ));
+        shapes.push(egui::Shape::line_segment(
+            [p(-2.0, 17.5), p(4.2, 17.5)],
+            egui::Stroke::new(1.2, bright),
+        ));
+        shapes.push(egui::Shape::line_segment(
+            [p(14.5, -1.4), p(14.5, 3.5)],
+            egui::Stroke::new(0.85, gold),
+        ));
+        shapes.push(egui::Shape::line_segment(
+            [p(-1.4, 14.5), p(3.5, 14.5)],
+            egui::Stroke::new(0.85, gold),
+        ));
+        push_diamond_pip(shapes, p(21.0, 0.0), 1.9 * scale, gold);
+        push_diamond_pip(shapes, p(0.0, 21.0), 1.9 * scale, gold);
+
+        // 5. Outer corner cap rivet.
+        let cap = egui::Rect::from_center_size(p(0.5, 0.5), egui::vec2(4.2 * scale, 4.2 * scale));
+        shapes.push(egui::Shape::rect_filled(cap, 0.0, bar_fill));
+        shapes.push(egui::Shape::rect_stroke(
+            cap,
+            0.0,
+            egui::Stroke::new(1.0, bright),
+        ));
+        shapes.push(egui::Shape::rect_filled(
+            egui::Rect::from_center_size(p(0.5, 0.5), egui::vec2(1.4 * scale, 1.4 * scale)),
+            0.0,
+            bright,
+        ));
+    }
+
+    // Midpoint diamond beads along the left and right edges between the clasps.
+    if rect.height() > 52.0 {
+        let cy = rect.center().y;
+        push_diamond_pip(shapes, egui::pos2(rect.left(), cy), 1.7, gold);
+        push_diamond_pip(shapes, egui::pos2(rect.right(), cy), 1.7, gold);
+    }
+}
+
 /// Populates a pre-allocated background `ShapeIdx` for the fortified bottom prompt box:
-/// recessed fill, double-line gold chamfered frame, corner brackets, and centered top
-/// filigree status ribbon (`READY`, `STREAMING...`, or `SELECTION ATTACHED`).
+/// recessed fill, double-line gold rectangular frame, ornate gilded brass corner clasps,
+/// and centered top filigree status ribbon (`READY`, `STREAMING...`, or `SELECTION ATTACHED`).
 pub fn paint_composer_frame(
     painter: &egui::Painter,
     slot: egui::layers::ShapeIdx,
@@ -356,33 +475,22 @@ pub fn paint_composer_frame(
         return;
     }
 
-    let cut = c.chamfer_chat_card_px;
-    let mut shapes = vec![chamfered_gradient_shape(
-        box_rect,
-        cut,
-        c.input_bg,
-        c.input_bg,
-        c.input_bg,
-        c.input_bg,
-        egui::Stroke::new(1.0, c.line_gold_primary),
-    )];
+    let mut shapes = vec![
+        egui::Shape::rect_filled(box_rect, 0.0, c.input_bg),
+        egui::Shape::rect_stroke(box_rect, 0.0, egui::Stroke::new(1.0, c.line_gold_primary)),
+    ];
 
     let inner_rect = box_rect.shrink(3.0);
     if inner_rect.width() > 14.0 && inner_rect.height() > 14.0 {
         let inner_col = lerp_color(c.input_bg, c.line_gold_dim, 0.72);
-        shapes.push(egui::Shape::closed_line(
-            chamfered_points(inner_rect, (cut - 1.5).max(1.5)).to_vec(),
+        shapes.push(egui::Shape::rect_stroke(
+            inner_rect,
+            0.0,
             egui::Stroke::new(0.85, inner_col),
         ));
     }
 
-    push_corner_brackets(
-        &mut shapes,
-        box_rect,
-        cut,
-        8.0,
-        egui::Stroke::new(1.25, c.line_gold_bright),
-    );
+    push_ornate_composer_corners(&mut shapes, box_rect, c);
 
     let ribbon_center = egui::pos2(box_rect.center().x, box_rect.top());
     push_filigree_plaque(

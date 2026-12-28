@@ -67,7 +67,7 @@ Configured under `ui.dark_theme.citadel` in `.ccslips/config_charcoal_slips.json
   - **Section Boundary (`paint_chat_section_boundary()`):** Stepped gold horizontal rule with corner brackets and a centered upward diamond apex separating the scrollable timeline from the bottom composer.
   - **Decoupled Bottom Composer & Footer Strip:**
     - Quick-action row: single crimson chamfered `✦` chip row (`crimson_chip_button()`) for real actions only (`Grammar`, `Compress`), alongside the dismissible selection pill when active.
-    - Fortified prompt box (`paint_composer_frame()`): recessed `#0D0C13` fill, double-line gold chamfered frame, corner brackets, and centered top filigree status ribbon (`READY`, `STREAMING...`, or `SELECTION ATTACHED`).
+    - Fortified prompt box (`paint_composer_frame()`): recessed `#0D0C13` fill, double-line gold rectangular frame, sculpted double-bar gilded brass corner clasps (with corner rivets, stepped end-collars, diamond finials, nested corner pocket braces, and midpoint side beads), and centered top filigree status ribbon (`READY`, `STREAMING...`, or `SELECTION ATTACHED`).
     - Controls Row 1: `[Ollama/OpenAI | Model | Refresh | Think: <dropdown> | Send]` with single-height right-aligned `Send` using exact measured width.
     - Footer Strip (Row 2): compact full-width `[PMM % | Clear | Tools | Memory]` strip beneath `paint_footer_strip_divider()`.
   - **Right-Panel Tab Flourish (`paint_right_tab_flourish()`):** Subtle geometric gold hairline and diamond pip on the right end of `[Chat | Terminal | Monitor | Perf]` (no placeholder text).
