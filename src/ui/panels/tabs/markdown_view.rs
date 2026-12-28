@@ -190,12 +190,21 @@ pub fn render_markdown_tab(
         }
     }
     let out = scroll_area.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        if tab.cached_text.trim().is_empty() {
-            ui.label(egui::RichText::new("(empty file)").color(palette.muted));
-        } else {
-            render_markdown(ui, &tab.cached_text, &md_style);
-        }
+        egui::Frame::none()
+            .inner_margin(egui::Margin {
+                left: 10.0,
+                right: 10.0,
+                top: 8.0,
+                bottom: 12.0,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if tab.cached_text.trim().is_empty() {
+                    ui.label(egui::RichText::new("(empty file)").color(palette.muted));
+                } else {
+                    render_markdown(ui, &tab.cached_text, &md_style);
+                }
+            });
     });
     tab.last_scroll_y = out.state.offset.y.max(0.0);
     tab.last_content_height = out.content_size.y.max(0.0);
