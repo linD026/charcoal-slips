@@ -149,7 +149,7 @@ impl CCslipsApp {
             .default_height(480.0)
             .min_width(440.0)
             .show(ctx, |ui| {
-                crate::ui::theme::bastion::windows::with_window_backdrop(
+                crate::ui::theme::windows::with_window_backdrop(
                     ui,
                     palette.citadel.as_ref(),
                     |ui| {
@@ -228,7 +228,7 @@ impl CCslipsApp {
                 if let (Some(c), Some(slot)) = (palette.citadel, tab_baseline_slot) {
                     // Draw behind the active tab so its open bottom flows directly into the pane.
                     let prev_y = ui.cursor().top() - ui.spacing().item_spacing.y;
-                    crate::ui::theme::bastion::windows::paint_modal_tab_baseline(
+                    crate::ui::theme::windows::paint_modal_tab_baseline(
                         ui.painter(),
                         slot,
                         ui.max_rect(),
@@ -290,7 +290,7 @@ impl CCslipsApp {
                         }
                     }
 
-                    if crate::ui::theme::bastion::controls::chamfered_cta_button(
+                    if crate::ui::theme::controls::chamfered_cta_button(
                         ui,
                         palette.citadel.as_ref(),
                         "Save & Apply",
@@ -394,7 +394,7 @@ fn render_config_bar(
                 {
                     load_requested = Some(PathBuf::from(st.path_input.trim()));
                 }
-                let browse_btn = crate::ui::theme::bastion::controls::framed_toggle_button(
+                let browse_btn = crate::ui::theme::controls::framed_toggle_button(
                     "📂 Browse",
                     st.show_browser,
                     citadel,
@@ -612,7 +612,7 @@ fn render_build_tab(
             ui.end_row();
 
             ui.label("Auto-save Before Build:");
-            crate::ui::theme::bastion::controls::themed_checkbox(
+            crate::ui::theme::controls::themed_checkbox(
                 ui,
                 &mut draft.build.auto_save_before_build,
                 "Enabled",
@@ -906,7 +906,7 @@ fn render_ai_tab(
             ui.label("Temperature:");
             let mut use_temp = draft.ai.temperature.is_some();
             ui.horizontal_wrapped(|ui| {
-                if crate::ui::theme::bastion::controls::themed_checkbox(
+                if crate::ui::theme::controls::themed_checkbox(
                     ui,
                     &mut use_temp,
                     "Override",
@@ -1214,7 +1214,7 @@ fn render_ui_tab(
             } else {
                 draft.ui.light_theme.name.trim()
             };
-            crate::ui::theme::bastion::controls::themed_checkbox(ui, &mut draft.ui.dark_mode, theme_name, citadel)
+            crate::ui::theme::controls::themed_checkbox(ui, &mut draft.ui.dark_mode, theme_name, citadel)
                 .on_hover_text("Toggle between Gilded Bastion Dark and Light themes (edit tokens in Raw JSON).");
             ui.end_row();
 
@@ -1225,21 +1225,21 @@ fn render_ui_tab(
 
             ui.label("Panels Open:");
             ui.horizontal(|ui| {
-                crate::ui::theme::bastion::controls::themed_checkbox(
+                crate::ui::theme::controls::themed_checkbox(
                     ui,
                     &mut draft.ui.show_left_panel,
                     "Workspace",
                     citadel,
                 )
                 .on_hover_text("Left directory tree and search shortcut strip.");
-                crate::ui::theme::bastion::controls::themed_checkbox(
+                crate::ui::theme::controls::themed_checkbox(
                     ui,
                     &mut draft.ui.show_general_panel,
                     "General",
                     citadel,
                 )
                 .on_hover_text("Middle-right tabbed panel (PDF, Markdown previews, secondary Editors).");
-                crate::ui::theme::bastion::controls::themed_checkbox(
+                crate::ui::theme::controls::themed_checkbox(
                     ui,
                     &mut draft.ui.show_right_panel,
                     "Tools",
@@ -1366,14 +1366,10 @@ mod tests {
                     .min_width(440.0)
                     .frame(win_frame)
                     .show(ctx, |ui| {
-                        crate::ui::theme::bastion::windows::with_window_backdrop(
-                            ui,
-                            Some(&citadel),
-                            |ui| {
-                                let _ = render_config_bar(ui, &mut st, &active_cfg, Some(&citadel));
-                                render_tab_body(ui, &mut st, 0, false, Some(&citadel));
-                            },
-                        );
+                        crate::ui::theme::windows::with_window_backdrop(ui, Some(&citadel), |ui| {
+                            let _ = render_config_bar(ui, &mut st, &active_cfg, Some(&citadel));
+                            render_tab_body(ui, &mut st, 0, false, Some(&citadel));
+                        });
                         last_min = ui.min_rect();
                     })
                 {

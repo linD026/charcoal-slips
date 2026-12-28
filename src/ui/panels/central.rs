@@ -132,7 +132,7 @@ impl CCslipsApp {
                 });
                 if let (Some(c), Some(slot)) = (palette.citadel, baseline_slot) {
                     // Extend the baseline flush to the inner 90° square boundary on both sides.
-                    crate::ui::theme::bastion::panels::paint_central_tab_bar_baseline(
+                    crate::ui::theme::panels::paint_central_tab_bar_baseline(
                         ui.painter(),
                         slot,
                         ui.max_rect(),
@@ -163,7 +163,7 @@ impl CCslipsApp {
                 let outer_rect = ui
                     .max_rect()
                     .expand(c.outer_border_px + c.moat_trench_px + c.inner_border_px);
-                crate::ui::theme::bastion::panels::paint_central_backdrop(
+                crate::ui::theme::panels::paint_central_backdrop(
                     ctx,
                     ui.painter(),
                     ui.max_rect(),
@@ -261,7 +261,7 @@ impl CCslipsApp {
 
             // Paint the concentric bastion wall last so inner tab/editor fills never cover it.
             if let Some((c, outer_rect)) = panel_outer_rect {
-                crate::ui::theme::bastion::panels::paint_concentric_moat_frame(
+                crate::ui::theme::panels::paint_concentric_moat_frame(
                     ui.painter(),
                     outer_rect,
                     &c,

@@ -22,13 +22,8 @@ pub fn render_delete_tree(
                 .to_string();
             ui.horizontal(|ui| {
                 let mut is_checked = selected.contains(d);
-                if crate::ui::theme::bastion::controls::themed_checkbox(
-                    ui,
-                    &mut is_checked,
-                    "",
-                    citadel,
-                )
-                .clicked()
+                if crate::ui::theme::controls::themed_checkbox(ui, &mut is_checked, "", citadel)
+                    .clicked()
                 {
                     if is_checked {
                         selected.insert(d.clone());
@@ -51,7 +46,7 @@ pub fn render_delete_tree(
                 .to_string();
             ui.horizontal(|ui| {
                 let mut is_checked = selected.contains(f);
-                if crate::ui::theme::bastion::controls::themed_checkbox(
+                if crate::ui::theme::controls::themed_checkbox(
                     ui,
                     &mut is_checked,
                     format!("📄 {}", name),
@@ -107,7 +102,7 @@ impl CCslipsApp {
             .default_width(560.0)
             .default_height(560.0)
             .show(ctx, |ui| {
-                crate::ui::theme::bastion::windows::with_window_backdrop(
+                crate::ui::theme::windows::with_window_backdrop(
                     ui,
                     citadel.as_ref(),
                     |ui| {
@@ -518,10 +513,8 @@ impl CCslipsApp {
             .default_pos(ctx.screen_rect().center())
             .open(&mut is_open)
             .show(ctx, |ui| {
-                crate::ui::theme::bastion::windows::with_window_backdrop(
-                    ui,
-                    citadel.as_ref(),
-                    |ui| match &mut current_op {
+                crate::ui::theme::windows::with_window_backdrop(ui, citadel.as_ref(), |ui| {
+                    match &mut current_op {
                         FileOperation::CreateFile(path) | FileOperation::CreateDir(path) => {
                             egui::TopBottomPanel::bottom("create_bottom_panel")
                                 .resizable(false)
@@ -629,8 +622,8 @@ impl CCslipsApp {
                                 });
                         }
                         FileOperation::None => {}
-                    },
-                );
+                    }
+                });
             });
 
         self.active_file_op = current_op;

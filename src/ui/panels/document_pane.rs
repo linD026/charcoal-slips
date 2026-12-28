@@ -131,7 +131,7 @@ pub fn render_tab_chip_frame(
                 });
             })
             .response;
-        crate::ui::theme::bastion::panels::paint_interlocking_tab(
+        crate::ui::theme::panels::paint_interlocking_tab(
             ui.painter(),
             bg_idx,
             resp.rect,

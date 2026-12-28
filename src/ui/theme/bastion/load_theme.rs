@@ -1,61 +1,70 @@
-//! Lazy GPU texture loader and UV-clipped painters for embedded `bastion/*.png` assets.
+//! Lazy GPU texture loader and UV-clipped painters for embedded `figs/*.png` theme assets.
 //!
-//! Only decorative layers (the sparse-to-dense constellation fields, chat astrolabe, and
-//! floating-modal crimson crest) are loaded as PNGs; resizable pane walls, tabs, cards,
-//! badges, and buttons stay procedural for crisp DPI scaling and live config overrides.
+//! Only decorative layers (backdrop artwork and floating-modal crest) are loaded as PNGs;
+//! resizable pane walls, tabs, cards, badges, and buttons stay procedural for crisp DPI
+//! scaling and live config color overrides.
 
 use eframe::egui;
 
-const CONSTELLATION_TOOLBAR_PNG: &[u8] = include_bytes!("constellation_toolbar_lr.png");
-const CONSTELLATION_CHAT_LEFT_PNG: &[u8] = include_bytes!("constellation_chat_tl_br_left.png");
-const CONSTELLATION_CHAT_RIGHT_PNG: &[u8] = include_bytes!("constellation_chat_tl_br_right.png");
-const CONSTELLATION_SIDEBAR_PNG: &[u8] = include_bytes!("constellation_sidebar_tb.png");
-const CONSTELLATION_PANE_CORNERS_PNG: &[u8] = include_bytes!("constellation_pane_corners.png");
-const CONSTELLATION_POPUP_LIST_PNG: &[u8] = include_bytes!("constellation_popup_tb.png");
-const CONSTELLATION_POPUP_DETAIL_PNG: &[u8] = include_bytes!("constellation_detail_tl_br.png");
-const MODAL_CREST_PNG: &[u8] = include_bytes!("modal_crest.png");
+const TOOLBAR_PNG: &[u8] = include_bytes!("figs/toolbar.png");
+const CHAT_LEFT_PNG: &[u8] = include_bytes!("figs/chat_left.png");
+const CHAT_RIGHT_PNG: &[u8] = include_bytes!("figs/chat_right.png");
+const SIDEBAR_PNG: &[u8] = include_bytes!("figs/sidebar.png");
+const PANE_BG_PNG: &[u8] = include_bytes!("figs/pane_bg.png");
+const POPUP_LIST_PNG: &[u8] = include_bytes!("figs/popup_list.png");
+const POPUP_DETAIL_PNG: &[u8] = include_bytes!("figs/popup_detail.png");
+const MODAL_CREST_PNG: &[u8] = include_bytes!("figs/modal_crest.png");
 
-/// Peak opacity baked into legacy procedurally generated `bastion/constellation_*.png` files.
-const LEGACY_CONSTELLATION_PNG_BASE_OPACITY: f32 = 0.68;
+/// Peak opacity baked into legacy procedurally generated overlay PNGs.
+const LEGACY_PNG_BASE_OPACITY: f32 = 0.68;
 
 /// Peak opacity baked into full-alpha vector PNG assets.
 const FULL_ALPHA_PNG_BASE_OPACITY: f32 = 1.0;
 
-/// Inner trapezoid width fraction and height ratio baked into `bastion/modal_crest.png`.
+/// Inner trapezoid width fraction and height ratio baked into `figs/modal_crest.png`.
 const MODAL_CREST_WIDTH_FRAC: f32 = 0.90;
 const MODAL_CREST_HEIGHT_SCALE: f32 = 24.0 / 14.0;
 
-/// Surface slot selecting which embedded decorative PNG asset to draw.
+/// Standardized decorative surface slot selecting which `figs/*.png` asset to draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConstellationSlot {
-    /// Wide `LeftToRight` constellation along the top global toolbar.
+pub enum DecorSlot {
+    /// Wide overlay along the top global toolbar (`figs/toolbar.png`).
     Toolbar,
-    /// Top-left cropped astrolabe (`constellation_chat_tl_br_left.png`) behind AI Chat.
+    /// Top-left artwork (`figs/chat_left.png`) behind AI Chat.
     ChatLeft,
-    /// Bottom-right sparse-to-dense constellations (`constellation_chat_tl_br_right.png`) behind AI Chat.
+    /// Bottom-right artwork (`figs/chat_right.png`) behind AI Chat.
     ChatRight,
-    /// Vertical `TopToBottom` constellation for flanking sidebars.
+    /// Vertical overlay for flanking sidebars (`figs/sidebar.png`).
     Sidebar,
-    /// Aspect-preserved editor/preview background (`constellation_pane_corners.png`).
-    PaneCorners,
-    /// `TopLeftToBottomRight` constellation inside floating modals (reuses `constellation_detail_tl_br.png`).
+    /// Aspect-preserved editor/preview background (`figs/pane_bg.png`).
+    PaneBg,
+    /// Overlay inside floating modals (reuses `figs/popup_detail.png`).
     Modal,
-    /// Compact `TopToBottom` constellation inside the autocomplete list popup.
+    /// Compact overlay inside the autocomplete list popup (`figs/popup_list.png`).
     PopupList,
-    /// Compact `TopLeftToBottomRight` constellation inside autocomplete detail/hover popups.
+    /// Compact overlay inside autocomplete detail/hover popups (`figs/popup_detail.png`).
     PopupDetail,
 }
 
-/// Cached GPU texture handles for **Gilded Bastion Dark** decorative PNG assets.
+/// Declarative layout and opacity profile for one [`DecorSlot`].
+#[derive(Clone, Copy, Debug)]
+struct DecorPlacement {
+    base_size: egui::Vec2,
+    anchor: egui::Align2,
+    inset: egui::Vec2,
+    base_opacity: f32,
+}
+
+/// Cached GPU texture handles for a theme's `figs/*.png` decorative assets.
 #[derive(Clone)]
 pub struct ThemeAssets {
-    pub constellation_toolbar: egui::TextureHandle,
-    pub constellation_chat_left: egui::TextureHandle,
-    pub constellation_chat_right: egui::TextureHandle,
-    pub constellation_sidebar: egui::TextureHandle,
-    pub constellation_pane_corners: egui::TextureHandle,
-    pub constellation_popup_list: egui::TextureHandle,
-    pub constellation_popup_detail: egui::TextureHandle,
+    pub toolbar: egui::TextureHandle,
+    pub chat_left: egui::TextureHandle,
+    pub chat_right: egui::TextureHandle,
+    pub sidebar: egui::TextureHandle,
+    pub pane_bg: egui::TextureHandle,
+    pub popup_list: egui::TextureHandle,
+    pub popup_detail: egui::TextureHandle,
     pub modal_crest: egui::TextureHandle,
 }
 
@@ -120,75 +129,73 @@ fn reveal_slot_rect(
     anchor.align_size_within_rect(size, bounds)
 }
 
+/// Returns the declarative placement and baked base opacity for `slot`.
+fn slot_placement(slot: DecorSlot) -> DecorPlacement {
+    match slot {
+        DecorSlot::Toolbar => DecorPlacement {
+            base_size: egui::Vec2::ZERO, // Height-filled along the ribbon width.
+            anchor: egui::Align2::RIGHT_CENTER,
+            inset: egui::Vec2::ZERO,
+            base_opacity: FULL_ALPHA_PNG_BASE_OPACITY,
+        },
+        DecorSlot::ChatLeft => DecorPlacement {
+            base_size: egui::vec2(640.0, 640.0),
+            anchor: egui::Align2::LEFT_TOP,
+            inset: egui::Vec2::ZERO,
+            base_opacity: FULL_ALPHA_PNG_BASE_OPACITY,
+        },
+        DecorSlot::ChatRight => DecorPlacement {
+            base_size: egui::vec2(640.0, 640.0),
+            anchor: egui::Align2::RIGHT_BOTTOM,
+            inset: egui::vec2(4.0, 4.0),
+            base_opacity: FULL_ALPHA_PNG_BASE_OPACITY,
+        },
+        DecorSlot::PaneBg => DecorPlacement {
+            base_size: egui::vec2(720.0, 720.0),
+            anchor: egui::Align2::RIGHT_BOTTOM,
+            inset: egui::vec2(10.0, 10.0),
+            base_opacity: FULL_ALPHA_PNG_BASE_OPACITY,
+        },
+        DecorSlot::Sidebar | DecorSlot::PopupList => DecorPlacement {
+            base_size: egui::vec2(260.0, 560.0),
+            anchor: egui::Align2::CENTER_BOTTOM,
+            inset: egui::vec2(4.0, 6.0),
+            base_opacity: LEGACY_PNG_BASE_OPACITY,
+        },
+        DecorSlot::Modal | DecorSlot::PopupDetail => DecorPlacement {
+            base_size: egui::vec2(360.0, 300.0),
+            anchor: egui::Align2::RIGHT_BOTTOM,
+            inset: egui::vec2(6.0, 6.0),
+            base_opacity: LEGACY_PNG_BASE_OPACITY,
+        },
+    }
+}
+
 /// Anchors and bounds a decorative texture within `clip_rect`, preserving aspect ratio
 /// regardless of source PNG pixel dimensions.
 fn slot_draw_rect(
     tex_size: egui::Vec2,
     clip_rect: egui::Rect,
-    slot: ConstellationSlot,
+    slot: DecorSlot,
     user_scale: f32,
 ) -> egui::Rect {
     let s = user_scale.clamp(0.25, 1.5);
-    match slot {
-        ConstellationSlot::Toolbar => {
-            let h = clip_rect.height().max(20.0);
-            let w = (h * (tex_size.x.max(1.0) / tex_size.y.max(1.0))).min(clip_rect.width() * 0.96);
-            let draw_h = w * (tex_size.y.max(1.0) / tex_size.x.max(1.0));
-            egui::Rect::from_min_size(
-                egui::pos2(clip_rect.right() - w, clip_rect.center().y - draw_h * 0.5),
-                egui::vec2(w, draw_h),
-            )
-        }
-        ConstellationSlot::ChatLeft => reveal_slot_rect(
-            tex_size,
-            clip_rect,
-            egui::vec2(640.0 * s, 640.0 * s),
-            egui::Align2::LEFT_TOP,
-            egui::Vec2::ZERO,
-        ),
-        ConstellationSlot::ChatRight => reveal_slot_rect(
-            tex_size,
-            clip_rect,
-            egui::vec2(640.0 * s, 640.0 * s),
-            egui::Align2::RIGHT_BOTTOM,
-            egui::vec2(4.0, 4.0),
-        ),
-        ConstellationSlot::PaneCorners => reveal_slot_rect(
-            tex_size,
-            clip_rect,
-            egui::vec2(720.0 * s, 720.0 * s),
-            egui::Align2::RIGHT_BOTTOM,
-            egui::vec2(10.0, 10.0),
-        ),
-        ConstellationSlot::Sidebar | ConstellationSlot::PopupList => reveal_slot_rect(
-            tex_size,
-            clip_rect,
-            egui::vec2(260.0 * s, 560.0 * s),
-            egui::Align2::CENTER_BOTTOM,
-            egui::vec2(4.0, 6.0),
-        ),
-        ConstellationSlot::Modal | ConstellationSlot::PopupDetail => reveal_slot_rect(
-            tex_size,
-            clip_rect,
-            egui::vec2(360.0 * s, 300.0 * s),
-            egui::Align2::RIGHT_BOTTOM,
-            egui::vec2(6.0, 6.0),
-        ),
+    if slot == DecorSlot::Toolbar {
+        let h = clip_rect.height().max(20.0);
+        let w = (h * (tex_size.x.max(1.0) / tex_size.y.max(1.0))).min(clip_rect.width() * 0.96);
+        let draw_h = w * (tex_size.y.max(1.0) / tex_size.x.max(1.0));
+        return egui::Rect::from_min_size(
+            egui::pos2(clip_rect.right() - w, clip_rect.center().y - draw_h * 0.5),
+            egui::vec2(w, draw_h),
+        );
     }
+    let p = slot_placement(slot);
+    reveal_slot_rect(tex_size, clip_rect, p.base_size * s, p.anchor, p.inset)
 }
 
 #[inline]
-fn slot_base_opacity(slot: ConstellationSlot) -> f32 {
-    match slot {
-        ConstellationSlot::Toolbar
-        | ConstellationSlot::ChatLeft
-        | ConstellationSlot::ChatRight
-        | ConstellationSlot::PaneCorners => FULL_ALPHA_PNG_BASE_OPACITY,
-        ConstellationSlot::Sidebar
-        | ConstellationSlot::Modal
-        | ConstellationSlot::PopupList
-        | ConstellationSlot::PopupDetail => LEGACY_CONSTELLATION_PNG_BASE_OPACITY,
-    }
+fn slot_base_opacity(slot: DecorSlot) -> f32 {
+    slot_placement(slot).base_opacity
 }
 
 #[inline]
@@ -206,41 +213,13 @@ impl ThemeAssets {
             return cached;
         }
         let assets = Self {
-            constellation_toolbar: load_texture(
-                ctx,
-                "gb_constellation_toolbar",
-                CONSTELLATION_TOOLBAR_PNG,
-            ),
-            constellation_chat_left: load_texture(
-                ctx,
-                "gb_constellation_chat_left",
-                CONSTELLATION_CHAT_LEFT_PNG,
-            ),
-            constellation_chat_right: load_texture(
-                ctx,
-                "gb_constellation_chat_right",
-                CONSTELLATION_CHAT_RIGHT_PNG,
-            ),
-            constellation_sidebar: load_texture(
-                ctx,
-                "gb_constellation_sidebar",
-                CONSTELLATION_SIDEBAR_PNG,
-            ),
-            constellation_pane_corners: load_texture(
-                ctx,
-                "gb_constellation_pane_corners",
-                CONSTELLATION_PANE_CORNERS_PNG,
-            ),
-            constellation_popup_list: load_texture(
-                ctx,
-                "gb_constellation_popup_list",
-                CONSTELLATION_POPUP_LIST_PNG,
-            ),
-            constellation_popup_detail: load_texture(
-                ctx,
-                "gb_constellation_popup_detail",
-                CONSTELLATION_POPUP_DETAIL_PNG,
-            ),
+            toolbar: load_texture(ctx, "gb_decor_toolbar", TOOLBAR_PNG),
+            chat_left: load_texture(ctx, "gb_decor_chat_left", CHAT_LEFT_PNG),
+            chat_right: load_texture(ctx, "gb_decor_chat_right", CHAT_RIGHT_PNG),
+            sidebar: load_texture(ctx, "gb_decor_sidebar", SIDEBAR_PNG),
+            pane_bg: load_texture(ctx, "gb_decor_pane_bg", PANE_BG_PNG),
+            popup_list: load_texture(ctx, "gb_decor_popup_list", POPUP_LIST_PNG),
+            popup_detail: load_texture(ctx, "gb_decor_popup_detail", POPUP_DETAIL_PNG),
             modal_crest: load_texture(ctx, "gb_modal_crest", MODAL_CREST_PNG),
         };
         ctx.data_mut(|d| d.insert_temp(id, assets.clone()));
@@ -248,20 +227,20 @@ impl ThemeAssets {
     }
 
     /// Builds a single clipped decorative quad shape for `slot` at default scale (`1.0`).
-    pub fn constellation_shape(
+    pub fn decor_shape(
         &self,
         rect: egui::Rect,
-        slot: ConstellationSlot,
+        slot: DecorSlot,
         target_opacity: f32,
     ) -> Option<egui::Shape> {
-        self.constellation_shape_scaled(rect, slot, target_opacity, 1.0)
+        self.decor_shape_scaled(rect, slot, target_opacity, 1.0)
     }
 
     /// Builds a single clipped decorative quad shape for `slot` with a `user_scale` multiplier.
-    pub fn constellation_shape_scaled(
+    pub fn decor_shape_scaled(
         &self,
         rect: egui::Rect,
-        slot: ConstellationSlot,
+        slot: DecorSlot,
         target_opacity: f32,
         user_scale: f32,
     ) -> Option<egui::Shape> {
@@ -273,15 +252,13 @@ impl ThemeAssets {
             return None;
         }
         let tex = match slot {
-            ConstellationSlot::Toolbar => &self.constellation_toolbar,
-            ConstellationSlot::ChatLeft => &self.constellation_chat_left,
-            ConstellationSlot::ChatRight => &self.constellation_chat_right,
-            ConstellationSlot::Sidebar => &self.constellation_sidebar,
-            ConstellationSlot::PaneCorners => &self.constellation_pane_corners,
-            ConstellationSlot::PopupList => &self.constellation_popup_list,
-            ConstellationSlot::Modal | ConstellationSlot::PopupDetail => {
-                &self.constellation_popup_detail
-            }
+            DecorSlot::Toolbar => &self.toolbar,
+            DecorSlot::ChatLeft => &self.chat_left,
+            DecorSlot::ChatRight => &self.chat_right,
+            DecorSlot::Sidebar => &self.sidebar,
+            DecorSlot::PaneBg => &self.pane_bg,
+            DecorSlot::PopupList => &self.popup_list,
+            DecorSlot::Modal | DecorSlot::PopupDetail => &self.popup_detail,
         };
         let draw_rect = slot_draw_rect(tex.size_vec2(), rect, slot, user_scale);
         let tint = opacity_tint(target_opacity, slot_base_opacity(slot));
@@ -289,77 +266,65 @@ impl ThemeAssets {
     }
 
     /// Paints a clipped decorative PNG directly onto `painter`.
-    pub fn draw_constellation(
+    pub fn draw_decor(
         &self,
         painter: &egui::Painter,
         rect: egui::Rect,
-        slot: ConstellationSlot,
+        slot: DecorSlot,
         target_opacity: f32,
     ) {
-        self.draw_constellation_scaled(painter, rect, slot, target_opacity, 1.0);
+        self.draw_decor_scaled(painter, rect, slot, target_opacity, 1.0);
     }
 
     /// Paints a clipped decorative PNG directly onto `painter` with a `user_scale` multiplier.
-    pub fn draw_constellation_scaled(
+    pub fn draw_decor_scaled(
         &self,
         painter: &egui::Painter,
         rect: egui::Rect,
-        slot: ConstellationSlot,
+        slot: DecorSlot,
         target_opacity: f32,
         user_scale: f32,
     ) {
-        if let Some(shape) = self.constellation_shape_scaled(rect, slot, target_opacity, user_scale)
-        {
+        if let Some(shape) = self.decor_shape_scaled(rect, slot, target_opacity, user_scale) {
             painter.add(shape);
         }
     }
 
-    /// Paints both split AI Chat backdrop layers (`ChatLeft` astrolabe + `ChatRight` constellations).
+    /// Paints both split AI Chat backdrop layers (`ChatLeft` + `ChatRight`).
     pub fn draw_chat_backdrop(
         &self,
         painter: &egui::Painter,
         rect: egui::Rect,
-        astrolabe_opacity: f32,
-        constellation_opacity: f32,
+        left_opacity: f32,
+        right_opacity: f32,
     ) {
-        self.draw_constellation(
-            painter,
-            rect,
-            ConstellationSlot::ChatLeft,
-            astrolabe_opacity,
-        );
-        self.draw_constellation(
-            painter,
-            rect,
-            ConstellationSlot::ChatRight,
-            constellation_opacity,
-        );
+        self.draw_decor(painter, rect, DecorSlot::ChatLeft, left_opacity);
+        self.draw_decor(painter, rect, DecorSlot::ChatRight, right_opacity);
     }
 
     /// Populates a pre-allocated background `ShapeIdx` slot with a clipped decorative PNG.
-    pub fn draw_constellation_slot(
+    pub fn draw_decor_slot(
         &self,
         painter: &egui::Painter,
         shape_idx: egui::layers::ShapeIdx,
         rect: egui::Rect,
-        slot: ConstellationSlot,
+        slot: DecorSlot,
         target_opacity: f32,
     ) {
-        self.draw_constellation_slot_scaled(painter, shape_idx, rect, slot, target_opacity, 1.0);
+        self.draw_decor_slot_scaled(painter, shape_idx, rect, slot, target_opacity, 1.0);
     }
 
     /// Populates a pre-allocated background `ShapeIdx` slot with a scaled decorative PNG.
-    pub fn draw_constellation_slot_scaled(
+    pub fn draw_decor_slot_scaled(
         &self,
         painter: &egui::Painter,
         shape_idx: egui::layers::ShapeIdx,
         rect: egui::Rect,
-        slot: ConstellationSlot,
+        slot: DecorSlot,
         target_opacity: f32,
         user_scale: f32,
     ) {
-        if let Some(shape) = self.constellation_shape_scaled(rect, slot, target_opacity, user_scale)
-        {
+        if let Some(shape) = self.decor_shape_scaled(rect, slot, target_opacity, user_scale) {
             painter.set(shape_idx, shape);
         }
     }
@@ -394,28 +359,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_embedded_bastion_pngs_decode_with_alpha() {
+    fn all_embedded_bastion_figs_decode_with_alpha() {
         let cases = [
-            ("constellation_toolbar_lr.png", CONSTELLATION_TOOLBAR_PNG),
-            (
-                "constellation_chat_tl_br_left.png",
-                CONSTELLATION_CHAT_LEFT_PNG,
-            ),
-            (
-                "constellation_chat_tl_br_right.png",
-                CONSTELLATION_CHAT_RIGHT_PNG,
-            ),
-            ("constellation_sidebar_tb.png", CONSTELLATION_SIDEBAR_PNG),
-            (
-                "constellation_pane_corners.png",
-                CONSTELLATION_PANE_CORNERS_PNG,
-            ),
-            ("constellation_popup_tb.png", CONSTELLATION_POPUP_LIST_PNG),
-            (
-                "constellation_detail_tl_br.png",
-                CONSTELLATION_POPUP_DETAIL_PNG,
-            ),
-            ("modal_crest.png", MODAL_CREST_PNG),
+            ("figs/toolbar.png", TOOLBAR_PNG),
+            ("figs/chat_left.png", CHAT_LEFT_PNG),
+            ("figs/chat_right.png", CHAT_RIGHT_PNG),
+            ("figs/sidebar.png", SIDEBAR_PNG),
+            ("figs/pane_bg.png", PANE_BG_PNG),
+            ("figs/popup_list.png", POPUP_LIST_PNG),
+            ("figs/popup_detail.png", POPUP_DETAIL_PNG),
+            ("figs/modal_crest.png", MODAL_CREST_PNG),
         ];
         for (name, bytes) in cases {
             let img = decode_png_color_image(bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -439,20 +392,14 @@ mod tests {
         let ctx = egui::Context::default();
         let a1 = ThemeAssets::get(&ctx);
         let a2 = ThemeAssets::get(&ctx);
-        assert_eq!(
-            a1.constellation_chat_left.id(),
-            a2.constellation_chat_left.id()
-        );
-        assert_eq!(
-            a1.constellation_chat_right.id(),
-            a2.constellation_chat_right.id()
-        );
+        assert_eq!(a1.chat_left.id(), a2.chat_left.id());
+        assert_eq!(a1.chat_right.id(), a2.chat_right.id());
         assert_eq!(a1.modal_crest.id(), a2.modal_crest.id());
 
         let draw = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 100.0));
         let clip = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(50.0, 40.0));
-        let tint = opacity_tint(0.14, slot_base_opacity(ConstellationSlot::Modal));
-        let shape = textured_quad_clipped(a1.constellation_popup_detail.id(), draw, clip, tint)
+        let tint = opacity_tint(0.14, slot_base_opacity(DecorSlot::Modal));
+        let shape = textured_quad_clipped(a1.popup_detail.id(), draw, clip, tint)
             .expect("intersected quad");
         if let egui::Shape::Mesh(m) = shape {
             for v in &m.vertices {
@@ -468,7 +415,7 @@ mod tests {
     fn slot_draw_rect_preserves_aspect_ratio_and_caps_size() {
         let large_pane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
         let pane_tex = egui::vec2(896.0, 1152.0);
-        let draw = slot_draw_rect(pane_tex, large_pane, ConstellationSlot::PaneCorners, 1.0);
+        let draw = slot_draw_rect(pane_tex, large_pane, DecorSlot::PaneBg, 1.0);
 
         assert!(large_pane.contains_rect(draw));
         assert!(draw.width() <= 720.01 && draw.height() <= 720.01);
@@ -479,7 +426,7 @@ mod tests {
         let chat_left = slot_draw_rect(
             egui::vec2(896.0, 1344.0),
             large_pane,
-            ConstellationSlot::ChatLeft,
+            DecorSlot::ChatLeft,
             1.0,
         );
         assert_eq!(chat_left.left_top(), large_pane.left_top());

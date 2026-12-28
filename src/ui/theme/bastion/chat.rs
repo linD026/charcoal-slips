@@ -3,7 +3,7 @@
 use super::{ResolvedCitadel, ThemeAssets, chamfered_gradient_shape};
 use eframe::egui;
 
-/// Paints the diagonal `ChatCanvas` constellation PNG behind the scrollable chat timeline.
+/// Paints the split AI Chat decorative backdrop (`figs/chat_left.png` + `figs/chat_right.png`).
 pub fn paint_chat_backdrop(ui: &egui::Ui, rect: egui::Rect, c: &ResolvedCitadel) {
     let assets = ThemeAssets::get(ui.ctx());
     assets.draw_chat_backdrop(

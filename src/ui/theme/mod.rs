@@ -1,12 +1,27 @@
-//! Shared theme-agnostic UI palette, pill badges, duration formatting, and startup
-//! system Unicode fallback font loader.
+//! Shared theme-agnostic UI palette, pill badges, duration formatting, startup
+//! system Unicode fallback font loader, and standardized theme-pack facade.
 //!
-//! **Gilded Bastion Dark** surface painters, geometry primitives, and decorative PNG
-//! assets live modularized under [`bastion`].
+//! Each visual theme lives under `src/ui/theme/<topic>/` with its decorative PNG
+//! overlays placed under `src/ui/theme/<topic>/figs/`:
+//! - `figs/toolbar.png` (`DecorSlot::Toolbar`)
+//! - `figs/chat_left.png` (`DecorSlot::ChatLeft`)
+//! - `figs/chat_right.png` (`DecorSlot::ChatRight`)
+//! - `figs/sidebar.png` (`DecorSlot::Sidebar`)
+//! - `figs/pane_bg.png` (`DecorSlot::PaneBg`)
+//! - `figs/popup_list.png` (`DecorSlot::PopupList`)
+//! - `figs/popup_detail.png` (`DecorSlot::PopupDetail` & `DecorSlot::Modal`)
+//! - `figs/modal_crest.png` (top crest inside floating modals)
+//!
+//! Callers outside `src/ui/theme/` should import through the facade re-exports below
+//! (`theme::controls`, `theme::panels`, `theme::chat`, `theme::toolbar`, `theme::windows`,
+//! `theme::popups`, `theme::apply_visuals`, `theme::DecorSlot`) rather than directly
+//! referencing a specific theme module such as [`bastion`].
 
 pub mod bastion;
 
-pub use bastion::{ConstellationSlot, ResolvedCitadel};
+// Generic theme facade re-exports backed by the active dark theme pack (`bastion`).
+pub use bastion::{DecorSlot, ResolvedCitadel, apply_visuals, paint_vertical_gradient};
+pub use bastion::{chat, controls, panels, popups, toolbar, windows};
 
 use crate::CCslipsApp;
 use crate::config::{CitadelTheme, parse_hex};

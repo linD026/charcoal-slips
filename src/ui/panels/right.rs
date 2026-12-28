@@ -101,7 +101,7 @@ impl CCslipsApp {
                     let resp = ui.add(egui::Button::new(text).frame(false));
                     if is_sel && let Some(c) = palette.citadel {
                         // Paint the active tab accent without adding extra horizontal chip padding.
-                        crate::ui::theme::bastion::panels::paint_right_tab_accent(
+                        crate::ui::theme::panels::paint_right_tab_accent(
                             ui.painter(),
                             resp.rect,
                             &c,

@@ -45,231 +45,224 @@ impl CCslipsApp {
             .min_width(360.0)
             .open(&mut is_open)
             .show(ctx, |ui| {
-                crate::ui::theme::bastion::windows::with_window_backdrop(
-                    ui,
-                    citadel.as_ref(),
-                    |ui| {
-                        // --- Find Input Row ---
-                        ui.horizontal(|ui| {
-                            ui.label("Find:   ");
-                            let find_res = ui.add(
-                                egui::TextEdit::singleline(&mut self.search_state.find_query)
-                                    .desired_width(250.0)
-                                    .hint_text("Search text..."),
-                            );
+                crate::ui::theme::windows::with_window_backdrop(ui, citadel.as_ref(), |ui| {
+                    // --- Find Input Row ---
+                    ui.horizontal(|ui| {
+                        ui.label("Find:   ");
+                        let find_res = ui.add(
+                            egui::TextEdit::singleline(&mut self.search_state.find_query)
+                                .desired_width(250.0)
+                                .hint_text("Search text..."),
+                        );
 
-                            if self.search_state.focus_find {
-                                find_res.request_focus();
-                                self.search_state.focus_find = false;
-                            }
+                        if self.search_state.focus_find {
+                            find_res.request_focus();
+                            self.search_state.focus_find = false;
+                        }
 
-                            if find_res.changed() {
-                                self.search_state.query_modified = true;
-                                self.search_state.reset_results();
-                            }
+                        if find_res.changed() {
+                            self.search_state.query_modified = true;
+                            self.search_state.reset_results();
+                        }
 
-                            if find_res.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                if self.search_state.query_modified {
-                                    self.perform_search(false, true);
-                                } else if !self.search_state.matches.is_empty() {
-                                    self.search_state.has_reached_end = false;
-                                    self.search_state.current_match_idx = cycle_match_index(
-                                        self.search_state.current_match_idx,
-                                        self.search_state.matches.len(),
-                                        true,
-                                    );
-                                    self.jump_to_current_match();
-                                }
-                                find_res.request_focus();
-                            }
-
-                            if ui
-                                .add_enabled(
-                                    !self.search_state.find_query.is_empty(),
-                                    egui::Button::new("Search"),
-                                )
-                                .clicked()
-                            {
+                        if find_res.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            if self.search_state.query_modified {
                                 self.perform_search(false, true);
-                            }
-                        });
-
-                        // --- Replace Input Row ---
-                        ui.horizontal(|ui| {
-                            ui.label("Replace:");
-                            let replace_res = ui.add(
-                                egui::TextEdit::singleline(&mut self.search_state.replace_query)
-                                    .desired_width(250.0)
-                                    .hint_text("Replacement text..."),
-                            );
-
-                            if self.search_state.focus_replace {
-                                replace_res.request_focus();
-                                self.search_state.focus_replace = false;
-                            }
-
-                            let replace_enabled = !self.search_state.query_modified
-                                && !self.search_state.has_reached_end
-                                && !self.search_state.matches.is_empty();
-                            if ui
-                                .add_enabled(replace_enabled, egui::Button::new("Replace"))
-                                .clicked()
-                            {
-                                self.replace_current_match();
-                            }
-
-                            let replace_all_enabled = !self.search_state.query_modified
-                                && !self.search_state.find_query.is_empty()
-                                && !self.search_state.matches.is_empty();
-                            if ui
-                                .add_enabled(replace_all_enabled, egui::Button::new("Replace All"))
-                                .clicked()
-                            {
-                                self.replace_all_matches();
-                            }
-                        });
-
-                        ui.add_space(4.0);
-
-                        // --- Navigation & Scope Controls ---
-                        ui.horizontal(|ui| {
-                            if let Some(target_idx) = render_match_navigator(
-                                ui,
-                                self.search_state.current_match_idx,
-                                self.search_state.matches.len(),
-                                !self.search_state.query_modified,
-                                self.search_state.has_reached_end,
-                            ) {
+                            } else if !self.search_state.matches.is_empty() {
                                 self.search_state.has_reached_end = false;
-                                self.search_state.current_match_idx = target_idx;
+                                self.search_state.current_match_idx = cycle_match_index(
+                                    self.search_state.current_match_idx,
+                                    self.search_state.matches.len(),
+                                    true,
+                                );
                                 self.jump_to_current_match();
                             }
+                            find_res.request_focus();
+                        }
 
-                            if crate::ui::theme::bastion::controls::themed_checkbox(
-                                ui,
-                                &mut self.search_state.search_all_files,
-                                "All Files",
-                                citadel.as_ref(),
+                        if ui
+                            .add_enabled(
+                                !self.search_state.find_query.is_empty(),
+                                egui::Button::new("Search"),
                             )
-                            .changed()
+                            .clicked()
+                        {
+                            self.perform_search(false, true);
+                        }
+                    });
+
+                    // --- Replace Input Row ---
+                    ui.horizontal(|ui| {
+                        ui.label("Replace:");
+                        let replace_res = ui.add(
+                            egui::TextEdit::singleline(&mut self.search_state.replace_query)
+                                .desired_width(250.0)
+                                .hint_text("Replacement text..."),
+                        );
+
+                        if self.search_state.focus_replace {
+                            replace_res.request_focus();
+                            self.search_state.focus_replace = false;
+                        }
+
+                        let replace_enabled = !self.search_state.query_modified
+                            && !self.search_state.has_reached_end
+                            && !self.search_state.matches.is_empty();
+                        if ui
+                            .add_enabled(replace_enabled, egui::Button::new("Replace"))
+                            .clicked()
+                        {
+                            self.replace_current_match();
+                        }
+
+                        let replace_all_enabled = !self.search_state.query_modified
+                            && !self.search_state.find_query.is_empty()
+                            && !self.search_state.matches.is_empty();
+                        if ui
+                            .add_enabled(replace_all_enabled, egui::Button::new("Replace All"))
+                            .clicked()
+                        {
+                            self.replace_all_matches();
+                        }
+                    });
+
+                    ui.add_space(4.0);
+
+                    // --- Navigation & Scope Controls ---
+                    ui.horizontal(|ui| {
+                        if let Some(target_idx) = render_match_navigator(
+                            ui,
+                            self.search_state.current_match_idx,
+                            self.search_state.matches.len(),
+                            !self.search_state.query_modified,
+                            self.search_state.has_reached_end,
+                        ) {
+                            self.search_state.has_reached_end = false;
+                            self.search_state.current_match_idx = target_idx;
+                            self.jump_to_current_match();
+                        }
+
+                        if crate::ui::theme::controls::themed_checkbox(
+                            ui,
+                            &mut self.search_state.search_all_files,
+                            "All Files",
+                            citadel.as_ref(),
+                        )
+                        .changed()
+                            && !self.search_state.query_modified
+                            && !self.search_state.find_query.is_empty()
+                        {
+                            self.perform_search(false, true);
+                        }
+                    });
+
+                    ui.separator();
+
+                    // --- Summary & (Updated X/N) Status ---
+                    ui.horizontal_wrapped(|ui| {
+                        if self.search_state.find_query.is_empty() {
+                            ui.weak("Enter search text and press Enter or Search.");
+                        } else if self.search_state.query_modified {
+                            ui.weak("Query changed — press Enter or click Search.");
+                        } else {
+                            ui.strong(format!(
+                                "Searched {} {} • {} matched",
+                                self.search_state.searched_files_count,
+                                if self.search_state.searched_files_count == 1 {
+                                    "file"
+                                } else {
+                                    "files"
+                                },
+                                self.search_state.replace_target_total
+                            ));
+                            if self.search_state.replace_target_total > 0 {
+                                let x = self.search_state.replaced_count;
+                                let n = self.search_state.replace_target_total;
+                                let color = updated_status_color(ui, x, n);
+                                ui.colored_label(color, format!("(Updated {}/{})", x, n));
+                            }
+                        }
+                    });
+
+                    ui.add_space(4.0);
+
+                    // --- Per-File Match & Replacement Status List ---
+                    let working_dir = self.config.build.working_directory.clone();
+                    let current_active_match_file = self
+                        .search_state
+                        .matches
+                        .get(self.search_state.current_match_idx)
+                        .map(|m| m.file.clone());
+
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if self.search_state.file_summaries.is_empty()
                                 && !self.search_state.query_modified
                                 && !self.search_state.find_query.is_empty()
                             {
-                                self.perform_search(false, true);
+                                ui.weak("No matches found.");
+                            }
+
+                            for summary in &self.search_state.file_summaries {
+                                let rel = display_rel_path(&summary.file, &working_dir);
+                                let is_active_file =
+                                    current_active_match_file.as_ref() == Some(&summary.file);
+
+                                ui.horizontal(|ui| {
+                                    let label_res = ui.selectable_label(is_active_file, &rel);
+                                    if label_res.clicked() {
+                                        jump_to_file = Some(summary.file.clone());
+                                    }
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let status_color = updated_status_color(
+                                                ui,
+                                                summary.replaced_count,
+                                                summary.initial_matches,
+                                            );
+                                            ui.colored_label(
+                                                status_color,
+                                                format!(
+                                                    "(Updated {}/{})",
+                                                    summary.replaced_count, summary.initial_matches
+                                                ),
+                                            );
+
+                                            let count_label = if summary.replaced_count > 0 {
+                                                format!(
+                                                    "{} left / {} found",
+                                                    summary.remaining_matches,
+                                                    summary.initial_matches
+                                                )
+                                            } else if summary.initial_matches == 1 {
+                                                "1 match".to_string()
+                                            } else {
+                                                format!("{} matches", summary.initial_matches)
+                                            };
+                                            ui.weak(count_label);
+                                        },
+                                    );
+                                });
+                            }
+
+                            if !self.search_state.zero_match_files.is_empty() {
+                                ui.add_space(6.0);
+                                egui::CollapsingHeader::new(format!(
+                                    "Other searched files with 0 matches ({})",
+                                    self.search_state.zero_match_files.len()
+                                ))
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    for path in &self.search_state.zero_match_files {
+                                        ui.weak(display_rel_path(path, &working_dir));
+                                    }
+                                });
                             }
                         });
-
-                        ui.separator();
-
-                        // --- Summary & (Updated X/N) Status ---
-                        ui.horizontal_wrapped(|ui| {
-                            if self.search_state.find_query.is_empty() {
-                                ui.weak("Enter search text and press Enter or Search.");
-                            } else if self.search_state.query_modified {
-                                ui.weak("Query changed — press Enter or click Search.");
-                            } else {
-                                ui.strong(format!(
-                                    "Searched {} {} • {} matched",
-                                    self.search_state.searched_files_count,
-                                    if self.search_state.searched_files_count == 1 {
-                                        "file"
-                                    } else {
-                                        "files"
-                                    },
-                                    self.search_state.replace_target_total
-                                ));
-                                if self.search_state.replace_target_total > 0 {
-                                    let x = self.search_state.replaced_count;
-                                    let n = self.search_state.replace_target_total;
-                                    let color = updated_status_color(ui, x, n);
-                                    ui.colored_label(color, format!("(Updated {}/{})", x, n));
-                                }
-                            }
-                        });
-
-                        ui.add_space(4.0);
-
-                        // --- Per-File Match & Replacement Status List ---
-                        let working_dir = self.config.build.working_directory.clone();
-                        let current_active_match_file = self
-                            .search_state
-                            .matches
-                            .get(self.search_state.current_match_idx)
-                            .map(|m| m.file.clone());
-
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if self.search_state.file_summaries.is_empty()
-                                    && !self.search_state.query_modified
-                                    && !self.search_state.find_query.is_empty()
-                                {
-                                    ui.weak("No matches found.");
-                                }
-
-                                for summary in &self.search_state.file_summaries {
-                                    let rel = display_rel_path(&summary.file, &working_dir);
-                                    let is_active_file =
-                                        current_active_match_file.as_ref() == Some(&summary.file);
-
-                                    ui.horizontal(|ui| {
-                                        let label_res = ui.selectable_label(is_active_file, &rel);
-                                        if label_res.clicked() {
-                                            jump_to_file = Some(summary.file.clone());
-                                        }
-
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                let status_color = updated_status_color(
-                                                    ui,
-                                                    summary.replaced_count,
-                                                    summary.initial_matches,
-                                                );
-                                                ui.colored_label(
-                                                    status_color,
-                                                    format!(
-                                                        "(Updated {}/{})",
-                                                        summary.replaced_count,
-                                                        summary.initial_matches
-                                                    ),
-                                                );
-
-                                                let count_label = if summary.replaced_count > 0 {
-                                                    format!(
-                                                        "{} left / {} found",
-                                                        summary.remaining_matches,
-                                                        summary.initial_matches
-                                                    )
-                                                } else if summary.initial_matches == 1 {
-                                                    "1 match".to_string()
-                                                } else {
-                                                    format!("{} matches", summary.initial_matches)
-                                                };
-                                                ui.weak(count_label);
-                                            },
-                                        );
-                                    });
-                                }
-
-                                if !self.search_state.zero_match_files.is_empty() {
-                                    ui.add_space(6.0);
-                                    egui::CollapsingHeader::new(format!(
-                                        "Other searched files with 0 matches ({})",
-                                        self.search_state.zero_match_files.len()
-                                    ))
-                                    .default_open(false)
-                                    .show(ui, |ui| {
-                                        for path in &self.search_state.zero_match_files {
-                                            ui.weak(display_rel_path(path, &working_dir));
-                                        }
-                                    });
-                                }
-                            });
-                    },
-                );
+                });
             });
 
         if let Some(file) = jump_to_file {

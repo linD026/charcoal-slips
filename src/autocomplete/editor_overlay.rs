@@ -165,14 +165,14 @@ impl CCslipsApp {
                             self.render_ref_card_body(ui, &card, working_dir, accent);
                         }
                         if let (Some(c), Some(slot)) = (citadel.as_ref(), bg_slot) {
-                            crate::ui::theme::bastion::popups::paint_popup_constellation_slot(
+                            crate::ui::theme::popups::paint_popup_decor_slot(
                                 ui.ctx(),
                                 ui.painter(),
                                 slot,
                                 // `Area` leaves `ui.max_rect()` spanning to the screen edge; use
                                 // `ui.min_rect()` so lines stay strictly inside the hover card box.
                                 ui.min_rect(),
-                                crate::ui::theme::ConstellationSlot::PopupDetail,
+                                crate::ui::theme::DecorSlot::PopupDetail,
                                 0.50,
                                 c,
                             );

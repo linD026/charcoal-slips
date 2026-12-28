@@ -13,7 +13,7 @@ pub mod popups;
 pub mod toolbar;
 pub mod windows;
 
-pub use load_theme::{ConstellationSlot, ThemeAssets};
+pub use load_theme::{DecorSlot, ThemeAssets};
 
 use crate::config::{CitadelTheme, parse_hex};
 use eframe::egui;

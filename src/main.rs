@@ -314,7 +314,7 @@ impl eframe::App for CCslipsApp {
 
             if let Some(ref c_cfg) = active_theme.citadel {
                 let c = ui::theme::ResolvedCitadel::from_config(c_cfg);
-                ui::theme::bastion::apply_visuals(&mut visuals, &c);
+                ui::theme::apply_visuals(&mut visuals, &c);
             } else {
                 visuals.panel_fill = bg_color;
                 visuals.window_fill = bg_color;

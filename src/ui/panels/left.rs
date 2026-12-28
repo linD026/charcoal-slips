@@ -85,7 +85,7 @@ pub fn render_dir_tree(
                 );
                 ui.painter().set(
                     bg_idx,
-                    crate::ui::theme::bastion::panels::active_file_row_shape(row_rect, c),
+                    crate::ui::theme::panels::active_file_row_shape(row_rect, c),
                 );
                 resp
             } else {

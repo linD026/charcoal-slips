@@ -1178,14 +1178,14 @@ fn render_two_panel_completion_popout(
                             }
                         });
                     if let (Some(c), Some(slot)) = (citadel, bg_slot) {
-                        crate::ui::theme::bastion::popups::paint_popup_constellation_slot(
+                        crate::ui::theme::popups::paint_popup_decor_slot(
                             ctx,
                             ui.painter(),
                             slot,
                             // `Area` leaves `ui.max_rect()` spanning to the screen edge; use
                             // `ui.min_rect()` so lines stay strictly inside the popup box.
                             ui.min_rect(),
-                            crate::ui::theme::ConstellationSlot::PopupList,
+                            crate::ui::theme::DecorSlot::PopupList,
                             0.55,
                             c,
                         );
@@ -1220,12 +1220,12 @@ fn render_two_panel_completion_popout(
                                 });
                             });
                         if let (Some(c), Some(slot)) = (citadel, bg_slot) {
-                            crate::ui::theme::bastion::popups::paint_popup_constellation_slot(
+                            crate::ui::theme::popups::paint_popup_decor_slot(
                                 ctx,
                                 ui.painter(),
                                 slot,
                                 ui.min_rect(),
-                                crate::ui::theme::ConstellationSlot::PopupDetail,
+                                crate::ui::theme::DecorSlot::PopupDetail,
                                 0.55,
                                 c,
                             );

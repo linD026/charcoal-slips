@@ -208,7 +208,7 @@ impl CCslipsApp {
         // --- 2. Scrollable Chat Timeline ---
         if let Some(c) = palette.citadel {
             let canvas_rect = ui.available_rect_before_wrap();
-            crate::ui::theme::bastion::chat::paint_chat_backdrop(ui, canvas_rect, &c);
+            crate::ui::theme::chat::paint_chat_backdrop(ui, canvas_rect, &c);
         }
         let mut actions = CardActions::default();
         egui::ScrollArea::vertical()
@@ -234,7 +234,7 @@ impl CCslipsApp {
                     if let Some(c) = palette.citadel {
                         ui.painter().set(
                             bg_idx,
-                            crate::ui::theme::bastion::chat::chat_card_shape(
+                            crate::ui::theme::chat::chat_card_shape(
                                 resp.rect,
                                 palette.assistant_bg,
                                 palette.assistant_border,
@@ -629,7 +629,7 @@ impl CCslipsApp {
                         },
                     );
 
-                    if crate::ui::theme::bastion::controls::chamfered_cta_button(
+                    if crate::ui::theme::controls::chamfered_cta_button(
                         ui,
                         palette.citadel.as_ref(),
                         "Send",
@@ -890,14 +890,13 @@ mod tests {
                                     ui.allocate_ui(egui::vec2(left_w, 44.0), |ui| {
                                         ui.label("controls");
                                     });
-                                    let _ =
-                                        crate::ui::theme::bastion::controls::chamfered_cta_button(
-                                            ui,
-                                            palette.citadel.as_ref(),
-                                            "Send",
-                                            egui::vec2(send_w, 44.0),
-                                            true,
-                                        );
+                                    let _ = crate::ui::theme::controls::chamfered_cta_button(
+                                        ui,
+                                        palette.citadel.as_ref(),
+                                        "Send",
+                                        egui::vec2(send_w, 44.0),
+                                        true,
+                                    );
                                 });
                             });
                     },

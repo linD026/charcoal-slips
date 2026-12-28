@@ -698,7 +698,7 @@ impl CCslipsApp {
                     if let Some(c) = palette.citadel {
                         ui.painter().set(
                             bg_idx,
-                            crate::ui::theme::bastion::chat::chat_card_shape(
+                            crate::ui::theme::chat::chat_card_shape(
                                 resp.rect,
                                 palette.user_bubble_bg,
                                 palette.user_bubble_border,
@@ -971,7 +971,7 @@ impl CCslipsApp {
         if let Some(c) = palette.citadel {
             ui.painter().set(
                 bg_idx,
-                crate::ui::theme::bastion::chat::chat_card_shape(
+                crate::ui::theme::chat::chat_card_shape(
                     card_resp.rect,
                     palette.assistant_bg,
                     palette.assistant_border,

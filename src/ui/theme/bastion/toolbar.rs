@@ -1,10 +1,10 @@
 //! **Gilded Bastion Dark** global toolbar backdrop painter.
 
-use super::{ConstellationSlot, ResolvedCitadel, ThemeAssets, paint_horizontal_3stop_gradient};
+use super::{DecorSlot, ResolvedCitadel, ThemeAssets, paint_horizontal_3stop_gradient};
 use eframe::egui;
 
 /// Paints the symmetrical 3-stop ribbon gradient, top/bottom dark-gold hairlines,
-/// and right-weighted `Toolbar` constellation PNG behind toolbar controls.
+/// and right-weighted `Toolbar` decorative PNG behind toolbar controls.
 pub fn paint_toolbar_backdrop(ui: &egui::Ui, rect: egui::Rect, c: &ResolvedCitadel) {
     paint_horizontal_3stop_gradient(
         ui.painter(),
@@ -21,10 +21,10 @@ pub fn paint_toolbar_backdrop(ui: &egui::Ui, rect: egui::Rect, c: &ResolvedCitad
         [rect.left_bottom(), rect.right_bottom()],
         egui::Stroke::new(1.0, c.line_gold_dim),
     );
-    ThemeAssets::get(ui.ctx()).draw_constellation(
+    ThemeAssets::get(ui.ctx()).draw_decor(
         ui.painter(),
         rect,
-        ConstellationSlot::Toolbar,
+        DecorSlot::Toolbar,
         c.constellation_opacity,
     );
 }

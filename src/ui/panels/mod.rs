@@ -13,8 +13,8 @@ pub mod right;
 pub mod tabs;
 
 use crate::ui::theme::ResolvedCitadel;
-use crate::ui::theme::bastion::paint_vertical_gradient;
-use crate::ui::theme::bastion::panels::{paint_panel_backdrop, paint_panel_tab_baseline};
+use crate::ui::theme::paint_vertical_gradient;
+use crate::ui::theme::panels::{paint_panel_backdrop, paint_panel_tab_baseline};
 use eframe::egui;
 use std::path::PathBuf;
 

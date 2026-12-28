@@ -1,6 +1,6 @@
 //! **Gilded Bastion Dark** shared floating-window backdrop and modal section-tab baseline.
 
-use super::{ConstellationSlot, ResolvedCitadel, ThemeAssets};
+use super::{DecorSlot, ResolvedCitadel, ThemeAssets};
 use eframe::egui;
 
 /// Runs `body` inside a floating window while painting the shared **Gilded Bastion Dark**
@@ -31,13 +31,11 @@ pub fn with_window_backdrop<R>(
         mesh.add_triangle(0, 2, 3);
         shapes.push(egui::Shape::mesh(mesh));
 
-        // 2. Faint sparse-to-dense constellation PNG behind controls.
-        if let Some(constellation) = assets.constellation_shape(
-            body_rect,
-            ConstellationSlot::Modal,
-            c.constellation_opacity * 0.45,
-        ) {
-            shapes.push(constellation);
+        // 2. Faint decorative backdrop PNG behind controls.
+        if let Some(decor) =
+            assets.decor_shape(body_rect, DecorSlot::Modal, c.constellation_opacity * 0.45)
+        {
+            shapes.push(decor);
         }
 
         // 3. Subtle inner concentric wall hairline.

@@ -7,7 +7,7 @@
 use crate::CCslipsApp;
 use crate::ai::chat::compress_pmm_memory;
 use crate::ai::pmm::memory::{AUTO_COMPRESS_PCT, format_tokens};
-use crate::ui::theme::bastion::windows::with_window_backdrop;
+use crate::ui::theme::windows::with_window_backdrop;
 use crate::ui::theme::{UiPalette, pill_badge_tip};
 use crate::ui::windows::floating_window;
 use eframe::egui;

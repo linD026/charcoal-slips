@@ -1,8 +1,8 @@
 //! **Gilded Bastion Dark** panel, concentric moat wall, tab chip, and file-row painters.
 
 use super::{
-    ConstellationSlot, ResolvedCitadel, ThemeAssets, chamfered_points, lerp_color,
-    paint_vertical_gradient, top_chamfered_points_asym,
+    DecorSlot, ResolvedCitadel, ThemeAssets, chamfered_points, lerp_color, paint_vertical_gradient,
+    top_chamfered_points_asym,
 };
 use eframe::egui;
 
@@ -170,19 +170,19 @@ pub fn paint_panel_backdrop(
 ) {
     if concentric_frame {
         paint_vertical_gradient(painter, rect, c.citadel_grad[0], c.citadel_grad[1]);
-        ThemeAssets::get(ctx).draw_constellation(
+        ThemeAssets::get(ctx).draw_decor(
             painter,
             rect,
-            ConstellationSlot::PaneCorners,
+            DecorSlot::PaneBg,
             c.constellation_opacity * 0.35,
         );
         paint_concentric_moat_frame(painter, rect, c, c.chamfer_pane_px);
     } else {
         paint_vertical_gradient(painter, rect, c.sidebar_grad[0], c.sidebar_grad[1]);
-        ThemeAssets::get(ctx).draw_constellation(
+        ThemeAssets::get(ctx).draw_decor(
             painter,
             rect,
-            ConstellationSlot::Sidebar,
+            DecorSlot::Sidebar,
             c.constellation_opacity * 0.42,
         );
         painter.rect_stroke(
@@ -222,10 +222,10 @@ pub fn paint_central_backdrop(
     c: &ResolvedCitadel,
 ) {
     paint_vertical_gradient(painter, rect, c.citadel_grad[0], c.citadel_grad[1]);
-    ThemeAssets::get(ctx).draw_constellation(
+    ThemeAssets::get(ctx).draw_decor(
         painter,
         rect,
-        ConstellationSlot::PaneCorners,
+        DecorSlot::PaneBg,
         c.constellation_opacity * 0.30,
     );
 }
