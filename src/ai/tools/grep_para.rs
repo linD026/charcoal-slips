@@ -128,6 +128,9 @@ pub fn parse_para_id(raw: &str) -> Option<usize> {
     (num > 0).then_some(num)
 }
 
+/// Cap paragraph IDs fetched in a single `grep_para` call to avoid pinning huge tool outputs.
+const MAX_GREP_PARA_IDS: usize = 32;
+
 /// Extracts paragraph IDs from a JSON `ids` array (accepting strings like `"P4"` or integers like `4`).
 pub fn parse_para_ids_arg(args: &Value) -> Vec<usize> {
     let Some(arr) = args.get("ids").and_then(|v| v.as_array()) else {
@@ -135,6 +138,9 @@ pub fn parse_para_ids_arg(args: &Value) -> Vec<usize> {
     };
     let mut out = Vec::new();
     for item in arr {
+        if out.len() >= MAX_GREP_PARA_IDS {
+            break;
+        }
         let parsed = if let Some(s) = item.as_str() {
             parse_para_id(s)
         } else if let Some(n) = item.as_u64() {
@@ -485,5 +491,11 @@ Fourth paragraph.
                 ("Paragraph P5".to_string(), "Fifth paragraph text."),
             ]
         );
+
+        let many: Vec<usize> = (1..=60).collect();
+        let capped = parse_para_ids_arg(&json!({ "ids": many }));
+        assert_eq!(capped.len(), MAX_GREP_PARA_IDS);
+        assert_eq!(capped[0], 1);
+        assert_eq!(*capped.last().unwrap(), MAX_GREP_PARA_IDS);
     }
 }

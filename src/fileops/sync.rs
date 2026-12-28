@@ -227,6 +227,7 @@ impl CCslipsApp {
                 if self.file_sync.external_state != ExternalFileState::Deleted {
                     self.file_sync.external_state = ExternalFileState::Deleted;
                     self.file_sync.conflict_blocks.clear();
+                    self.file_sync.pending_disk_text = None;
                     self.append_log(&format!(
                         "[FILE] ⚠ Active file was deleted externally: {}",
                         path.display()

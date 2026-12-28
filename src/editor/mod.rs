@@ -24,6 +24,7 @@ use syntax::{LexerState, SyntaxColors, highlight_latex_line};
 const GALLEY_KEEP_RADIUS: usize = 150;
 const UNDO_COALESCE_WINDOW: Duration = Duration::from_millis(500);
 const MAX_UNDO_HISTORY: usize = 256;
+const MAX_UNDO_BYTES: usize = 16 * 1024 * 1024;
 const BRACKET_SEARCH_CHAR_LIMIT: usize = 32_768;
 const DIRTY_LOG_CAPACITY: usize = 64;
 
@@ -634,6 +635,16 @@ impl VirtualCodeEditor {
                     timestamp: now,
                     can_coalesce: single_insert,
                 });
+                let mut total_bytes: usize = buf
+                    .undo_stack
+                    .iter()
+                    .map(|e| e.removed.len() + e.inserted.len())
+                    .sum();
+                while buf.undo_stack.len() > 1 && total_bytes > MAX_UNDO_BYTES {
+                    let evicted = buf.undo_stack.remove(0);
+                    total_bytes =
+                        total_bytes.saturating_sub(evicted.removed.len() + evicted.inserted.len());
+                }
             }
         }
     }

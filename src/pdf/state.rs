@@ -15,8 +15,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use synctex_parser::SyncTeXCache;
 
-/// Cap GPU texture memory across large multi-page documents.
+/// Cap GPU texture memory across large multi-page documents (entry count and decoded bytes).
 const MAX_TEXTURE_CACHE_PAGES: usize = 24;
+const MAX_TEXTURE_CACHE_BYTES: usize = 256 * 1024 * 1024;
+/// Cap cached per-page character/link geometry so long PDFs stay bounded in RAM.
+const MAX_METADATA_CACHE_PAGES: usize = 48;
 /// Limit GPU texture uploads per frame to prevent scrolling/reload frame hitches.
 const MAX_UPLOADS_PER_FRAME: usize = 2;
 /// Wait for active zoom gestures to settle before queuing crisp high-DPI renders.
@@ -109,9 +112,8 @@ impl MonitoredResource for PdfTextureCache {
 }
 
 /// Cached per-page character/link geometry, search matches, and active pointer selection.
-#[derive(Default)]
 pub struct PdfMetadataCache {
-    pub page_metadata: HashMap<usize, PageMetadata>,
+    pub page_metadata: LruCache<usize, PageMetadata>,
     pub requested_metadata: HashSet<(u64, usize)>,
     pub selection: Option<((usize, usize), (usize, usize))>,
     pub is_selecting: bool,
@@ -119,12 +121,25 @@ pub struct PdfMetadataCache {
     pub active_match_idx: usize,
 }
 
+impl Default for PdfMetadataCache {
+    fn default() -> Self {
+        Self {
+            page_metadata: LruCache::new(NonZeroUsize::new(MAX_METADATA_CACHE_PAGES).unwrap()),
+            requested_metadata: HashSet::new(),
+            selection: None,
+            is_selecting: false,
+            search_matches: Vec::new(),
+            active_match_idx: 0,
+        }
+    }
+}
+
 impl PdfMetadataCache {
     /// Returns `(cached_pages, char_and_link_count, search_match_count, est_bytes)`.
     pub fn cache_metrics(&self) -> (usize, usize, usize, usize) {
         let mut items = 0usize;
         let mut bytes = 0usize;
-        for meta in self.page_metadata.values() {
+        for (_, meta) in self.page_metadata.iter() {
             items += meta.chars.len() + meta.links.len();
             bytes += std::mem::size_of::<PageMetadata>()
                 + meta.chars.len() * std::mem::size_of::<PdfCharInfo>()
@@ -154,6 +169,16 @@ impl PdfMetadataCache {
             self.search_matches.len(),
             bytes + match_bytes,
         )
+    }
+
+    /// Inserts `meta` for `(generation, page_index)` into the LRU cache and clears any
+    /// evicted page from `requested_metadata` so scrolling back can re-request it.
+    pub fn insert_page_metadata(&mut self, generation: u64, page_index: usize, meta: PageMetadata) {
+        if let Some((evicted_page, _)) = self.page_metadata.push(page_index, meta)
+            && evicted_page != page_index
+        {
+            self.requested_metadata.remove(&(generation, evicted_page));
+        }
     }
 
     /// Releases cached per-page character/link geometry, search matches, and active selection.
@@ -476,6 +501,9 @@ impl PdfViewerState {
                             .in_flight_renders
                             .remove(&(generation, page_index));
                     }
+                    if generation == self.loaded_generation {
+                        self.texture_cache.prev_gen_textures.remove(&page_index);
+                    }
                 }
                 WorkerEvent::PageMetadataReady {
                     generation,
@@ -484,9 +512,11 @@ impl PdfViewerState {
                     links,
                 } => {
                     if generation == self.loaded_generation {
-                        self.metadata_cache
-                            .page_metadata
-                            .insert(page_index, PageMetadata { chars, links });
+                        self.metadata_cache.insert_page_metadata(
+                            generation,
+                            page_index,
+                            PageMetadata { chars, links },
+                        );
                     }
                 }
                 WorkerEvent::SearchFinished {
@@ -521,6 +551,19 @@ impl PdfViewerState {
             self.texture_cache
                 .textures
                 .put((generation, page_index, scale_key), handle);
+            // Enforce decoded GPU byte cap alongside the page-count cap (keep at least 1 texture).
+            let mut total_bytes: usize = self
+                .texture_cache
+                .textures
+                .iter()
+                .map(|(_, h)| h.byte_size())
+                .sum();
+            while total_bytes > MAX_TEXTURE_CACHE_BYTES && self.texture_cache.textures.len() > 1 {
+                let Some((_, evicted)) = self.texture_cache.textures.pop_lru() else {
+                    break;
+                };
+                total_bytes = total_bytes.saturating_sub(evicted.byte_size());
+            }
             self.texture_cache.prev_gen_textures.remove(&page_index);
             uploaded += 1;
         }
@@ -638,7 +681,7 @@ impl PdfViewerState {
         if self.loaded_generation == 0 || page_index >= self.page_sizes.len() {
             return;
         }
-        if self.metadata_cache.page_metadata.contains_key(&page_index) {
+        if self.metadata_cache.page_metadata.get(&page_index).is_some() {
             return;
         }
         let key = (self.loaded_generation, page_index);
@@ -708,7 +751,7 @@ impl PdfViewerState {
 
     /// Maps a PDF-space pointer coordinate to the nearest character index on `page_index`.
     pub fn hit_test_char(&self, page_index: usize, pt: PdfPoint) -> Option<usize> {
-        let meta = self.metadata_cache.page_metadata.get(&page_index)?;
+        let meta = self.metadata_cache.page_metadata.peek(&page_index)?;
         if meta.chars.is_empty() {
             return None;
         }
@@ -743,7 +786,7 @@ impl PdfViewerState {
         };
         let mut out = String::new();
         for page_idx in start.0..=end.0 {
-            let Some(meta) = self.metadata_cache.page_metadata.get(&page_idx) else {
+            let Some(meta) = self.metadata_cache.page_metadata.peek(&page_idx) else {
                 continue;
             };
             if meta.chars.is_empty() {
@@ -805,13 +848,13 @@ impl PdfViewerState {
             }
             Err(synctex_err) => {
                 if let Some(char_idx) = self.hit_test_char(page_index, pdf_pt)
-                    && let Some(meta) = self.metadata_cache.page_metadata.get(&page_index)
+                    && let Some(meta) = self.metadata_cache.page_metadata.peek(&page_index)
                 {
                     let mut words = synctex::word_context_at(&meta.chars, char_idx, 4);
                     if words.section_hint.is_none()
                         && page_index > 0
                         && let Some(prev_meta) =
-                            self.metadata_cache.page_metadata.get(&(page_index - 1))
+                            self.metadata_cache.page_metadata.peek(&(page_index - 1))
                         && !prev_meta.chars.is_empty()
                     {
                         words.section_hint = synctex::extract_section_hint(
@@ -858,7 +901,7 @@ mod tests {
             right: 10.0,
             top: 10.0,
         };
-        state.metadata_cache.page_metadata.insert(
+        state.metadata_cache.page_metadata.put(
             0,
             PageMetadata {
                 chars: vec![
@@ -878,7 +921,7 @@ mod tests {
                 links: Vec::new(),
             },
         );
-        state.metadata_cache.page_metadata.insert(
+        state.metadata_cache.page_metadata.put(
             1,
             PageMetadata {
                 chars: vec![
@@ -939,5 +982,34 @@ mod tests {
         state.scroll_anchor = Some((4, 0.35));
         state.request_zoom_change(1.5);
         assert_eq!(state.pending_reload_scroll, Some((4, 0.35)));
+    }
+
+    #[test]
+    fn metadata_cache_lru_caps_pages_and_allows_rerequesting_evicted() {
+        let mut state = PdfViewerState::new();
+        state.loaded_generation = 7;
+        for page in 0..=MAX_METADATA_CACHE_PAGES {
+            state.metadata_cache.requested_metadata.insert((7, page));
+            state.metadata_cache.insert_page_metadata(
+                7,
+                page,
+                PageMetadata {
+                    chars: Vec::new(),
+                    links: Vec::new(),
+                },
+            );
+        }
+        assert_eq!(
+            state.metadata_cache.page_metadata.len(),
+            MAX_METADATA_CACHE_PAGES
+        );
+        assert!(!state.metadata_cache.page_metadata.contains(&0));
+        assert!(!state.metadata_cache.requested_metadata.contains(&(7, 0)));
+        assert!(
+            state
+                .metadata_cache
+                .requested_metadata
+                .contains(&(7, MAX_METADATA_CACHE_PAGES))
+        );
     }
 }

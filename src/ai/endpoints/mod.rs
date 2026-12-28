@@ -427,6 +427,61 @@ pub(crate) fn map_send_error(
     }
 }
 
+/// Cap per-line SSE/NDJSON stream reads so a malformed newline-less stream cannot exhaust RAM.
+pub(crate) const MAX_STREAM_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// Cap non-streaming HTTP body / error response reads.
+pub(crate) const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Reads a single UTF-8 line up to `max_bytes`, failing cleanly instead of exhausting memory.
+pub(crate) fn read_line_bounded<R: std::io::BufRead>(
+    reader: &mut R,
+    buf: &mut String,
+    max_bytes: usize,
+) -> Result<usize, OllamaError> {
+    use std::io::{BufRead, Read};
+    buf.clear();
+    let mut raw = Vec::new();
+    let n = reader
+        .take((max_bytes as u64).saturating_add(1))
+        .read_until(b'\n', &mut raw)
+        .map_err(|e| OllamaError::Transport(format!("Stream read error: {}", e)))?;
+    if n > max_bytes {
+        return Err(OllamaError::Decode(format!(
+            "Stream line exceeded {} byte limit",
+            max_bytes
+        )));
+    }
+    let text = String::from_utf8(raw)
+        .map_err(|e| OllamaError::Decode(format!("Stream contained invalid UTF-8: {}", e)))?;
+    buf.push_str(&text);
+    Ok(n)
+}
+
+/// Reads remaining bytes from `reader` into `buf` up to `max_bytes` total bytes.
+pub(crate) fn read_to_string_bounded<R: std::io::Read>(
+    reader: &mut R,
+    buf: &mut String,
+    max_bytes: usize,
+) -> Result<(), OllamaError> {
+    use std::io::Read;
+    let remaining = max_bytes.saturating_sub(buf.len());
+    let mut extra = Vec::new();
+    let n = reader
+        .take((remaining as u64).saturating_add(1))
+        .read_to_end(&mut extra)
+        .map_err(|e| OllamaError::Transport(format!("Response read error: {}", e)))?;
+    if n > remaining {
+        return Err(OllamaError::Decode(format!(
+            "Response body exceeded {} byte limit",
+            max_bytes
+        )));
+    }
+    let text = String::from_utf8(extra)
+        .map_err(|e| OllamaError::Decode(format!("Response contained invalid UTF-8: {}", e)))?;
+    buf.push_str(&text);
+    Ok(())
+}
+
 /// Returns `Ok(res)` for `2xx` responses, or classifies the HTTP error along with any
 /// `Retry-After` header or error-body wait hint.
 pub(crate) fn ensure_success(res: Response) -> Result<Response, AttemptError> {
@@ -435,7 +490,9 @@ pub(crate) fn ensure_success(res: Response) -> Result<Response, AttemptError> {
     }
     let status = res.status();
     let retry_after = parse_retry_after_header(res.headers());
-    let error_text = res.text().unwrap_or_default();
+    let mut error_text = String::new();
+    let mut reader = std::io::BufReader::new(res);
+    let _ = read_to_string_bounded(&mut reader, &mut error_text, 512 * 1024);
     Err(AttemptError::from_http(status, retry_after, error_text))
 }
 
@@ -459,10 +516,12 @@ pub(crate) fn get_text_checked(
     )
     .send()
     .map_err(|e| map_send_error(e, endpoint, model, req_timeout_secs, connect_hint))?;
-    ensure_success(res)
-        .map_err(|e| e.error)?
-        .text()
-        .map_err(|e| OllamaError::Transport(format!("Failed to read {} body: {}", label, e)))
+    let ok_res = ensure_success(res).map_err(|e| e.error)?;
+    let mut body = String::new();
+    let mut reader = std::io::BufReader::new(ok_res);
+    read_to_string_bounded(&mut reader, &mut body, MAX_HTTP_BODY_BYTES)
+        .map_err(|e| OllamaError::Transport(format!("Failed to read {} body: {}", label, e)))?;
+    Ok(body)
 }
 
 /// Extracts `scheme://host[:port]` from an endpoint URL for sibling endpoints like `/api/tags`.
@@ -704,5 +763,25 @@ mod tests {
         assert!(second >= Duration::from_secs(28));
         assert!(ind2);
         assert!(gate.remaining(&other).is_none());
+    }
+
+    #[test]
+    fn bounded_stream_and_body_readers_enforce_limits() {
+        let mut cursor = std::io::Cursor::new(b"hello\nworld\n".to_vec());
+        let mut line = String::new();
+        let n = read_line_bounded(&mut cursor, &mut line, 16).unwrap();
+        assert_eq!(n, 6);
+        assert_eq!(line, "hello\n");
+
+        let mut too_long = std::io::Cursor::new(b"0123456789\n".to_vec());
+        let err = read_line_bounded(&mut too_long, &mut line, 8).unwrap_err();
+        assert!(matches!(err, OllamaError::Decode(_)));
+
+        let mut body = String::from("pre:");
+        read_to_string_bounded(&mut std::io::Cursor::new(b"1234".to_vec()), &mut body, 8).unwrap();
+        assert_eq!(body, "pre:1234");
+        let err = read_to_string_bounded(&mut std::io::Cursor::new(b"x".to_vec()), &mut body, 8)
+            .unwrap_err();
+        assert!(matches!(err, OllamaError::Decode(_)));
     }
 }

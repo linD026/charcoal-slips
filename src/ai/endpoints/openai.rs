@@ -20,7 +20,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Deserializes an optional usage sub-object, dropping it if an endpoint sends an unexpected shape.
@@ -809,9 +809,11 @@ impl OpenAiClient {
         let mut first_line = String::new();
         loop {
             first_line.clear();
-            let n = reader
-                .read_line(&mut first_line)
-                .map_err(|e| OllamaError::Transport(format!("Response read error: {}", e)))?;
+            let n = crate::ai::endpoints::read_line_bounded(
+                &mut reader,
+                &mut first_line,
+                crate::ai::endpoints::MAX_STREAM_LINE_BYTES,
+            )?;
             if n == 0 {
                 return Err(OllamaError::Decode(
                     "OpenAI endpoint returned an empty response body".to_string(),
@@ -835,9 +837,11 @@ impl OpenAiClient {
         }
 
         let mut body = first_line;
-        reader
-            .read_to_string(&mut body)
-            .map_err(|e| OllamaError::Transport(format!("Response read error: {}", e)))?;
+        crate::ai::endpoints::read_to_string_bounded(
+            &mut reader,
+            &mut body,
+            crate::ai::endpoints::MAX_HTTP_BODY_BYTES,
+        )?;
         let parsed = decode_plain_json_response(&body)?;
         let ollama_resp = to_ollama_response(parsed)?;
         let think = ollama_resp.message.thinking.as_deref().unwrap_or("");
@@ -875,9 +879,11 @@ fn consume_sse_reader<R: BufRead, F: FnMut(&str, &str)>(
     let mut line = String::new();
     while !done {
         line.clear();
-        let bytes_read = reader
-            .read_line(&mut line)
-            .map_err(|e| OllamaError::Transport(format!("Stream read error: {}", e)))?;
+        let bytes_read = crate::ai::endpoints::read_line_bounded(
+            reader,
+            &mut line,
+            crate::ai::endpoints::MAX_STREAM_LINE_BYTES,
+        )?;
         if bytes_read == 0 {
             break;
         }

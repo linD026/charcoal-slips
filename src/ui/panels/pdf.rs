@@ -451,7 +451,7 @@ impl CCslipsApp {
                             && idx >= s_page
                             && idx <= e_page
                             && let Some(meta) =
-                                self.pdf_state.metadata_cache.page_metadata.get(&idx)
+                                self.pdf_state.metadata_cache.page_metadata.peek(&idx)
                             && !meta.chars.is_empty()
                         {
                             let c0 = if idx == s_page { s_char } else { 0 };
@@ -491,7 +491,7 @@ impl CCslipsApp {
                             self.pdf_state
                                 .metadata_cache
                                 .page_metadata
-                                .get(&idx)
+                                .peek(&idx)
                                 .and_then(|m| {
                                     m.links
                                         .iter()

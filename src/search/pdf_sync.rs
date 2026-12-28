@@ -332,10 +332,11 @@ fn expand_tex_caption_inner(
     depth: usize,
     visited: &mut HashSet<String>,
 ) -> String {
-    let mut out = String::with_capacity(raw_caption.len());
+    const MAX_EXPANDED_CHARS: usize = 256 * 1024;
+    let mut out = String::with_capacity(raw_caption.len().min(MAX_EXPANDED_CHARS));
     let mut i = 0usize;
     let bytes = raw_caption.as_bytes();
-    while i < bytes.len() {
+    while i < bytes.len() && out.len() < MAX_EXPANDED_CHARS {
         let Some(ch) = raw_caption[i..].chars().next() else {
             break;
         };
@@ -345,7 +346,17 @@ fn expand_tex_caption_inner(
                 && let Some(body) = macros.get(cmd)
                 && visited.insert(cmd.to_string())
             {
-                out.push_str(&expand_tex_caption_inner(body, macros, depth + 1, visited));
+                let expanded = expand_tex_caption_inner(body, macros, depth + 1, visited);
+                let remain = MAX_EXPANDED_CHARS.saturating_sub(out.len());
+                if expanded.len() <= remain {
+                    out.push_str(&expanded);
+                } else {
+                    let mut cut = remain;
+                    while cut > 0 && !expanded.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    out.push_str(&expanded[..cut]);
+                }
                 visited.remove(cmd);
                 i = after;
                 continue;
@@ -857,11 +868,12 @@ fn project_latex_source(
     norm_chars: &mut Vec<char>,
     norm_bytes: &mut Vec<usize>,
 ) {
+    const MAX_PROJECTED_CHARS: usize = 256 * 1024;
     let bytes = source.as_bytes();
     let mut idx = 0usize;
     let mut in_comment = false;
 
-    while idx < bytes.len() {
+    while idx < bytes.len() && norm_chars.len() < MAX_PROJECTED_CHARS {
         let Some(ch) = source[idx..].chars().next() else {
             break;
         };

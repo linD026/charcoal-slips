@@ -9,11 +9,15 @@ use crate::editor::VirtualEditorOutput;
 use eframe::egui;
 use std::path::Path;
 
+/// Maximum number of reference snippets cloned into a definition hover card.
+const MAX_HOVER_REFS_SHOWN: usize = 25;
+
 /// Cached resolved payload for a hover card so stationary frames do zero index lookups.
 #[derive(Clone, Debug)]
 pub enum HoverCardBody {
     Definition {
         refs: Vec<RefLocation>,
+        total_refs: usize,
     },
     References {
         entries: Vec<(String, Option<SymbolLocation>)>,
@@ -87,12 +91,17 @@ impl CCslipsApp {
                     } else {
                         let body = if target.is_definition {
                             let key = target.keys.first().map(String::as_str).unwrap_or("");
+                            let all_refs = self
+                                .workspace_intel
+                                .latex_index
+                                .ref_locations(target.kind, key);
                             HoverCardBody::Definition {
-                                refs: self
-                                    .workspace_intel
-                                    .latex_index
-                                    .ref_locations(target.kind, key)
-                                    .to_vec(),
+                                refs: all_refs
+                                    .iter()
+                                    .take(MAX_HOVER_REFS_SHOWN)
+                                    .cloned()
+                                    .collect(),
+                                total_refs: all_refs.len(),
                             }
                         } else {
                             let entries = target
@@ -191,9 +200,9 @@ impl CCslipsApp {
         accent: egui::Color32,
     ) {
         let key = card.keys.first().map(String::as_str).unwrap_or("");
-        let refs: &[RefLocation] = match &card.body {
-            HoverCardBody::Definition { refs } => refs,
-            HoverCardBody::References { .. } => &[],
+        let (refs, total_refs): (&[RefLocation], usize) = match &card.body {
+            HoverCardBody::Definition { refs, total_refs } => (refs, *total_refs),
+            HoverCardBody::References { .. } => (&[], 0),
         };
         let symbol_header = match card.kind {
             SymbolKind::Label => format!("\\label{{{}}}", key),
@@ -206,12 +215,12 @@ impl CCslipsApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.colored_label(
                     accent,
-                    egui::RichText::new(format!("{} refs", refs.len())).strong(),
+                    egui::RichText::new(format!("{} refs", total_refs)).strong(),
                 );
             });
         });
 
-        if refs.is_empty() {
+        if total_refs == 0 {
             ui.separator();
             ui.weak("No references in workspace.");
             return;
@@ -227,7 +236,7 @@ impl CCslipsApp {
                     .num_columns(3)
                     .spacing([8.0, 4.0])
                     .show(ui, |ui| {
-                        for (idx, r) in refs.iter().take(25).enumerate() {
+                        for (idx, r) in refs.iter().enumerate() {
                             let rel = r.file.strip_prefix(working_dir).unwrap_or(&r.file);
                             ui.weak(format!("{}.", idx + 1));
                             ui.colored_label(
@@ -241,9 +250,9 @@ impl CCslipsApp {
                     });
             });
 
-        if refs.len() > 25 {
+        if total_refs > refs.len() {
             ui.add_space(4.0);
-            ui.weak(format!("… and {} more", refs.len() - 25));
+            ui.weak(format!("… and {} more", total_refs - refs.len()));
         }
     }
 

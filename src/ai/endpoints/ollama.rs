@@ -14,7 +14,7 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 
 /// Thinking/reasoning control serialized to Ollama's `think` field (`bool` or effort string).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -432,9 +432,11 @@ impl OllamaClient {
         let mut saw_done = false;
         loop {
             line.clear();
-            let bytes_read = reader
-                .read_line(&mut line)
-                .map_err(|e| OllamaError::Transport(format!("Stream read error: {}", e)))?;
+            let bytes_read = crate::ai::endpoints::read_line_bounded(
+                &mut reader,
+                &mut line,
+                crate::ai::endpoints::MAX_STREAM_LINE_BYTES,
+            )?;
             if bytes_read == 0 {
                 break;
             }
