@@ -207,4 +207,9 @@ flowchart LR
 
 ## Memory Monitor (`src/monitor.rs`)
 
-`AiChatResource` reports `ChatState::entries.len()`, PMM message count, loaded model count, and heap footprint via `ChatState::approx_bytes()` (covering entries, `TurnOutput` buffers, `SubagentState` + `raw_messages`, `active_retry`, `AgentStep` traces, `ConversationMemory`, composer input, `models_error`, `compression_error`, `memory_file_cache`, and cached model names). Cleanup calls `ChatState::clear_all()`.
+`AiChatResource` reports `ChatState::entries.len()`, PMM message count, loaded model count, and heap footprint via `ChatState::approx_bytes()` (covering entries, `TurnOutput` buffers, `SubagentState` + `raw_messages`, `active_retry`, `AgentStep` traces, `ConversationMemory`, composer input, `models_error`, `compression_error`, `memory_file_cache`, and cached model names). Cleanup calls `ChatState::clear_all()` (and UI clear actions remove temporary `ai_subagent_expanded` / `ai_live_think_expanded` flags from `egui::Context`).
+
+## Memory & Stream Bounds
+
+- **Visible History vs. Sub-Agent Inspection:** `ChatState::entries` retains all visible chat turns; finished `SubagentState::raw_messages` are capped in memory via `cap_raw_messages()` (`src/ai/subagent.rs`) at 8 KiB per `content`/`thinking` field (UTF-8-safe truncation with byte-count notice) and 64 KiB total per sub-agent (replacing oldest non-system bodies when over budget).
+- **Endpoint & Tool Limits:** Streaming HTTP/SSE readers in `src/ai/endpoints/mod.rs` enforce `read_line_bounded()` (`MAX_STREAM_LINE_BYTES` = 4 MiB) and `read_to_string_bounded()` (`MAX_HTTP_BODY_BYTES` = 2 MiB; error snippets capped at 512 KiB). `grep_para` caps parsed ID lists at `MAX_GREP_PARA_IDS` = 32 (`src/ai/tools/grep_para.rs`).

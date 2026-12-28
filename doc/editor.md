@@ -5,7 +5,7 @@
 ## Architecture & Modules
 
 - **`src/editor/mod.rs`:**
-  - Owns `buffer: Rc<RefCell<SharedBuffer>>` (sharing `rope: ropey::Rope`, undo/redo history, `cached_flat_text`, `text_generation`, and `dirty_log` across split-view panes), per-pane selection `(anchor_char, head_char)`, `lines: Vec<CachedLine>`, `inline_spacers: Vec<(usize, f32)>`, and a pane-local `local_flat_cache`.
+  - Owns `buffer: Rc<RefCell<SharedBuffer>>` (sharing `ropey::Rope`, undo/redo history capped at `MAX_UNDO_HISTORY = 256` entries and `MAX_UNDO_BYTES = 16 MiB` while retaining at least one entry, `cached_flat_text`, `text_generation`, and `dirty_log` across split-view panes), per-pane selection `(anchor_char, head_char)`, `lines: Vec<CachedLine>`, `inline_spacers: Vec<(usize, f32)>`, and a pane-local `local_flat_cache`.
   - Split-view panes share a `SharedBuffer` via `shared_buffer()` / `attach_shared_buffer()` and reconcile changes lazily via `sync_from_shared()` while preserving independent cursors, scroll offsets (`(editor_id, "virtual_scroll")`), and wrap-width galley caches.
   - `CachedLine` stores `(start_state: LexerState, end_state: LexerState, galley: Option<Arc<egui::Galley>>)`.
   - `propagate_states_range(start_line, min_break_line)` (wrapped by `propagate_states_from`) propagates multi-line lexer states (`InlineMath`, `DisplayMath`, `VerbatimBlock`, `LabelBody`) forward and clears `galley = None` on dirty lines without shaping off-screen lines, forbidding early convergence breaks across multi-span syncs and full-buffer resets (`usize::MAX`).
