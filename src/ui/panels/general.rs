@@ -912,34 +912,89 @@ impl CCslipsApp {
                     Some(GeneralTabItem::Markdown(_)) => {
                         let palette = UiPalette::from_app(self);
                         let font_size = self.config.editor.font_size;
-                        let (target_path, needs_live_copy, is_live) =
-                            match &self.general_panel.tabs[active_idx] {
-                                GeneralTabItem::Markdown(md) => {
-                                    let p = md.path.clone();
-                                    let live_gen = self.live_buffer_generation_for_path(&p);
-                                    let needs = live_gen.is_some_and(|g| md.needs_live_refresh(g));
-                                    (p, needs, live_gen.is_some())
-                                }
-                                _ => return,
-                            };
-                        // Copy the live buffer only when `text_generation` advances (O(1) on idle frames).
-                        let live_snapshot = if needs_live_copy {
-                            self.read_live_buffer_for_path(&target_path)
-                        } else {
-                            None
+                        let target_path = match &self.general_panel.tabs[active_idx] {
+                            GeneralTabItem::Markdown(md) => md.path.clone(),
+                            _ => return,
                         };
-                        let md_action = match &mut self.general_panel.tabs[active_idx] {
-                            GeneralTabItem::Markdown(md) => {
-                                if is_live {
-                                    if let Some((g, ref s)) = live_snapshot {
-                                        md.refresh(Some((g, s.as_str())));
+                        let live_editor_idx = if self.current_file.as_deref() == Some(&target_path)
+                        {
+                            None
+                        } else {
+                            self.general_panel
+                                .tabs
+                                .iter()
+                                .enumerate()
+                                .find_map(|(i, tab)| {
+                                    if i != active_idx
+                                        && let GeneralTabItem::Editor(pane) = tab
+                                        && pane.file.as_deref() == Some(&target_path)
+                                    {
+                                        Some(i)
+                                    } else {
+                                        None
                                     }
-                                } else {
-                                    md.refresh(None);
-                                }
-                                render_markdown_tab(ui, md, &palette, font_size, is_live)
+                                })
+                        };
+                        // Borrow live editor text directly via disjoint fields or `split_at_mut`
+                        // so live Markdown preview never duplicates the buffer.
+                        let md_action = if self.current_file.as_deref() == Some(&target_path) {
+                            let live_text = self.editor.flat_text();
+                            match &mut self.general_panel.tabs[active_idx] {
+                                GeneralTabItem::Markdown(md) => render_markdown_tab(
+                                    ui,
+                                    md,
+                                    &palette,
+                                    font_size,
+                                    Some(live_text),
+                                ),
+                                _ => MarkdownTabAction::None,
                             }
-                            _ => MarkdownTabAction::None,
+                        } else if let Some(ed_idx) = live_editor_idx {
+                            if ed_idx < active_idx {
+                                let (left, right) =
+                                    self.general_panel.tabs.split_at_mut(active_idx);
+                                match (&mut left[ed_idx], &mut right[0]) {
+                                    (
+                                        GeneralTabItem::Editor(pane),
+                                        GeneralTabItem::Markdown(md),
+                                    ) => {
+                                        let live_text = pane.editor.flat_text();
+                                        render_markdown_tab(
+                                            ui,
+                                            md,
+                                            &palette,
+                                            font_size,
+                                            Some(live_text),
+                                        )
+                                    }
+                                    _ => MarkdownTabAction::None,
+                                }
+                            } else {
+                                let (left, right) = self.general_panel.tabs.split_at_mut(ed_idx);
+                                match (&mut left[active_idx], &mut right[0]) {
+                                    (
+                                        GeneralTabItem::Markdown(md),
+                                        GeneralTabItem::Editor(pane),
+                                    ) => {
+                                        let live_text = pane.editor.flat_text();
+                                        render_markdown_tab(
+                                            ui,
+                                            md,
+                                            &palette,
+                                            font_size,
+                                            Some(live_text),
+                                        )
+                                    }
+                                    _ => MarkdownTabAction::None,
+                                }
+                            }
+                        } else {
+                            match &mut self.general_panel.tabs[active_idx] {
+                                GeneralTabItem::Markdown(md) => {
+                                    render_markdown_tab(ui, md, &palette, font_size, None)
+                                }
+                                _ => MarkdownTabAction::None,
+                            }
                         };
                         match md_action {
                             MarkdownTabAction::Refresh => {
@@ -1010,37 +1065,6 @@ impl CCslipsApp {
         if !is_open || !self.general_panel.is_pdf_active() {
             self.general_panel.pdf_search_has_focus = false;
         }
-    }
-
-    /// Returns the live `text_generation` for `path` in O(1) without copying the buffer.
-    fn live_buffer_generation_for_path(&self, path: &Path) -> Option<u64> {
-        if self.current_file.as_deref() == Some(path) {
-            return Some(self.editor.text_generation());
-        }
-        for tab in &self.general_panel.tabs {
-            if let GeneralTabItem::Editor(pane) = tab
-                && pane.file.as_deref() == Some(path)
-            {
-                return Some(pane.editor.text_generation());
-            }
-        }
-        None
-    }
-
-    fn read_live_buffer_for_path(&mut self, path: &Path) -> Option<(u64, String)> {
-        if self.current_file.as_deref() == Some(path) {
-            let text_gen = self.editor.text_generation();
-            return Some((text_gen, self.editor.flat_text().to_string()));
-        }
-        for tab in &mut self.general_panel.tabs {
-            if let GeneralTabItem::Editor(pane) = tab
-                && pane.file.as_deref() == Some(path)
-            {
-                let text_gen = pane.editor.text_generation();
-                return Some((text_gen, pane.editor.flat_text().to_string()));
-            }
-        }
-        None
     }
 
     fn render_general_editor_tab_body(

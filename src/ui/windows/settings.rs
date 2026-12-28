@@ -100,6 +100,25 @@ impl SettingsState {
         self.is_open = true;
     }
 
+    /// Releases draft JSON and scratch input buffers while the Settings modal is closed.
+    fn release_buffers(&mut self) {
+        self.draft = CCslipsConfig::default();
+        self.raw_json.clear();
+        self.raw_json.shrink_to(0);
+        self.raw_json_dirty = false;
+        self.status_msg = None;
+        self.pdf_path_buf.clear();
+        self.pdf_path_buf.shrink_to(0);
+        self.pdfium_lib_buf.clear();
+        self.pdfium_lib_buf.shrink_to(0);
+        self.label_cmds_buf.clear();
+        self.label_cmds_buf.shrink_to(0);
+        self.scan_dirs_buf.clear();
+        self.scan_dirs_buf.shrink_to(0);
+        self.api_key_buf.clear();
+        self.api_key_buf.shrink_to(0);
+    }
+
     fn sync_buffers_from_draft(&mut self) {
         self.pdf_path_buf = self.draft.build.pdf_path.clone().unwrap_or_default();
         self.pdfium_lib_buf = self.draft.build.pdfium_lib_path.clone().unwrap_or_default();
@@ -361,6 +380,9 @@ impl CCslipsApp {
             });
 
         st.is_open = window_open && !close_clicked;
+        if !st.is_open {
+            st.release_buffers();
+        }
         self.settings_state = st;
     }
 }

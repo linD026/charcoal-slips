@@ -14,9 +14,46 @@ pub use state::{BuildStatus, PdfViewerState};
 
 use crate::{BuildEvent, CCslipsApp};
 use eframe::egui;
+use std::collections::VecDeque;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
+
+/// Maximum tail bytes retained per build stream (`stdout` / `stderr`) to bound RAM usage.
+const MAX_BUILD_STREAM_BYTES: usize = 1024 * 1024;
+
+/// Reads `reader` completely while retaining only the trailing `max_bytes` bytes.
+///
+/// Draining the full stream prevents the child process from blocking on full pipes; when
+/// earlier bytes are omitted, a short header marks the dropped byte count.
+fn read_stream_tail_capped(mut reader: impl Read, max_bytes: usize) -> String {
+    let mut ring: VecDeque<u8> = VecDeque::new();
+    let mut chunk = [0u8; 8192];
+    let mut dropped = 0usize;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                ring.extend(&chunk[..n]);
+                if ring.len() > max_bytes {
+                    let excess = ring.len() - max_bytes;
+                    ring.drain(..excess);
+                    dropped = dropped.saturating_add(excess);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let slice = ring.make_contiguous();
+    let tail = String::from_utf8_lossy(slice);
+    if dropped > 0 {
+        format!("[... omitted {} earlier bytes ...]\n{}", dropped, tail)
+    } else {
+        tail.into_owned()
+    }
+}
 
 impl CCslipsApp {
     /// Resolves `build.pdf_path` relative to `build.working_directory` when non-empty.
@@ -86,16 +123,33 @@ impl CCslipsApp {
             let event = match Command::new(&parts[0])
                 .args(&parts[1..])
                 .current_dir(&working_dir)
-                .output()
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
             {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-                    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-                    BuildEvent::Finished {
-                        success: out.status.success(),
-                        status_text: format!("{}", out.status),
-                        stdout,
-                        stderr,
+                Ok(mut child) => {
+                    // Drain both pipes concurrently before `wait()` to avoid pipe deadlocks.
+                    let stdout_handle = child.stdout.take().map(|r| {
+                        thread::spawn(move || read_stream_tail_capped(r, MAX_BUILD_STREAM_BYTES))
+                    });
+                    let stderr_handle = child.stderr.take().map(|r| {
+                        thread::spawn(move || read_stream_tail_capped(r, MAX_BUILD_STREAM_BYTES))
+                    });
+                    let wait_res = child.wait();
+                    let stdout = stdout_handle
+                        .and_then(|h| h.join().ok())
+                        .unwrap_or_default();
+                    let stderr = stderr_handle
+                        .and_then(|h| h.join().ok())
+                        .unwrap_or_default();
+                    match wait_res {
+                        Ok(status) => BuildEvent::Finished {
+                            success: status.success(),
+                            status_text: format!("{}", status),
+                            stdout,
+                            stderr,
+                        },
+                        Err(e) => BuildEvent::SpawnError(format!("{}", e)),
                     }
                 }
                 Err(e) => BuildEvent::SpawnError(format!("{}", e)),
@@ -103,5 +157,21 @@ impl CCslipsApp {
             let _ = tx.send(event);
             ctx_clone.request_repaint();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn build_stream_tail_cap_preserves_tail_and_marks_omission() {
+        let small = read_stream_tail_capped(Cursor::new(b"ok\n".to_vec()), 16);
+        assert_eq!(small, "ok\n");
+
+        let large = read_stream_tail_capped(Cursor::new(b"0123456789abcdef".to_vec()), 6);
+        assert!(large.starts_with("[... omitted 10 earlier bytes ...]\n"));
+        assert!(large.ends_with("abcdef"));
     }
 }

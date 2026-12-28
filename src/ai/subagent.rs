@@ -4,6 +4,7 @@
 //! sharing a single lazy [`SharedDocIndex`] and [`EndpointCooldown`] gate. Sub-agents are
 //! strictly stateless (never reading from or writing to PMM / `.ccslips/ccslips.db`).
 
+use crate::ai::OllamaMessage;
 use crate::ai::agent::{
     SharedDocIndex, SharedWorkspace, WorkspaceToolLimits, agent_char_budget, assign_tool_call_ids,
     execute_common_tool, format_tool_detail, run_inference_turn,
@@ -152,6 +153,66 @@ pub fn format_joined_results(outcomes: &[SubagentOutcome]) -> String {
         blocks.push(format!("{}\n{}", header, body));
     }
     blocks.join("\n\n")
+}
+
+/// Per-message byte cap for retained sub-agent `raw_messages` inspection fields.
+const MAX_SUBAGENT_RAW_MSG_BYTES: usize = 8 * 1024;
+/// Total byte budget retained per finished sub-agent `raw_messages` transcript.
+const MAX_SUBAGENT_RAW_TOTAL_BYTES: usize = 64 * 1024;
+const RAW_MSG_BUDGET_PLACEHOLDER: &str = "[omitted to keep raw_messages within memory budget]";
+
+fn truncate_utf8_with_notice(text: &mut String, max_bytes: usize) {
+    if text.len() <= max_bytes {
+        return;
+    }
+    let dropped = text.len() - max_bytes;
+    let mut cut = max_bytes;
+    while cut > 0 && !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    text.truncate(cut);
+    text.push_str(&format!("\n… [truncated {} bytes]", dropped));
+}
+
+/// Bounds in-memory sub-agent `raw_messages` inspection snapshots without touching PMM.
+///
+/// Caps oversized `content`/`thinking` bodies first, then replaces oldest non-system
+/// message bodies with a short placeholder if total bytes still exceed the per-sub-agent budget.
+fn cap_raw_messages(messages: &mut [OllamaMessage]) {
+    for msg in messages.iter_mut() {
+        if let Some(ref mut content) = msg.content {
+            truncate_utf8_with_notice(content, MAX_SUBAGENT_RAW_MSG_BYTES);
+            content.shrink_to_fit();
+        }
+        if let Some(ref mut thinking) = msg.thinking {
+            truncate_utf8_with_notice(thinking, MAX_SUBAGENT_RAW_MSG_BYTES);
+            thinking.shrink_to_fit();
+        }
+    }
+    let mut total_bytes: usize = messages.iter().map(OllamaMessage::approx_bytes).sum();
+    if total_bytes <= MAX_SUBAGENT_RAW_TOTAL_BYTES {
+        return;
+    }
+    // Preserve index 0 (system prompt) and newest messages when trimming to fit budget.
+    for msg in messages.iter_mut().skip(1) {
+        if total_bytes <= MAX_SUBAGENT_RAW_TOTAL_BYTES {
+            break;
+        }
+        let before = msg.approx_bytes();
+        if let Some(ref mut thinking) = msg.thinking {
+            thinking.clear();
+            thinking.shrink_to_fit();
+        }
+        if let Some(ref mut content) = msg.content
+            && content.len() > RAW_MSG_BUDGET_PLACEHOLDER.len()
+        {
+            content.clear();
+            content.push_str(RAW_MSG_BUDGET_PLACEHOLDER);
+            content.shrink_to_fit();
+        }
+        let after = msg.approx_bytes();
+        total_bytes = total_bytes.saturating_sub(before.saturating_sub(after));
+    }
 }
 
 fn run_single_subagent(
@@ -370,7 +431,8 @@ fn run_single_subagent(
         AiStatus::Running => "Done".to_string(),
     };
     set_status(final_status_text, None);
-    let raw_messages = agent_ctx.messages;
+    let mut raw_messages = agent_ctx.messages;
+    cap_raw_messages(&mut raw_messages);
     let _ = tx.send(AiEvent::SubagentFinished {
         job_id,
         sub_id,
@@ -414,5 +476,26 @@ mod tests {
         assert!(
             joined.contains("[Subagent: Para P5 | Status: FAILED]\n[FAILED: Timeout after 300s]")
         );
+    }
+
+    #[test]
+    fn cap_raw_messages_truncates_oversized_bodies_and_enforces_total_budget() {
+        let mut msgs = vec![OllamaMessage::with_role_and_content("system", "sys")];
+        for i in 0..16 {
+            let mut big = "é".repeat(MAX_SUBAGENT_RAW_MSG_BYTES);
+            big.push_str(&format!("-{i}"));
+            msgs.push(OllamaMessage::tool_result(format!("call_{i}"), big));
+        }
+        cap_raw_messages(&mut msgs);
+
+        assert_eq!(msgs[0].content.as_deref(), Some("sys"));
+        assert!(msgs.iter().all(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|c| c.len() <= MAX_SUBAGENT_RAW_MSG_BYTES + 64)
+        }));
+        let total: usize = msgs.iter().map(OllamaMessage::approx_bytes).sum();
+        assert!(total <= MAX_SUBAGENT_RAW_TOTAL_BYTES);
+        assert_eq!(msgs[1].content.as_deref(), Some(RAW_MSG_BUDGET_PLACEHOLDER));
     }
 }

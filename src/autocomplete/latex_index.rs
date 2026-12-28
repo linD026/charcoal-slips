@@ -12,7 +12,36 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
+
+/// Cap on raw modified `.tex` content buffered between Pass 1 and Pass 2 during workspace scan.
+const MAX_PASS2_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+
+/// Compact file metadata used to distinguish untouched vs. modified files across rescans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStatus {
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+}
+
+impl FileStatus {
+    /// Captures `(len, modified)` via `stat` without reading file contents.
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+/// Snapshot of compact file statuses and parsed per-file symbols reused by incremental rescans.
+#[derive(Clone, Debug, Default)]
+pub struct PrevScanSnapshot {
+    pub file_statuses: HashMap<PathBuf, FileStatus>,
+    pub per_file: HashMap<PathBuf, FileSymbolData>,
+    pub indexed_macros: HashSet<String>,
+}
 
 /// Category of an indexed LaTeX symbol token inside an editor buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -256,6 +285,9 @@ fn collect_macro_calls_in_file(
 pub struct LatexWorkspaceIndex {
     pub working_dir: PathBuf,
     pub per_file: HashMap<PathBuf, FileSymbolData>,
+    pub file_statuses: HashMap<PathBuf, FileStatus>,
+    /// Macro names whose call sites are fully indexed across all `per_file` entries.
+    pub indexed_macros: HashSet<String>,
     pub labels: HashMap<String, LabelDef>,
     pub macros: HashMap<String, MacroDef>,
     pub acronyms: HashMap<String, AcronymDef>,
@@ -265,9 +297,19 @@ pub struct LatexWorkspaceIndex {
 
 /// Parses `.tex` files fully; for `.sty`/`.cls` only extracts custom macro/acronym definitions.
 impl LatexWorkspaceIndex {
+    /// Captures compact statuses and parsed per-file data so a background rescan can skip
+    /// re-reading untouched files from disk.
+    pub fn scan_snapshot(&self) -> PrevScanSnapshot {
+        PrevScanSnapshot {
+            file_statuses: self.file_statuses.clone(),
+            per_file: self.per_file.clone(),
+            indexed_macros: self.indexed_macros.clone(),
+        }
+    }
+
     /// Scans all workspace `.tex`, `.sty`, and `.cls` files (safe to run on a background thread).
     pub fn scan_workspace(working_dir: &Path) -> Self {
-        Self::scan_workspace_with_seed(working_dir, &HashSet::new()).0
+        Self::scan_workspace_incremental(working_dir, &HashSet::new(), None).0
     }
 
     /// Scans all workspace `.tex`, `.sty`, and `.cls` files while seeding Pass 1 usage collection
@@ -280,21 +322,53 @@ impl LatexWorkspaceIndex {
         working_dir: &Path,
         seeded_macros: &HashSet<String>,
     ) -> (Self, ScanStats) {
+        Self::scan_workspace_incremental(working_dir, seeded_macros, None)
+    }
+
+    /// Scans workspace files incrementally using compact [`FileStatus`] entries from `prev`.
+    ///
+    /// Untouched files reuse `prev.per_file` without re-reading disk contents in Pass 1; modified
+    /// `.tex` files buffer raw contents only up to `MAX_PASS2_BUFFER_BYTES` and overflow paths
+    /// (plus untouched files needing newly added macros) stream one file at a time in Pass 2.
+    pub fn scan_workspace_incremental(
+        working_dir: &Path,
+        seeded_macros: &HashSet<String>,
+        prev: Option<&PrevScanSnapshot>,
+    ) -> (Self, ScanStats) {
         let mut index = Self {
             working_dir: working_dir.to_path_buf(),
             ..Self::default()
         };
         let mut stats = ScanStats::default();
-        let mut tex_contents: Vec<(PathBuf, String)> = Vec::new();
+        let mut modified_tex_buffered: Vec<(PathBuf, String)> = Vec::new();
+        let mut modified_tex_reread: Vec<PathBuf> = Vec::new();
+        let mut untouched_tex_paths: Vec<PathBuf> = Vec::new();
+        let mut untouched_set: HashSet<PathBuf> = HashSet::new();
+        let mut buffered_bytes = 0usize;
         let mut dirty_token_files: HashSet<PathBuf> = HashSet::new();
         let has_seed = !seeded_macros.is_empty();
 
         let t_pass1 = Instant::now();
         for path in collect_workspace_files(working_dir, Some(&["tex", "sty", "cls"]), &[]) {
+            let is_tex = is_tex_path(&path);
+            let status = FileStatus::from_path(&path);
+            if let Some(prev_snap) = prev
+                && let Some(st) = status
+                && prev_snap.file_statuses.get(&path) == Some(&st)
+                && let Some(prev_data) = prev_snap.per_file.get(&path)
+            {
+                index.file_statuses.insert(path.clone(), st);
+                index.per_file.insert(path.clone(), prev_data.clone());
+                untouched_set.insert(path.clone());
+                if is_tex {
+                    untouched_tex_paths.push(path);
+                }
+                continue;
+            }
+
             let Ok(content) = fs::read_to_string(&path) else {
                 continue;
             };
-            let is_tex = is_tex_path(&path);
             let mut data = parse_single_tex_file(&path, &content);
             if is_tex
                 && has_seed
@@ -304,9 +378,18 @@ impl LatexWorkspaceIndex {
             {
                 dirty_token_files.insert(path.clone());
             }
+            if let Some(st) = status {
+                index.file_statuses.insert(path.clone(), st);
+            }
             index.per_file.insert(path.clone(), data);
             if is_tex {
-                tex_contents.push((path, content));
+                let len = content.len();
+                if buffered_bytes.saturating_add(len) <= MAX_PASS2_BUFFER_BYTES {
+                    buffered_bytes = buffered_bytes.saturating_add(len);
+                    modified_tex_buffered.push((path, content));
+                } else {
+                    modified_tex_reread.push(path);
+                }
             }
         }
         stats.pass1_ms = t_pass1.elapsed().as_millis();
@@ -316,49 +399,114 @@ impl LatexWorkspaceIndex {
             .values()
             .flat_map(|d| d.macros.iter().map(|m| m.name.clone()))
             .collect();
-        // Keep `new_macros` strictly disjoint from `seeded_macros` so Pass 2 never double-counts.
-        let new_macros: HashSet<&str> = defined_macros
+        // Keep `new_for_modified` strictly disjoint from `seeded_macros` so Pass 2 never double-counts.
+        let new_for_modified: HashSet<&str> = defined_macros
             .iter()
             .map(String::as_str)
             .filter(|name| !seeded_macros.contains(*name))
             .collect();
-        let removed_macros: HashSet<&str> = seeded_macros
+        let new_for_untouched: HashSet<&str> = prev
+            .map(|p| {
+                defined_macros
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| !p.indexed_macros.contains(*name))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let removed_for_modified: HashSet<&str> = seeded_macros
             .iter()
             .map(String::as_str)
             .filter(|name| !defined_macros.contains(*name))
             .collect();
-        stats.new_macro_count = new_macros.len();
-        stats.removed_macro_count = removed_macros.len();
+        let removed_for_untouched: HashSet<&str> = prev
+            .map(|p| {
+                p.indexed_macros
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| !defined_macros.contains(*name))
+                    .collect()
+            })
+            .unwrap_or_default();
+        stats.new_macro_count = if untouched_set.is_empty() {
+            new_for_modified.len()
+        } else {
+            new_for_modified.union(&new_for_untouched).count()
+        };
+        stats.removed_macro_count = if untouched_set.is_empty() {
+            removed_for_modified.len()
+        } else {
+            removed_for_modified.union(&removed_for_untouched).count()
+        };
 
-        if !new_macros.is_empty() && !tex_contents.is_empty() {
+        let need_mod_pass2 = !new_for_modified.is_empty()
+            && (!modified_tex_buffered.is_empty() || !modified_tex_reread.is_empty());
+        let need_untouched_pass2 = !new_for_untouched.is_empty() && !untouched_tex_paths.is_empty();
+        if need_mod_pass2 || need_untouched_pass2 {
             let t_pass2 = Instant::now();
-            for (path, content) in &tex_contents {
-                if let Some(pdata) = index.per_file.get_mut(path)
-                    && collect_macro_calls_in_file(path, content, pdata, |name| {
-                        new_macros.contains(name)
-                    }) > 0
-                {
-                    dirty_token_files.insert(path.clone());
+            if need_mod_pass2 {
+                for (path, content) in &modified_tex_buffered {
+                    if let Some(pdata) = index.per_file.get_mut(path)
+                        && collect_macro_calls_in_file(path, content, pdata, |name| {
+                            new_for_modified.contains(name)
+                        }) > 0
+                    {
+                        dirty_token_files.insert(path.clone());
+                    }
+                }
+                drop(modified_tex_buffered);
+                for path in &modified_tex_reread {
+                    if let Ok(content) = fs::read_to_string(path)
+                        && let Some(pdata) = index.per_file.get_mut(path)
+                        && collect_macro_calls_in_file(path, &content, pdata, |name| {
+                            new_for_modified.contains(name)
+                        }) > 0
+                    {
+                        dirty_token_files.insert(path.clone());
+                    }
+                }
+            } else {
+                drop(modified_tex_buffered);
+            }
+            if need_untouched_pass2 {
+                for path in &untouched_tex_paths {
+                    if let Ok(content) = fs::read_to_string(path)
+                        && let Some(pdata) = index.per_file.get_mut(path)
+                        && collect_macro_calls_in_file(path, &content, pdata, |name| {
+                            new_for_untouched.contains(name)
+                        }) > 0
+                    {
+                        dirty_token_files.insert(path.clone());
+                    }
                 }
             }
             stats.pass2_ms = t_pass2.elapsed().as_millis();
         } else {
+            drop(modified_tex_buffered);
             stats.pass2_skipped = true;
         }
 
-        if !removed_macros.is_empty() {
+        if !removed_for_modified.is_empty() || !removed_for_untouched.is_empty() {
             for (path, pdata) in &mut index.per_file {
+                let removed = if untouched_set.contains(path) {
+                    &removed_for_untouched
+                } else {
+                    &removed_for_modified
+                };
+                if removed.is_empty() {
+                    continue;
+                }
                 let prev_len = pdata.tokens.len();
                 pdata.ref_counts.retain(|(kind, name), _| {
-                    !(*kind == SymbolKind::Macro && removed_macros.contains(name.as_str()))
+                    !(*kind == SymbolKind::Macro && removed.contains(name.as_str()))
                 });
                 pdata.ref_locations.retain(|(kind, name), _| {
-                    !(*kind == SymbolKind::Macro && removed_macros.contains(name.as_str()))
+                    !(*kind == SymbolKind::Macro && removed.contains(name.as_str()))
                 });
                 pdata.tokens.retain(|t| {
                     !(t.kind == SymbolKind::Macro
                         && !t.is_definition
-                        && removed_macros.contains(t.key.as_str()))
+                        && removed.contains(t.key.as_str()))
                 });
                 if pdata.tokens.len() != prev_len {
                     dirty_token_files.insert(path.clone());
@@ -371,6 +519,7 @@ impl LatexWorkspaceIndex {
                 pdata.finalize_tokens();
             }
         }
+        index.indexed_macros = defined_macros;
         index.rebuild_lookups();
 
         (index, stats)
@@ -422,6 +571,8 @@ impl LatexWorkspaceIndex {
                 data.finalize_tokens();
             }
         }
+        // Invalidate cached disk status so the next background scan re-reads `file` from disk.
+        self.file_statuses.remove(file);
         self.per_file.insert(file.to_path_buf(), data);
         self.rebuild_lookups();
 
@@ -1554,5 +1705,36 @@ As shown in \ref{fig:overview}, latency improves.
         assert!(idx.reindex_single_file(&main_tex, base));
         assert!(!idx.macros.contains_key("extra"));
         assert_eq!(idx.ref_count(SymbolKind::Macro, "sys"), 1);
+    }
+
+    #[test]
+    fn incremental_scan_reuses_untouched_status_and_handles_new_and_removed_macros() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let defs = tmp.path().join("defs.tex");
+        let body = tmp.path().join("body.tex");
+        fs::write(&defs, "\\newcommand{\\foo}{Foo}\n").unwrap();
+        fs::write(&body, "Use \\foo here.\n").unwrap();
+
+        let (first, _) =
+            LatexWorkspaceIndex::scan_workspace_incremental(tmp.path(), &HashSet::new(), None);
+        assert_eq!(first.ref_count(SymbolKind::Macro, "foo"), 1);
+        assert_eq!(first.file_statuses.len(), 2);
+
+        // Add a brand-new macro only in `defs.tex` while `body.tex` remains untouched on disk
+        // (even though `body.tex` already contains `\bar` — Pass 2 must still pick it up).
+        let body_text = "Use \\foo and \\bar here.\n";
+        fs::write(&body, body_text).unwrap();
+        let (mid, _) =
+            LatexWorkspaceIndex::scan_workspace_incremental(tmp.path(), &HashSet::new(), None);
+        let snap = mid.scan_snapshot();
+        fs::write(&defs, "\\newcommand{\\bar}{Bar}\n").unwrap();
+        let (after, stats) = LatexWorkspaceIndex::scan_workspace_incremental(
+            tmp.path(),
+            &HashSet::new(),
+            Some(&snap),
+        );
+        assert!(!stats.pass2_skipped);
+        assert_eq!(after.ref_count(SymbolKind::Macro, "foo"), 0);
+        assert_eq!(after.ref_count(SymbolKind::Macro, "bar"), 1);
     }
 }

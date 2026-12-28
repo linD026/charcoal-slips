@@ -575,6 +575,29 @@ impl ChatState {
         true
     }
 
+    /// Collects temporary `egui::Context` expand-toggle IDs associated with current chat entries
+    /// so callers can remove them cleanly when clearing the timeline.
+    pub fn collect_ui_toggle_ids(&self) -> Vec<eframe::egui::Id> {
+        let mut ids = Vec::new();
+        for entry in &self.entries {
+            for sub in &entry.subagents {
+                ids.push(eframe::egui::Id::new((
+                    "ai_subagent_expanded",
+                    entry.job_id,
+                    sub.id,
+                )));
+            }
+            for turn in &entry.turns {
+                ids.push(eframe::egui::Id::new((
+                    "ai_live_think_expanded",
+                    entry.job_id,
+                    turn.turn,
+                )));
+            }
+        }
+        ids
+    }
+
     /// Clears both UI entries and PMM conversation memory.
     pub fn clear_all(&mut self) {
         self.entries.clear();

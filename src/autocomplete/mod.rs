@@ -179,14 +179,19 @@ impl WorkspaceIntelState {
             .filter_map(|k| k.strip_prefix('\\'))
             .map(str::to_owned)
             .collect();
+        let prev_snapshot =
+            (!self.latex_index.file_statuses.is_empty()).then(|| self.latex_index.scan_snapshot());
         let (tx, rx) = channel();
         self.rx_scan = Some(rx);
         let ctx_clone = ctx.clone();
 
         thread::spawn(move || {
             let bib_index = BibIndex::scan_workspace(&working_dir, &bib_dir);
-            let (latex_index, _stats) =
-                LatexWorkspaceIndex::scan_workspace_with_seed(&working_dir, &seeded_macros);
+            let (latex_index, _stats) = LatexWorkspaceIndex::scan_workspace_incremental(
+                &working_dir,
+                &seeded_macros,
+                prev_snapshot.as_ref(),
+            );
 
             let bib_keys = build_cached_keys(bib_index.entries.keys());
             let label_keys = build_cached_keys(latex_index.labels.keys());

@@ -590,7 +590,7 @@ impl CCslipsApp {
                             )
                             .clicked()
                         {
-                            self.chat.clear_all();
+                            self.clear_chat_with_ui_flags(ui.ctx());
                             self.append_log(
                                 "[AI] Cleared chat timeline and session PMM memory",
                             );
@@ -603,7 +603,7 @@ impl CCslipsApp {
                             )
                             .clicked()
                         {
-                            self.clear_pmm_db_logged(false);
+                            self.clear_pmm_db_logged(ui.ctx(), false);
                             ui.close_menu();
                         }
                         ui.separator();
@@ -614,7 +614,7 @@ impl CCslipsApp {
                             )
                             .clicked()
                         {
-                            self.clear_pmm_db_logged(true);
+                            self.clear_pmm_db_logged(ui.ctx(), true);
                             ui.close_menu();
                         }
                     })
@@ -678,10 +678,21 @@ impl CCslipsApp {
         send_clicked
     }
 
+    /// Clears chat timeline, PMM memory, and temporary `egui::Context` expand-toggle flags.
+    fn clear_chat_with_ui_flags(&mut self, ctx: &egui::Context) {
+        let ids = self.chat.collect_ui_toggle_ids();
+        self.chat.clear_all();
+        ctx.data_mut(|d| {
+            for id in ids {
+                d.remove_temp::<bool>(id);
+            }
+        });
+    }
+
     /// Deletes saved PMM rows from `.ccslips/ccslips.db`, optionally clearing session chat too.
-    fn clear_pmm_db_logged(&mut self, clear_session: bool) {
+    fn clear_pmm_db_logged(&mut self, ctx: &egui::Context, clear_session: bool) {
         if clear_session {
-            self.chat.clear_all();
+            self.clear_chat_with_ui_flags(ctx);
         }
         match crate::ai::pmm::db::clear_pmm(std::path::Path::new(crate::DB_PATH)) {
             Ok(deleted) if clear_session => self.append_log(&format!(
