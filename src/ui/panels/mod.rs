@@ -145,6 +145,11 @@ pub fn render_collapsible_side_panel(
                         });
                     }
                     PanelSide::Right => {
+                        if concentric_frame && citadel.is_some() {
+                            // Clear the 45° top-left chamfered corner (15.2px cut in Bastion Dark)
+                            // so `[>]`, tabs, and `[+]` never overlap the outer bevel.
+                            ui.add_space(8.0);
+                        }
                         if ui
                             .small_button(">")
                             .on_hover_text("Collapse panel")
