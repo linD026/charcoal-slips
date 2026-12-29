@@ -13,21 +13,28 @@ You can customize themes, build commands, autocomplete templates, and AI endpoin
 To build `ccslips`, use the following commands:
 
 ```
+# Ubuntu
 $ sudo apt update
-$ sudo apt install -y \
-    build-essential \
-    pkg-config \
-    libssl-dev \
-    libsqlite3-dev \
-    zlib1g-dev \
-    libx11-dev \
-    libxcb-render0-dev \
-    libxcb-shape0-dev \
-    libxcb-xfixes0-dev \
-    libxkbcommon-dev \
+$ sudo apt install -y   \
+    build-essential     \
+    pkg-config          \
+    libssl-dev          \
+    libsqlite3-dev      \
+    zlib1g-dev          \
+    libx11-dev          \
+    libxcb-render0-dev  \
+    libxcb-shape0-dev   \
+    libxcb-xfixes0-dev  \
+    libxkbcommon-dev    \
     libgtk-3-dev
 
-$ cargo build --release
+# MacOS
+$ xcode-select --install
+$ brew install pkg-config sqlite
+  
+
+# Build
+$ make build                # or use: cargo build --release
 $ ln -s ./target/release/ccslips <your-location>
 ```
 
