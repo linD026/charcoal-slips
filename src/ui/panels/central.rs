@@ -296,12 +296,12 @@ impl CCslipsApp {
                 let _g = crate::perf_scope!("editor.overlays");
                 self.render_highlight_matches(ui, &output);
                 self.render_bracket_matches(ui, &output);
-                self.render_editor_intelligence_overlays(ui, &output);
+                self.render_editor_intelligence_overlays_on(ui, &output, editor_id, None);
             }
             {
                 let _g = crate::perf_scope!("editor.autocomplete");
-                self.update_autocomplete_state(&output, autocomplete_handled);
-                self.draw_autocomplete_popup(ui, &output);
+                self.update_autocomplete_state_on(&output, autocomplete_handled, editor_id, None);
+                self.draw_autocomplete_popup_on(ui, &output, editor_id, None);
             }
 
             if self.apply_pending_jump(ctx, editor_id) {

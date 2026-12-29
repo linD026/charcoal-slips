@@ -27,6 +27,7 @@ pub enum HoverCardBody {
 /// Persistent hover-card state updated strictly from the hovered editor character.
 #[derive(Clone, Debug)]
 pub struct HoverCardState {
+    pub owner_editor_id: Option<egui::Id>,
     pub kind: SymbolKind,
     pub is_definition: bool,
     pub keys: Vec<String>,
@@ -38,26 +39,43 @@ pub struct HoverCardState {
 
 impl CCslipsApp {
     /// Renders non-interactive hover preview cards for definitions (`N refs` usages)
-    /// and references (`\ref`, `\cite`, `\macro`, `\gls`, `\input` -> source preview).
-    pub fn render_editor_intelligence_overlays(
+    /// and references (`\ref`, `\cite`, `\macro`, `\gls`, `\input` -> source preview)
+    /// for either Central (`None`) or a General Editor tab (`Some(tab_idx)`).
+    pub fn render_editor_intelligence_overlays_on(
         &mut self,
         ui: &mut egui::Ui,
         output: &VirtualEditorOutput,
+        editor_id: egui::Id,
+        general_tab_idx: Option<usize>,
     ) {
-        let Some(current_file) = self.current_file.clone() else {
-            self.hover_card = None;
+        let owns_card = self
+            .hover_card
+            .as_ref()
+            .is_some_and(|c| c.owner_editor_id == Some(editor_id));
+
+        let Some(current_file) = self.file_for(general_tab_idx).map(Path::to_path_buf) else {
+            if owns_card {
+                self.hover_card = None;
+            }
             return;
         };
 
         if self.active_menu.is_some() || output.changed {
-            self.hover_card = None;
+            if owns_card {
+                self.hover_card = None;
+            }
             return;
         }
-        if self.workspace_intel.just_hydrated {
+        if self.workspace_intel.just_hydrated && owns_card {
             self.hover_card = None;
         }
 
-        let text_gen = self.editor.text_generation();
+        let Some(text_gen) = self
+            .editor_for(general_tab_idx)
+            .map(|ed| ed.text_generation())
+        else {
+            return;
+        };
         let pointer_pos = ui.input(|i| i.pointer.hover_pos());
         let mut next_card: Option<HoverCardState> = None;
         let mut changed_card = false;
@@ -67,12 +85,15 @@ impl CCslipsApp {
             && let Some(pos) = pointer_pos
         {
             if let Some(prev) = &self.hover_card
+                && prev.owner_editor_id == Some(editor_id)
                 && prev.source_char_idx == Some(char_idx)
                 && prev.text_generation == text_gen
                 && self.workspace_intel.hydrated
             {
                 next_card = Some(prev.clone());
-            } else if let Some(target) = self.resolve_editor_target_at_char(char_idx, false) {
+            } else if let Some(target) =
+                self.resolve_editor_target_at_char_on(general_tab_idx, char_idx, false)
+            {
                 let show_card = if target.is_definition {
                     matches!(target.kind, SymbolKind::Label | SymbolKind::Macro)
                 } else {
@@ -80,6 +101,7 @@ impl CCslipsApp {
                 };
                 if show_card {
                     if let Some(prev) = &self.hover_card
+                        && prev.owner_editor_id == Some(editor_id)
                         && prev.text_generation == text_gen
                         && prev.kind == target.kind
                         && prev.is_definition == target.is_definition
@@ -120,6 +142,7 @@ impl CCslipsApp {
                         };
                         changed_card = true;
                         next_card = Some(HoverCardState {
+                            owner_editor_id: Some(editor_id),
                             kind: target.kind,
                             is_definition: target.is_definition,
                             keys: target.keys,
@@ -133,15 +156,22 @@ impl CCslipsApp {
             }
         }
 
-        if next_card.is_none() && self.hover_card.is_some() {
+        if next_card.is_some() {
+            self.hover_card = next_card;
+        } else if owns_card {
+            self.hover_card = None;
             changed_card = true;
         }
-        self.hover_card = next_card;
         if changed_card {
             ui.ctx().request_repaint();
         }
 
-        let Some(card) = self.hover_card.clone() else {
+        let Some(card) = self
+            .hover_card
+            .as_ref()
+            .filter(|c| c.owner_editor_id == Some(editor_id))
+            .cloned()
+        else {
             return;
         };
 
@@ -341,9 +371,19 @@ impl CCslipsApp {
         char_idx: usize,
         inclusive_end: bool,
     ) -> Option<crate::autocomplete::latex_index::HoverTarget> {
-        let line_idx = self.editor.char_to_line(char_idx);
-        let col = char_idx.saturating_sub(self.editor.line_to_char(line_idx));
-        let line_text = self.editor.line_str_trimmed(line_idx);
+        self.resolve_editor_target_at_char_on(None, char_idx, inclusive_end)
+    }
+
+    pub(crate) fn resolve_editor_target_at_char_on(
+        &self,
+        general_tab_idx: Option<usize>,
+        char_idx: usize,
+        inclusive_end: bool,
+    ) -> Option<crate::autocomplete::latex_index::HoverTarget> {
+        let editor = self.editor_for(general_tab_idx)?;
+        let line_idx = editor.char_to_line(char_idx);
+        let col = char_idx.saturating_sub(editor.line_to_char(line_idx));
+        let line_text = editor.line_str_trimmed(line_idx);
         if let Some(hit) =
             self.workspace_intel
                 .latex_index
@@ -354,14 +394,13 @@ impl CCslipsApp {
 
         // Multi-line fallback: join up to 5 lines around `line_idx` into a single slice.
         let win_start = line_idx.saturating_sub(2);
-        let win_end = (line_idx + 2).min(self.editor.line_count().saturating_sub(1));
+        let win_end = (line_idx + 2).min(editor.line_count().saturating_sub(1));
         if win_start == win_end {
             return None;
         }
-        let start_char = self.editor.line_to_char(win_start);
-        let end_char =
-            self.editor.line_to_char(win_end) + self.editor.line_len_chars_trimmed(win_end);
-        let window_text = self.editor.slice_chars_string(start_char, end_char);
+        let start_char = editor.line_to_char(win_start);
+        let end_char = editor.line_to_char(win_end) + editor.line_len_chars_trimmed(win_end);
+        let window_text = editor.slice_chars_string(start_char, end_char);
         // Blank `% ...` comments per line with spaces so character indices (`flat_col`) stay aligned.
         let mut flat_line = String::with_capacity(window_text.len());
         for (idx, line) in window_text.split('\n').enumerate() {

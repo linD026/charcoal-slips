@@ -71,6 +71,7 @@ pub struct CompletionItem {
 /// Active autocomplete dropdown state with scroll-tracking for keyboard navigation.
 #[derive(Clone, Debug)]
 pub struct CompletionMenuState {
+    pub owner_editor_id: Option<egui::Id>,
     pub prefix: String,
     pub items: Vec<CompletionItem>,
     pub selected_idx: usize,
@@ -646,11 +647,74 @@ impl CCslipsApp {
         }
     }
 
+    pub(crate) fn editor_for(
+        &self,
+        general_tab_idx: Option<usize>,
+    ) -> Option<&crate::editor::VirtualCodeEditor> {
+        match general_tab_idx {
+            None => Some(&self.editor),
+            Some(idx) => match self.general_panel.tabs.get(idx) {
+                Some(crate::ui::panels::general::GeneralTabItem::Editor(p)) => Some(&p.editor),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn editor_mut_for(
+        &mut self,
+        general_tab_idx: Option<usize>,
+    ) -> Option<&mut crate::editor::VirtualCodeEditor> {
+        match general_tab_idx {
+            None => Some(&mut self.editor),
+            Some(idx) => match self.general_panel.tabs.get_mut(idx) {
+                Some(crate::ui::panels::general::GeneralTabItem::Editor(p)) => Some(&mut p.editor),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn file_for(&self, general_tab_idx: Option<usize>) -> Option<&Path> {
+        match general_tab_idx {
+            None => self.current_file.as_deref(),
+            Some(idx) => match self.general_panel.tabs.get(idx) {
+                Some(crate::ui::panels::general::GeneralTabItem::Editor(p)) => p.file.as_deref(),
+                _ => None,
+            },
+        }
+    }
+
+    pub(crate) fn set_pending_jump_for(
+        &mut self,
+        general_tab_idx: Option<usize>,
+        jump: (usize, usize),
+    ) {
+        match general_tab_idx {
+            None => self.jump_request = Some(jump),
+            Some(idx) => {
+                if let Some(crate::ui::panels::general::GeneralTabItem::Editor(p)) =
+                    self.general_panel.tabs.get_mut(idx)
+                {
+                    p.pending_jump = Some(jump);
+                }
+            }
+        }
+    }
+
     /// Handles keyboard navigation (`Up`/`Down`/`Tab`/`Enter`/`Ctrl+Enter`/`Esc`) on completions.
     pub fn intercept_autocomplete_navigation(
         &mut self,
         ui: &mut egui::Ui,
         editor_id: egui::Id,
+    ) -> (bool, Option<(usize, usize)>) {
+        self.intercept_autocomplete_navigation_on(ui, editor_id, None)
+    }
+
+    /// Pane-aware keyboard navigation handler for Central (`None`) or General (`Some(tab_idx)`).
+    pub fn intercept_autocomplete_navigation_on(
+        &mut self,
+        ui: &mut egui::Ui,
+        editor_id: egui::Id,
+        general_tab_idx: Option<usize>,
     ) -> (bool, Option<(usize, usize)>) {
         let mut autocomplete_handled = false;
         let mut local_jump_request = None;
@@ -661,6 +725,9 @@ impl CCslipsApp {
 
         let no_alt_shift = ui.input(|i| !i.modifiers.alt && !i.modifiers.shift);
         if let Some(mut menu) = self.active_menu.clone() {
+            if menu.owner_editor_id.is_some() && menu.owner_editor_id != Some(editor_id) {
+                return (false, None);
+            }
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
                 if let Some(item) = menu.items.get(menu.selected_idx)
                     && let Some(loc) = item.go_to_def.clone()
@@ -696,8 +763,12 @@ impl CCslipsApp {
                 let start_char = menu.start_char;
                 let end_char = menu.end_char;
                 self.active_menu = None;
-                local_jump_request =
-                    Some(self.apply_completion_item(&item_insert, start_char, end_char));
+                local_jump_request = Some(self.apply_completion_item_on(
+                    &item_insert,
+                    start_char,
+                    end_char,
+                    general_tab_idx,
+                ));
                 autocomplete_handled = true;
             } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 self.dismissed_prefix = Some(menu.prefix);
@@ -709,11 +780,12 @@ impl CCslipsApp {
         (autocomplete_handled, local_jump_request)
     }
 
-    fn apply_completion_item(
+    fn apply_completion_item_on(
         &mut self,
         insert_raw: &str,
         start_char: usize,
         end_char: usize,
+        general_tab_idx: Option<usize>,
     ) -> (usize, usize) {
         let mut insert_str = insert_raw.to_string();
         let cursor_offset_chars = if let Some(idx) = insert_str.find("$CURSOR$") {
@@ -725,13 +797,14 @@ impl CCslipsApp {
         };
 
         let inserted_chars = insert_str.chars().count();
-        let replace_end = if insert_raw.contains("$CURSOR$") {
-            end_char
-        } else {
-            self.editor.token_end_from(end_char).max(end_char)
-        };
-        self.editor
-            .replace_char_range(start_char, replace_end, &insert_str, true);
+        if let Some(editor) = self.editor_mut_for(general_tab_idx) {
+            let replace_end = if insert_raw.contains("$CURSOR$") {
+                end_char
+            } else {
+                editor.token_end_from(end_char).max(end_char)
+            };
+            editor.replace_char_range(start_char, replace_end, &insert_str, true);
+        }
         let new_char_pos = start_char + inserted_chars.saturating_sub(cursor_offset_chars);
 
         self.active_menu = None;
@@ -739,25 +812,35 @@ impl CCslipsApp {
         (new_char_pos, new_char_pos)
     }
 
-    pub fn update_autocomplete_state(
+    pub fn update_autocomplete_state_on(
         &mut self,
         output: &VirtualEditorOutput,
         autocomplete_handled: bool,
+        editor_id: egui::Id,
+        general_tab_idx: Option<usize>,
     ) {
         let just_hydrated = std::mem::take(&mut self.workspace_intel.just_hydrated);
 
+        let owns_menu = self
+            .active_menu
+            .as_ref()
+            .is_some_and(|m| m.owner_editor_id == Some(editor_id));
+
         if let Some((anchor, head)) = output.cursor_range
             && anchor != head
+            && owns_menu
         {
             self.active_menu = None;
         }
 
         if !output.has_focus {
-            self.active_menu = None;
+            if owns_menu {
+                self.active_menu = None;
+            }
             return;
         }
 
-        let evaluate_autocomplete = self.active_menu.is_some() || output.changed || just_hydrated;
+        let evaluate_autocomplete = owns_menu || output.changed || just_hydrated;
         if !evaluate_autocomplete || autocomplete_handled {
             return;
         }
@@ -769,7 +852,12 @@ impl CCslipsApp {
             return;
         }
 
-        let (_, line_prefix) = self.editor.current_line_prefix(head);
+        let Some((_, line_prefix)) = self
+            .editor_for(general_tab_idx)
+            .map(|ed| ed.current_line_prefix(head))
+        else {
+            return;
+        };
         let context = detect_context(&line_prefix);
 
         let current_prefix = match &context {
@@ -781,6 +869,7 @@ impl CCslipsApp {
         };
 
         if !just_hydrated
+            && owns_menu
             && let Some(menu) = &self.active_menu
             && menu.prefix == current_prefix
             && menu.end_char == head
@@ -1057,6 +1146,9 @@ impl CCslipsApp {
                 self.dismissed_prefix = None;
             }
         }
+        if let Some(menu) = &mut self.active_menu {
+            menu.owner_editor_id = Some(editor_id);
+        }
     }
 
     fn set_completion_menu(&mut self, prefix: String, items: Vec<CompletionItem>, end_char: usize) {
@@ -1065,6 +1157,7 @@ impl CCslipsApp {
         } else {
             let prefix_chars = prefix.chars().count();
             self.active_menu = Some(CompletionMenuState {
+                owner_editor_id: None,
                 prefix,
                 items,
                 selected_idx: 0,
@@ -1078,10 +1171,19 @@ impl CCslipsApp {
     /// Renders a two-column autocomplete popout:
     /// - Left column: scrollable compact label rows.
     /// - Right column: structured detail card for the selected item plus `Ctrl+Enter: Go to def`.
-    pub fn draw_autocomplete_popup(&mut self, ui: &mut egui::Ui, output: &VirtualEditorOutput) {
+    pub fn draw_autocomplete_popup_on(
+        &mut self,
+        ui: &mut egui::Ui,
+        output: &VirtualEditorOutput,
+        editor_id: egui::Id,
+        general_tab_idx: Option<usize>,
+    ) {
         let Some(menu) = &mut self.active_menu else {
             return;
         };
+        if menu.owner_editor_id.is_some() && menu.owner_editor_id != Some(editor_id) {
+            return;
+        }
         let Some(caret_pos) = output.caret_screen_pos else {
             return;
         };
@@ -1145,8 +1247,9 @@ impl CCslipsApp {
             self.dismissed_prefix = None;
             self.jump_to_symbol_location(&loc, ui.ctx());
         } else if let Some(insert_raw) = clicked_insert {
-            let jump = self.apply_completion_item(&insert_raw, start_char, end_char);
-            self.jump_request = Some(jump);
+            let jump =
+                self.apply_completion_item_on(&insert_raw, start_char, end_char, general_tab_idx);
+            self.set_pending_jump_for(general_tab_idx, jump);
         }
     }
 }

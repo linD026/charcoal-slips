@@ -1384,6 +1384,12 @@ impl CCslipsApp {
             DeletedNoticeAction::None => {}
         }
 
+        let editor_id = match self.general_panel.tabs.get(tab_idx) {
+            Some(GeneralTabItem::Editor(pane)) => pane.editor_id(),
+            _ => return,
+        };
+        let (autocomplete_handled, local_jump_request) =
+            self.intercept_autocomplete_navigation_on(ui, editor_id, Some(tab_idx));
         // Split-borrow `self.config` immutably and `self.general_panel` mutably so we never
         // clone `ThemeConfig` or `label_cmds` per frame.
         let active_theme = self.config.ui.active_theme();
@@ -1391,7 +1397,9 @@ impl CCslipsApp {
         let Some(GeneralTabItem::Editor(pane)) = self.general_panel.tabs.get_mut(tab_idx) else {
             return;
         };
-        let editor_id = pane.editor_id();
+        if let Some(jump) = local_jump_request {
+            pane.pending_jump = Some(jump);
+        }
         let conflict_jump = render_conflict_bottom_bar(
             ui,
             egui::Id::new(("general_conflict_bar", pane.id)),
@@ -1565,7 +1573,7 @@ impl CCslipsApp {
             &frame_res.output,
         );
 
-        if frame_res.output.changed {
+        if frame_res.output.changed || autocomplete_handled {
             changed_for_search = true;
             self.frame_was_edit = true;
             if !frame_res.output.was_undo_or_redo {
@@ -1583,6 +1591,16 @@ impl CCslipsApp {
             &frame_res.output,
         );
         render_bracket_matches_for(ui, &mut pane.editor, bracket_color, &frame_res.output);
+
+        let editor_output = frame_res.output;
+        self.render_editor_intelligence_overlays_on(ui, &editor_output, editor_id, Some(tab_idx));
+        self.update_autocomplete_state_on(
+            &editor_output,
+            autocomplete_handled,
+            editor_id,
+            Some(tab_idx),
+        );
+        self.draw_autocomplete_popup_on(ui, &editor_output, editor_id, Some(tab_idx));
 
         if let Some(msg) = vc_log.or(alt_log) {
             self.append_log(msg);
