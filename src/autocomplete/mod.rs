@@ -275,8 +275,11 @@ impl WorkspaceIntelState {
             path.to_path_buf()
         } else {
             let rel_match = crate::fileops::workspace::relative_workspace_path(working_dir, path);
+            let joined_rel = working_dir.join(&rel_match);
             if self.latex_index.per_file.contains_key(&rel_match) {
                 rel_match
+            } else if self.latex_index.per_file.contains_key(&joined_rel) {
+                joined_rel
             } else {
                 fs::canonicalize(path)
                     .ok()
@@ -652,6 +655,11 @@ impl CCslipsApp {
         let mut autocomplete_handled = false;
         let mut local_jump_request = None;
 
+        if !ui.ctx().memory(|m| m.has_focus(editor_id)) {
+            return (false, None);
+        }
+
+        let no_alt_shift = ui.input(|i| !i.modifiers.alt && !i.modifiers.shift);
         if let Some(mut menu) = self.active_menu.clone() {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) {
                 if let Some(item) = menu.items.get(menu.selected_idx)
@@ -662,12 +670,16 @@ impl CCslipsApp {
                     self.jump_to_symbol_location(&loc, ui.ctx());
                     return (true, None);
                 }
-            } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
+            } else if no_alt_shift
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown))
+            {
                 menu.selected_idx = (menu.selected_idx + 1) % menu.items.len();
                 menu.scroll_to_selected = true;
                 self.active_menu = Some(menu);
                 autocomplete_handled = true;
-            } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
+            } else if no_alt_shift
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp))
+            {
                 menu.selected_idx = if menu.selected_idx == 0 {
                     menu.items.len() - 1
                 } else {
@@ -676,8 +688,9 @@ impl CCslipsApp {
                 menu.scroll_to_selected = true;
                 self.active_menu = Some(menu);
                 autocomplete_handled = true;
-            } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
-                || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            } else if no_alt_shift
+                && (ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)))
             {
                 let item_insert = menu.items[menu.selected_idx].insert.clone();
                 let start_char = menu.start_char;
@@ -739,8 +752,13 @@ impl CCslipsApp {
             self.active_menu = None;
         }
 
+        if !output.has_focus {
+            self.active_menu = None;
+            return;
+        }
+
         let evaluate_autocomplete = self.active_menu.is_some() || output.changed || just_hydrated;
-        if !(evaluate_autocomplete && output.has_focus && !autocomplete_handled) {
+        if !evaluate_autocomplete || autocomplete_handled {
             return;
         }
 

@@ -201,14 +201,12 @@ fn find_matching_entry_end(content: &str, open_idx: usize, close: u8) -> Option<
         }
         if b == b'"' && depth == 1 {
             in_quotes = !in_quotes;
-        } else if !in_quotes {
-            if b == open {
-                depth += 1;
-            } else if b == close {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
+        } else if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 && !in_quotes {
+                return Some(i);
             }
         }
         i += 1;

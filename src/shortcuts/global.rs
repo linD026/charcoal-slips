@@ -15,7 +15,8 @@ impl CCslipsApp {
     ) {
         match action {
             AppAction::SaveFile => {
-                if self.general_panel.focused_editor == FocusedEditor::General
+                if self.config.ui.show_general_panel
+                    && self.general_panel.focused_editor == FocusedEditor::General
                     && let Some(tab_idx) = self.general_panel.active_editor_tab_idx()
                 {
                     self.save_general_editor_at(tab_idx);
@@ -34,7 +35,7 @@ impl CCslipsApp {
                 self.reload_active_pdf(ctx);
             }
             AppAction::CloseWindowOrFile => {
-                if self.general_panel.focus_on_general_panel {
+                if self.config.ui.show_general_panel && self.general_panel.focus_on_general_panel {
                     if self.general_panel.tabs.is_empty() {
                         // Pressing Ctrl+W again on an empty General Panel collapses it back to Central.
                         self.config.ui.show_general_panel = false;
@@ -47,7 +48,8 @@ impl CCslipsApp {
                         let active = self.general_panel.active_idx;
                         self.close_general_tab(active);
                     }
-                } else if self.general_panel.focused_editor == FocusedEditor::General
+                } else if self.config.ui.show_general_panel
+                    && self.general_panel.focused_editor == FocusedEditor::General
                     && let Some(tab_idx) = self.general_panel.active_editor_tab_idx()
                 {
                     self.close_general_tab(tab_idx);

@@ -237,7 +237,10 @@ impl CCslipsApp {
                     .spacing([8.0, 4.0])
                     .show(ui, |ui| {
                         for (idx, r) in refs.iter().enumerate() {
-                            let rel = r.file.strip_prefix(working_dir).unwrap_or(&r.file);
+                            let rel = crate::fileops::workspace::relative_workspace_path(
+                                working_dir,
+                                &r.file,
+                            );
                             ui.weak(format!("{}.", idx + 1));
                             ui.colored_label(
                                 accent,

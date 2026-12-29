@@ -30,9 +30,22 @@ impl CCslipsApp {
         editor_id: egui::Id,
     ) {
         // Let active modals, autocomplete menus, or vertical edit mode handle Escape first.
+        let general_vertical_active = self.config.ui.show_general_panel
+            && self
+                .general_panel
+                .active_editor_tab_idx()
+                .and_then(|idx| self.general_panel.tabs.get(idx))
+                .is_some_and(|tab| {
+                    matches!(
+                        tab,
+                        crate::ui::panels::general::GeneralTabItem::Editor(p)
+                            if p.vertical_cursor.is_some()
+                    )
+                });
         if self.active_file_op != crate::fileops::FileOperation::None
             || self.active_menu.is_some()
             || self.vertical_cursor.is_some()
+            || general_vertical_active
         {
             return;
         }
