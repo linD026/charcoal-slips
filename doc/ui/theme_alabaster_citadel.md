@@ -126,17 +126,17 @@ All 9 overlays are true-alpha RGBA PNGs embedded via `include_bytes!` in `src/ui
 | `pane_bg.png` | `768×768` | `PaneBg` (bottom-right subtle drafting rings with muted `M09` minimal 2-frame + cap mutation) |
 | `popup_list.png` | `220×220` | `PopupList` (fit-to-bounds compact `M03` stepped 4-square stair) |
 | `popup_detail.png` | `360×300` | `PopupDetail` (bottom-right `M08` inverted L-corner cluster) |
-| `modal_bg.png` | `1200×800` | `Modal` (full-size cover overlay with top-left nested drafting squares, mutated bottom-right cluster, and left/right linked square constellations; `0.95×` × `0.18`, `FULL_ALPHA_PNG_BASE_OPACITY`) |
+| `modal_bg.png` | `1200×800` | `Modal` (full-size cover overlay with top-left nested drafting squares, mutated bottom-right cluster, and left/right linked square constellations; `2.78×` × `0.18` ≈ `0.50`, `FULL_ALPHA_PNG_BASE_OPACITY`) |
 | `modal_crest.png` | `384×24` | Centered Venetian crimson trapezoid crest (`with_window_backdrop`) |
 
 | Surface | Slot | Target Opacity × `0.18` | Helper / Z-Order |
 | --- | --- | --- | --- |
-| Global toolbar (`src/ui/toolbar.rs`) | `Toolbar` | `1.00×` (`0.18`) | `theme::toolbar::paint_toolbar_backdrop` behind toolbar buttons |
+| Global toolbar (`src/ui/toolbar.rs`) | `Toolbar` | `2.78×` (`0.50`) | `theme::toolbar::paint_toolbar_backdrop` behind toolbar buttons (`0.50 / 0.18` light-only scale) |
 | AI Chat canvas (`src/ui/panels/tabs/ai_chat/mod.rs`) | `ChatLeft` / `ChatRight` | `0.52×` (`~0.09`) / `0.62×` (`~0.11`) | `theme::chat::paint_chat_backdrop` (`#ECF3F9` base + `22px` dot-grid + `draw_chat_backdrop` behind cards) |
 | Flanking sidebars (`src/ui/panels/mod.rs`) | `Sidebar` | `0.42×` (`~0.08`) | `theme::panels::paint_panel_backdrop` behind panel content |
-| General panel concentric frame (`src/ui/panels/mod.rs`) | `PaneBg` | `0.35×` (`~0.06`) | `theme::panels::paint_panel_backdrop` behind PDF/MD/editor |
-| Central editor pane (`src/ui/panels/central.rs`) | `PaneBg` | `0.30×` (`~0.05`) | `theme::panels::paint_central_backdrop` behind LaTeX text |
-| `Settings`, `Tools`, `Context`, `Help`, `Subagent Notes`, FileOp, `Find & Replace` (`src/ui/windows/`) | `Modal` | `0.95×` (`~0.17`) | `theme::windows::with_window_backdrop` (`modal_bg.png` full-size cover in `ui.min_rect()` + `modal_crest_height_px + 6.0` top clearance + `modal_section_frame` + `figs/modal_crest.png`) |
+| General panel concentric frame (`src/ui/panels/mod.rs`) | `PaneBg` | `2.44×` (`0.44`) | `theme::panels::paint_panel_backdrop` behind PDF/MD/editor (`0.44 / 0.18` scale) |
+| Central editor pane (`src/ui/panels/central.rs`) | `PaneBg` | `2.44×` (`0.44`) | `theme::panels::paint_central_backdrop` behind LaTeX text (`0.44 / 0.18` scale) |
+| `Settings`, `Tools`, `Context`, `Help`, `Subagent Notes`, FileOp, `Find & Replace` (`src/ui/windows/`) | `Modal` | `2.78×` (`0.50`) | `theme::windows::with_window_backdrop` (`modal_bg.png` full-size cover in `ui.min_rect()` at `0.50 / 0.18` light-only scale + `modal_crest_height_px + 6.0` top clearance + translucent `modal_section_frame` alpha `178/255`, stripe `178/255` + `figs/modal_crest.png`) |
 | Autocomplete list (`src/autocomplete/mod.rs`) | `PopupList` | `0.55×` (`~0.10`) | `theme::popups::paint_popup_decor_slot` inside popup `ui.min_rect()` |
 | Autocomplete detail card (`src/autocomplete/mod.rs`) | `PopupDetail` | `0.55×` (`~0.10`) | `theme::popups::paint_popup_decor_slot` inside popup `ui.min_rect()` |
 | LaTeX hover card (`src/autocomplete/editor_overlay.rs`) | `PopupDetail` | `0.50×` (`~0.09`) | `theme::popups::paint_popup_decor_slot` inside popup `ui.min_rect()` |

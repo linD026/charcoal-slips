@@ -143,7 +143,8 @@ pub fn paint_panel_backdrop(
             painter,
             rect,
             DecorSlot::PaneBg,
-            c.constellation_opacity * 0.35,
+            // Match Central Editor's visible interlocking square weight (~0.44 at default 0.18).
+            c.constellation_opacity * (0.44 / 0.18),
         );
     } else {
         paint_vertical_gradient(painter, rect, c.sidebar_grad[0], c.sidebar_grad[1]);
@@ -208,7 +209,9 @@ pub fn paint_editor_surface_backdrop(
         painter,
         rect,
         DecorSlot::PaneBg,
-        c.constellation_opacity * 0.30,
+        // Keep Alabaster's editor square linework clearly visible (~0.44 at default 0.18)
+        // while staying crisp behind LaTeX syntax colors.
+        c.constellation_opacity * (0.44 / 0.18),
     );
 }
 

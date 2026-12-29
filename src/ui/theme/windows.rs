@@ -8,7 +8,7 @@ use eframe::egui;
 pub fn modal_section_frame(ui: &egui::Ui, citadel: Option<&ResolvedCitadel>) -> egui::Frame {
     if let Some(c) = citadel {
         let base = c.input_bg;
-        let alpha = if c.is_dark { 208 } else { 222 };
+        let alpha = if c.is_dark { 208 } else { 178 };
         egui::Frame::none()
             .fill(egui::Color32::from_rgba_unmultiplied(
                 base.r(),
@@ -46,7 +46,7 @@ pub fn with_window_backdrop<R>(
         } else {
             c.sidebar_grad[0]
         };
-        let stripe_alpha = if c.is_dark { 184 } else { 200 };
+        let stripe_alpha = if c.is_dark { 184 } else { 178 };
         ui.scope(|ui| {
             // Keep striped grid rows consistent with `modal_section_frame` across all popouts.
             ui.visuals_mut().faint_bg_color = egui::Color32::from_rgba_unmultiplied(
@@ -78,9 +78,14 @@ pub fn with_window_backdrop<R>(
         ));
 
         // 2. Full-size decorative modal backdrop PNG behind content cards.
-        if let Some(decor) =
-            assets.decor_shape(body_rect, DecorSlot::Modal, c.constellation_opacity * 0.95)
-        {
+        let modal_opacity = if c.is_dark {
+            c.constellation_opacity * 0.95
+        } else {
+            // Raise Alabaster's modal square pattern to ~0.50 at default 0.18 while keeping
+            // Gilded Bastion Dark unchanged.
+            c.constellation_opacity * (0.50 / 0.18)
+        };
+        if let Some(decor) = assets.decor_shape(body_rect, DecorSlot::Modal, modal_opacity) {
             shapes.push(decor);
         }
 
