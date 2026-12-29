@@ -417,8 +417,12 @@ impl PdfViewerState {
                         continue;
                     }
                     // Snapshot only pages near the active viewport from the previous generation
-                    // for flicker-free reload without retaining off-screen GPU textures.
-                    if self.loaded_generation > 0 && !page_sizes.is_empty() {
+                    // for flicker-free reload of the same document without leaking across switches.
+                    let same_doc = self
+                        .doc_path
+                        .as_deref()
+                        .is_some_and(|cur| crate::ui::panels::general::paths_match_tab(cur, &path));
+                    if same_doc && self.loaded_generation > 0 && !page_sizes.is_empty() {
                         let keep_start = self.current_page.saturating_sub(1);
                         let keep_end = self.current_page.saturating_add(2);
                         for ((g, page_idx, _), handle) in self.texture_cache.textures.iter() {
@@ -432,6 +436,9 @@ impl PdfViewerState {
                             }
                         }
                         self.pending_reload_scroll = self.scroll_anchor;
+                    } else if !same_doc {
+                        self.texture_cache.prev_gen_textures.clear();
+                        self.pending_reload_scroll = None;
                     }
                     self.texture_cache.textures.clear();
                     self.texture_cache.pending_uploads.clear();
@@ -457,9 +464,10 @@ impl PdfViewerState {
                 WorkerEvent::DocumentError { generation, error } => {
                     if generation >= self.doc_generation {
                         self.last_error = Some(error);
-                        if self.loaded_generation > 0 {
-                            self.doc_generation = self.loaded_generation;
-                        }
+                        self.texture_cache.in_flight_renders.clear();
+                        self.metadata_cache
+                            .requested_metadata
+                            .retain(|(_, p)| self.metadata_cache.page_metadata.contains(p));
                     }
                 }
                 WorkerEvent::PageRendered {

@@ -446,20 +446,23 @@ fn run_pdfium_session(
                     let width_px = job.target_px_width.clamp(16, 4096) as Pixels;
                     let cfg = PdfRenderConfig::new()
                         .set_target_width(width_px)
+                        .set_maximum_height(4096)
                         .set_clear_color(PdfColor::WHITE);
                     if let Ok(bitmap) = page.render_with_config(&cfg) {
                         let w = bitmap.width() as usize;
                         let h = bitmap.height() as usize;
                         let rgba = bitmap.as_rgba_bytes();
-                        let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-                        let _ = tx_evt.send(WorkerEvent::PageRendered {
-                            generation: job.generation,
-                            page_index: job.page_index,
-                            scale_key: job.scale_key,
-                            image,
-                        });
-                        sent = true;
-                        ctx.request_repaint();
+                        if w > 0 && h > 0 && w.saturating_mul(h).saturating_mul(4) == rgba.len() {
+                            let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                            let _ = tx_evt.send(WorkerEvent::PageRendered {
+                                generation: job.generation,
+                                page_index: job.page_index,
+                                scale_key: job.scale_key,
+                                image,
+                            });
+                            sent = true;
+                            ctx.request_repaint();
+                        }
                     }
                 }
                 if !sent {

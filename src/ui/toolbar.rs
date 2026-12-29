@@ -351,6 +351,8 @@ impl CCslipsApp {
                 self.pdf_state.focus_search_input = true;
             } else {
                 self.pdf_state.metadata_cache.search_matches.clear();
+                self.pdf_state.last_searched_query.clear();
+                self.pdf_state.metadata_cache.active_match_idx = 0;
             }
         }
 

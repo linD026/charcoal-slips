@@ -948,8 +948,15 @@ fn project_latex_source(
             }
 
             // Unknown or built-in command (`\textbf`, `\section`, etc.): strip `\cmd` only.
+            // For control symbols (`\\`, `\%`, `\_`, etc.), advance past the single symbol char
+            // so `\\Subtitle` is not misparsed as `\Subtitle`.
             idx = if cmd_name.is_empty() {
-                (idx + ch_len).min(bytes.len())
+                let next = (idx + ch_len).min(bytes.len());
+                if let Some(sym) = source[next..].chars().next() {
+                    (next + sym.len_utf8()).min(bytes.len())
+                } else {
+                    next
+                }
             } else {
                 after_cmd
             };

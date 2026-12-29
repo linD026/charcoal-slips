@@ -106,6 +106,7 @@ impl SearchState {
         self.file_summaries.clear();
         self.replace_target_total = 0;
         self.replaced_count = 0;
+        self.query_modified = !self.find_query.is_empty();
     }
 
     /// Recomputes `remaining_matches` across [`Self::file_summaries`] from [`Self::matches`]
@@ -384,7 +385,6 @@ impl CCslipsApp {
         let current_order = self.search_state.current_match_idx;
         let match_item = self.search_state.matches[current_order].clone();
         let total_chars = self.editor.len_chars();
-        let mut did_replace = false;
 
         if match_item.start <= total_chars && match_item.end <= total_chars {
             let current_slice = self
@@ -400,12 +400,15 @@ impl CCslipsApp {
             let replacement = self.search_state.replace_query.clone();
             self.editor
                 .replace_char_range(match_item.start, match_item.end, &replacement, true);
-            did_replace = true;
+        } else {
+            self.append_log(
+                "[SEARCH] ⚠ Match range out of bounds after buffer edit; refreshing search.",
+            );
+            self.perform_search_internal(false, false, true);
+            return;
         }
 
-        if did_replace {
-            self.search_state.record_file_replaced(&match_item.file, 1);
-        }
+        self.search_state.record_file_replaced(&match_item.file, 1);
 
         self.perform_search_internal(false, false, true);
 

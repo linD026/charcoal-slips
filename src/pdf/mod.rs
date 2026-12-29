@@ -88,16 +88,21 @@ impl CCslipsApp {
     /// Loads or reloads a specific PDF file path into `pdf_state` (clearing SyncTeX status when
     /// switching to a different file so stale messages never bleed across documents).
     pub fn load_pdf_path(&mut self, ctx: &egui::Context, pdf_path: PathBuf) {
-        let switching = self
-            .pdf_state
-            .doc_path
-            .as_deref()
-            .is_none_or(|cur| !crate::ui::panels::general::paths_match_tab(cur, &pdf_path));
+        let switching = pdf_path.exists()
+            && self
+                .pdf_state
+                .doc_path
+                .as_deref()
+                .is_none_or(|cur| !crate::ui::panels::general::paths_match_tab(cur, &pdf_path));
         if switching {
             self.pdf_state.synctex.clear();
             self.pdf_state.synctex.pending_inverse_jump = None;
             self.pdf_state.current_page = 0;
             self.pdf_state.page_input_buf = "1".to_string();
+            self.pdf_state.scroll_anchor = None;
+            self.pdf_state.pending_reload_scroll = None;
+            self.pdf_state.scroll_to_target = None;
+            self.pdf_state.texture_cache.prev_gen_textures.clear();
         }
         self.pdf_state
             .load_or_reload(ctx, pdf_path, self.config.build.pdfium_lib_path.clone());
@@ -177,6 +182,7 @@ impl CCslipsApp {
             let event = match Command::new(&parts[0])
                 .args(&parts[1..])
                 .current_dir(&working_dir)
+                .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()

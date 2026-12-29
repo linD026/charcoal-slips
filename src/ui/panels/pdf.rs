@@ -278,9 +278,16 @@ impl CCslipsApp {
                 override_offset = Some(egui::vec2(off_x, off_y));
             }
         } else if let Some((target_page, opt_pdf_y)) = self.pdf_state.scroll_to_target.take() {
-            if let Some(lay) = layouts.get(target_page.min(layouts.len() - 1)) {
+            let clamped_page = target_page.min(layouts.len() - 1);
+            if let Some(lay) = layouts.get(clamped_page) {
                 let y = if let Some(pdf_y) = opt_pdf_y {
-                    let y_in_page = ((lay.height_pt - pdf_y) * scale).clamp(0.0, lay.h_px);
+                    let crop_y = self
+                        .pdf_state
+                        .page_crop_origins
+                        .get(clamped_page)
+                        .map_or(0.0, |c| c.1);
+                    let y_in_page =
+                        ((lay.height_pt - (pdf_y - crop_y)) * scale).clamp(0.0, lay.h_px);
                     (lay.y_start + y_in_page - avail_size.y * 0.35).max(0.0)
                 } else {
                     (lay.y_start - PAD_TOP_PX).max(0.0)
