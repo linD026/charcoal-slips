@@ -172,6 +172,7 @@ pub fn render_collapsible_side_panel(
                         slot,
                         visual_rect,
                         header_resp.response.rect.bottom() - 0.5,
+                        header_resp.response.rect.right(),
                         c,
                     );
                     let _ = ui.allocate_exact_size(

@@ -110,6 +110,309 @@ fn paint_corner_gradient_rect(
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// Appends points along a quadratic Bezier curve from `p0` to `p2` via `p1`.
+fn push_quad_bezier(
+    out: &mut Vec<egui::Pos2>,
+    p0: egui::Pos2,
+    p1: egui::Pos2,
+    p2: egui::Pos2,
+    steps: usize,
+    skip_first: bool,
+) {
+    let start = usize::from(skip_first);
+    for i in start..=steps {
+        let t = i as f32 / steps as f32;
+        let u = 1.0 - t;
+        out.push(egui::pos2(
+            u * u * p0.x + 2.0 * u * t * p1.x + t * t * p2.x,
+            u * u * p0.y + 2.0 * u * t * p1.y + t * t * p2.y,
+        ));
+    }
+}
+
+/// Builds a strictly convex pointed Gothic lancet arch rising from `base_y`.
+fn gothic_lancet_arch_pts(
+    cx: f32,
+    base_y: f32,
+    half_w: f32,
+    height: f32,
+    steps: usize,
+) -> Vec<egui::Pos2> {
+    let mut pts = Vec::with_capacity(steps * 2 + 1);
+    push_quad_bezier(
+        &mut pts,
+        egui::pos2(cx - half_w, base_y),
+        egui::pos2(cx - half_w * 0.82, base_y - height * 0.72),
+        egui::pos2(cx, base_y - height),
+        steps,
+        false,
+    );
+    push_quad_bezier(
+        &mut pts,
+        egui::pos2(cx, base_y - height),
+        egui::pos2(cx + half_w * 0.82, base_y - height * 0.72),
+        egui::pos2(cx + half_w, base_y),
+        steps,
+        true,
+    );
+    pts
+}
+
+/// Appends a crisp 4-point star (`✦`) polygon centered at `center`.
+fn push_star4(
+    shapes: &mut Vec<egui::Shape>,
+    center: egui::Pos2,
+    outer_r: f32,
+    inner_r: f32,
+    color: egui::Color32,
+) {
+    let mut pts = Vec::with_capacity(8);
+    for k in 0..8 {
+        let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
+        let r = if k % 2 == 0 { outer_r } else { inner_r };
+        pts.push(egui::pos2(
+            center.x + ang.cos() * r,
+            center.y + ang.sin() * r,
+        ));
+    }
+    shapes.push(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+}
+
+/// Appends a diamond lozenge polygon with optional fill and stroke.
+fn push_diamond(
+    shapes: &mut Vec<egui::Shape>,
+    center: egui::Pos2,
+    rx: f32,
+    ry: f32,
+    fill: egui::Color32,
+    stroke: egui::Stroke,
+) {
+    let pts = vec![
+        egui::pos2(center.x, center.y - ry),
+        egui::pos2(center.x + rx, center.y),
+        egui::pos2(center.x, center.y + ry),
+        egui::pos2(center.x - rx, center.y),
+    ];
+    shapes.push(egui::Shape::convex_polygon(pts, fill, stroke));
+}
+
+/// Appends compact mid-left, mid-right, and mid-bottom Gothic lancet buds hugging the outer
+/// frame (`3.6px` side depth stays inside the `4.5px` concentric moat gap).
+fn push_perimeter_lancet_buds(
+    shapes: &mut Vec<egui::Shape>,
+    outer_rect: egui::Rect,
+    c: &ResolvedCitadel,
+) {
+    let gold = c.line_gold_primary;
+    let bright = c.line_gold_bright;
+    let crimson = c.button_primary_grad[0];
+
+    if outer_rect.width() >= 160.0 {
+        let mx = outer_rect.center().x;
+        let by = outer_rect.bottom();
+        let arch = gothic_lancet_arch_pts(mx, by, 16.0, 7.2, 12);
+        shapes.push(egui::Shape::convex_polygon(
+            arch.clone(),
+            c.moat_bg,
+            egui::Stroke::NONE,
+        ));
+        shapes.push(egui::Shape::line(arch, egui::Stroke::new(0.95, bright)));
+        push_diamond(
+            shapes,
+            egui::pos2(mx, by - 3.0),
+            2.5,
+            2.4,
+            crimson,
+            egui::Stroke::new(0.65, bright),
+        );
+        push_star4(shapes, egui::pos2(mx - 21.0, by - 0.7), 2.2, 0.75, gold);
+        push_star4(shapes, egui::pos2(mx + 21.0, by - 0.7), 2.2, 0.75, gold);
+    }
+
+    if outer_rect.height() >= 140.0 {
+        let my = outer_rect.center().y;
+        let side_depth = 3.6;
+        for (rx, sign) in [(outer_rect.left(), 1.0_f32), (outer_rect.right(), -1.0_f32)] {
+            let mut bud = Vec::with_capacity(21);
+            push_quad_bezier(
+                &mut bud,
+                egui::pos2(rx, my - 15.0),
+                egui::pos2(rx + sign * side_depth * 0.78, my - 5.0),
+                egui::pos2(rx + sign * side_depth, my),
+                10,
+                false,
+            );
+            push_quad_bezier(
+                &mut bud,
+                egui::pos2(rx + sign * side_depth, my),
+                egui::pos2(rx + sign * side_depth * 0.78, my + 5.0),
+                egui::pos2(rx, my + 15.0),
+                10,
+                true,
+            );
+            shapes.push(egui::Shape::line(bud, egui::Stroke::new(0.9, gold)));
+            push_star4(shapes, egui::pos2(rx + sign * 0.8, my), 3.2, 0.95, bright);
+        }
+    }
+}
+
+/// Appends the **Gilded Bastion Dark** tab-bar line decoration along `y`:
+/// 1. Right-of-tab shoulder rail with 3 parallel downward-right (`\\`) curves.
+/// 2. Far-right low Gothic lancet peak (`11.5px`) with 3 parallel `//` left and `\\` right
+///    curves cradling a Venetian crimson diamond and spire star.
+///
+/// Automatically hides the shoulder rail or peak when open tabs leave insufficient space.
+fn push_lancet_tab_bar_decor(
+    shapes: &mut Vec<egui::Shape>,
+    right_x: f32,
+    y: f32,
+    tab_end_x: f32,
+    c: &ResolvedCitadel,
+) {
+    let gold = c.line_gold_primary;
+    let bright = c.line_gold_bright;
+    let dim = c.line_gold_dim;
+    let blue = c.decor_blue_line;
+    let crimson_top = c.button_primary_grad[0];
+    let crimson_bot = c.button_primary_grad[1];
+
+    let cx = right_x - 44.0;
+    let draw_peak = cx - 56.0 > tab_end_x + 8.0;
+    let sx = tab_end_x + 2.5;
+    let draw_rail = draw_peak && (cx - 56.0 > sx + 70.0);
+
+    let bez = |p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), steps: usize| -> Vec<egui::Pos2> {
+        let mut pts = Vec::with_capacity(steps + 1);
+        push_quad_bezier(
+            &mut pts,
+            egui::pos2(p0.0, p0.1),
+            egui::pos2(p1.0, p1.1),
+            egui::pos2(p2.0, p2.1),
+            steps,
+            false,
+        );
+        pts
+    };
+
+    if draw_rail {
+        shapes.push(egui::Shape::line(
+            bez(
+                (sx, y - 12.0),
+                (sx + 9.0, y - 11.2),
+                (sx + 18.0, y - 3.6),
+                14,
+            ),
+            egui::Stroke::new(0.95, gold),
+        ));
+        shapes.push(egui::Shape::line(
+            bez((sx, y - 8.8), (sx + 7.2, y - 8.1), (sx + 14.5, y - 1.8), 14),
+            egui::Stroke::new(0.82, dim),
+        ));
+        shapes.push(egui::Shape::line(
+            bez((sx, y - 5.6), (sx + 5.0, y - 5.1), (sx + 10.2, y - 0.8), 12),
+            egui::Stroke::new(0.75, blue),
+        ));
+        shapes.push(egui::Shape::line_segment(
+            [
+                egui::pos2(sx + 18.0, y - 3.6),
+                egui::pos2(sx + 58.0, y - 3.6),
+            ],
+            egui::Stroke::new(0.82, dim),
+        ));
+        push_star4(shapes, egui::pos2(sx + 63.0, y - 3.6), 3.4, 1.0, bright);
+    }
+
+    if draw_peak {
+        // Left flank: 3 parallel curves sweeping up-right (`//`).
+        shapes.push(egui::Shape::line(
+            bez(
+                (cx - 56.0, y),
+                (cx - 28.0, y - 0.6),
+                (cx - 13.5, y - 8.6),
+                14,
+            ),
+            egui::Stroke::new(0.95, gold),
+        ));
+        shapes.push(egui::Shape::line(
+            bez(
+                (cx - 46.0, y),
+                (cx - 24.0, y - 0.5),
+                (cx - 13.5, y - 5.6),
+                14,
+            ),
+            egui::Stroke::new(0.82, dim),
+        ));
+        shapes.push(egui::Shape::line(
+            bez(
+                (cx - 36.0, y),
+                (cx - 20.0, y - 0.4),
+                (cx - 13.5, y - 2.9),
+                12,
+            ),
+            egui::Stroke::new(0.75, blue),
+        ));
+
+        // Right flank: 3 parallel curves sweeping down-right (`\\`).
+        shapes.push(egui::Shape::line(
+            bez(
+                (cx + 13.5, y - 8.6),
+                (cx + 26.0, y - 0.6),
+                (cx + 41.0, y),
+                14,
+            ),
+            egui::Stroke::new(0.95, gold),
+        ));
+        shapes.push(egui::Shape::line(
+            bez(
+                (cx + 13.5, y - 5.6),
+                (cx + 23.0, y - 0.5),
+                (cx + 35.0, y),
+                14,
+            ),
+            egui::Stroke::new(0.82, dim),
+        ));
+        shapes.push(egui::Shape::line(
+            bez(
+                (cx + 13.5, y - 2.9),
+                (cx + 19.0, y - 0.4),
+                (cx + 28.0, y),
+                12,
+            ),
+            egui::Stroke::new(0.75, blue),
+        ));
+
+        // Low-profile Gothic pointed arch cradling a Venetian crimson diamond + spire star.
+        let outer_arch = gothic_lancet_arch_pts(cx, y, 14.5, 11.5, 14);
+        shapes.push(egui::Shape::convex_polygon(
+            outer_arch.clone(),
+            c.citadel_grad[0],
+            egui::Stroke::NONE,
+        ));
+        shapes.push(egui::Shape::line(outer_arch, egui::Stroke::new(0.95, gold)));
+
+        let inner_arch = gothic_lancet_arch_pts(cx, y, 9.5, 8.0, 12);
+        shapes.push(egui::Shape::convex_polygon(
+            inner_arch.clone(),
+            crimson_bot,
+            egui::Stroke::NONE,
+        ));
+        shapes.push(egui::Shape::line(
+            inner_arch,
+            egui::Stroke::new(0.75, bright),
+        ));
+
+        push_diamond(
+            shapes,
+            egui::pos2(cx, y - 4.0),
+            3.0,
+            3.8,
+            crimson_top,
+            egui::Stroke::new(0.65, bright),
+        );
+        push_star4(shapes, egui::pos2(cx, y - 12.6), 3.3, 0.95, bright);
+    }
+}
+
 /// Paints the continuous two-line concentric bastion frame around a core pane:
 /// 1. Inner boundary with sharp 90-degree square corners fading from muted slate-blue
 ///    along the straight runs to luminous light gold near each corner.
@@ -155,6 +458,12 @@ pub fn paint_concentric_moat_frame(
         outer_pts.to_vec(),
         egui::Stroke::new(outer_w, c.line_gold_primary),
     ));
+
+    let mut buds = Vec::new();
+    push_perimeter_lancet_buds(&mut buds, outer_rect, c);
+    if !buds.is_empty() {
+        painter.add(egui::Shape::Vec(buds));
+    }
 }
 
 /// Paints the background gradient, constellation PNG, and outer border/moat frame for a side panel.
@@ -190,25 +499,26 @@ pub fn paint_panel_backdrop(
     }
 }
 
-/// Draws the horizontal baseline connecting interlocking panel tabs flush to the inner square wall.
+/// Draws the horizontal baseline connecting interlocking panel tabs flush to the inner square wall,
+/// layered with the Gothic shoulder rail and low far-right lancet peak when space allows.
 pub fn paint_panel_tab_baseline(
     painter: &egui::Painter,
     slot: egui::layers::ShapeIdx,
     visual_rect: egui::Rect,
     y: f32,
+    tab_end_x: f32,
     c: &ResolvedCitadel,
 ) {
     let inner_rect = visual_rect.shrink(0.5 + concentric_inner_inset(c));
-    painter.set(
-        slot,
-        egui::Shape::line_segment(
-            [
-                egui::pos2(inner_rect.left(), y),
-                egui::pos2(inner_rect.right(), y),
-            ],
-            egui::Stroke::new(1.0, bastion_inner_gold(c)),
-        ),
-    );
+    let mut shapes = vec![egui::Shape::line_segment(
+        [
+            egui::pos2(inner_rect.left(), y),
+            egui::pos2(inner_rect.right(), y),
+        ],
+        egui::Stroke::new(1.0, bastion_inner_gold(c)),
+    )];
+    push_lancet_tab_bar_decor(&mut shapes, inner_rect.right(), y, tab_end_x, c);
+    painter.set(slot, egui::Shape::Vec(shapes));
 }
 
 /// Recessed background fill for the code editor section below the tab baseline (`#0D0C13`).
@@ -257,23 +567,24 @@ pub fn paint_editor_surface_backdrop(
     );
 }
 
-/// Draws the horizontal baseline beneath Central's editor tab bar flush to the inner square wall.
+/// Draws the horizontal baseline beneath Central's editor tab bar flush to the inner square wall,
+/// layered with the Gothic shoulder rail and low far-right lancet peak when space allows.
 pub fn paint_central_tab_bar_baseline(
     painter: &egui::Painter,
     slot: egui::layers::ShapeIdx,
     bar_rect: egui::Rect,
     y: f32,
+    tab_end_x: f32,
     c: &ResolvedCitadel,
 ) {
     let left_x = bar_rect.left() - 5.0 - 0.5;
     let right_x = bar_rect.right() + 4.0 + 0.5;
-    painter.set(
-        slot,
-        egui::Shape::line_segment(
-            [egui::pos2(left_x, y), egui::pos2(right_x, y)],
-            egui::Stroke::new(1.0, bastion_inner_gold(c)),
-        ),
-    );
+    let mut shapes = vec![egui::Shape::line_segment(
+        [egui::pos2(left_x, y), egui::pos2(right_x, y)],
+        egui::Stroke::new(1.0, bastion_inner_gold(c)),
+    )];
+    push_lancet_tab_bar_decor(&mut shapes, right_x, y, tab_end_x, c);
+    painter.set(slot, egui::Shape::Vec(shapes));
 }
 
 /// Populates `bg_idx` with the asymmetric open-bottom interlocking bastion tab chip shape.

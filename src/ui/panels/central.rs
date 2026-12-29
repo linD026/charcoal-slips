@@ -106,6 +106,7 @@ impl CCslipsApp {
             )
             .show_inside(ui, |ui| {
                 let baseline_slot = palette.citadel.map(|_| ui.painter().add(egui::Shape::Noop));
+                let mut tab_end_x = ui.max_rect().left();
                 // Scroll long filenames horizontally so the tab chip never forces CentralPanel
                 // wider than its allocated rect onto adjacent panels.
                 let tab_resp = egui::ScrollArea::horizontal()
@@ -116,6 +117,7 @@ impl CCslipsApp {
                         ui.horizontal(|ui| {
                             let Some(ref path) = self.current_file else {
                                 ui.label(egui::RichText::new("No file open").color(palette.muted));
+                                tab_end_x = ui.min_rect().right();
                                 return;
                             };
 
@@ -136,6 +138,7 @@ impl CCslipsApp {
                             {
                                 request_close = true;
                             }
+                            tab_end_x = ui.min_rect().right();
                         })
                     });
                 if let (Some(c), Some(slot)) = (palette.citadel, baseline_slot)
@@ -147,6 +150,7 @@ impl CCslipsApp {
                         slot,
                         ui.max_rect(),
                         tab_resp.inner.response.rect.bottom() - 0.5,
+                        tab_end_x.min(ui.max_rect().right()),
                         &c,
                     );
                 }

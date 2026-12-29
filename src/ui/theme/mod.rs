@@ -85,10 +85,11 @@ pub mod panels {
         slot: egui::layers::ShapeIdx,
         visual_rect: egui::Rect,
         y: f32,
+        tab_end_x: f32,
         c: &ResolvedCitadel,
     ) {
         if c.is_dark {
-            bastion::panels::paint_panel_tab_baseline(painter, slot, visual_rect, y, c);
+            bastion::panels::paint_panel_tab_baseline(painter, slot, visual_rect, y, tab_end_x, c);
         } else {
             alabaster::panels::paint_panel_tab_baseline(painter, slot, visual_rect, y, c);
         }
@@ -143,10 +144,13 @@ pub mod panels {
         slot: egui::layers::ShapeIdx,
         bar_rect: egui::Rect,
         y: f32,
+        tab_end_x: f32,
         c: &ResolvedCitadel,
     ) {
         if c.is_dark {
-            bastion::panels::paint_central_tab_bar_baseline(painter, slot, bar_rect, y, c);
+            bastion::panels::paint_central_tab_bar_baseline(
+                painter, slot, bar_rect, y, tab_end_x, c,
+            );
         } else {
             alabaster::panels::paint_central_tab_bar_baseline(painter, slot, bar_rect, y, c);
         }
