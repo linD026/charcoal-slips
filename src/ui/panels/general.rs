@@ -310,6 +310,19 @@ impl CCslipsApp {
         self.general_panel.focus_on_general_panel = true;
     }
 
+    /// Toggles a Markdown preview tab for `path`: closes it if it is currently the active
+    /// visible tab in the General Panel, otherwise opens or focuses it.
+    pub fn toggle_markdown_in_general(&mut self, path: PathBuf) {
+        if let Some(idx) = self.general_panel.find_markdown_tab(&path)
+            && self.config.ui.show_general_panel
+            && self.general_panel.active_idx == idx
+        {
+            self.close_general_tab(idx);
+        } else {
+            self.open_markdown_in_general(path);
+        }
+    }
+
     /// Opens (or focuses) an editable `Editor` tab for `path` in the General Panel.
     ///
     /// If `path` is already open in Central, attaches Central's shared buffer for

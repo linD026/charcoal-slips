@@ -683,20 +683,13 @@ impl CCslipsApp {
                 }
             });
             if let Some(path) = open_memory_path {
-                if let Some(idx) = self.general_panel.find_markdown_tab(&path)
-                    && self.config.ui.show_general_panel
-                    && self.general_panel.active_idx == idx
-                {
-                    self.close_general_tab(idx);
-                } else {
-                    self.open_markdown_in_general(path);
-                }
+                self.toggle_markdown_in_general(path);
             }
             if let Some(note_path) = ui
                 .ctx()
                 .data_mut(|d| d.remove_temp::<std::path::PathBuf>(egui::Id::new("ccslips_open_subagent_note")))
             {
-                self.open_markdown_in_general(note_path);
+                self.toggle_markdown_in_general(note_path);
             }
         });
 
