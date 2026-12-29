@@ -3,7 +3,7 @@
 /// Returns `true` when `bytes[idx]` is preceded by an odd number of `\` characters.
 pub fn is_escaped_byte(bytes: &[u8], idx: usize) -> bool {
     let mut backslashes = 0usize;
-    let mut k = idx;
+    let mut k = idx.min(bytes.len());
     while k > 0 && bytes[k - 1] == b'\\' {
         backslashes += 1;
         k -= 1;

@@ -657,7 +657,7 @@ fn pop_span_in_state(state: &mut ThreadPerfState, slot_id: usize) {
     let elapsed_ns = span.start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
     let self_ns = elapsed_ns.saturating_sub(span.child_ns);
 
-    if let Some(parent) = state.stack.last_mut() {
+    if let Some(parent) = pos.checked_sub(1).and_then(|p| state.stack.get_mut(p)) {
         parent.child_ns = parent.child_ns.saturating_add(elapsed_ns);
     }
 

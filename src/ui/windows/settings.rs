@@ -428,7 +428,8 @@ fn render_config_bar(
                 {
                     st.show_browser = !st.show_browser;
                     if st.show_browser {
-                        st.browser_root = PathBuf::from(&st.draft.build.working_directory);
+                        let raw_root = PathBuf::from(&st.draft.build.working_directory);
+                        st.browser_root = std::fs::canonicalize(&raw_root).unwrap_or(raw_root);
                     }
                 }
                 let input_w = (ui.available_width() - 2.0).max(80.0);
@@ -441,6 +442,7 @@ fn render_config_bar(
             let root = st.browser_root.clone();
             ui.horizontal(|ui| {
                 if let Some(parent) = root.parent()
+                    && !parent.as_os_str().is_empty()
                     && ui.small_button("Up").clicked()
                 {
                     st.browser_root = parent.to_path_buf();

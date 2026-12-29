@@ -243,7 +243,13 @@ impl<'a> MathParser<'a> {
                 self.bump();
                 continue;
             }
-            if stop_at_right && self.src[self.pos..].starts_with("\\right") {
+            if stop_at_right
+                && let Some(after) = self.src[self.pos..].strip_prefix("\\right")
+                && !after
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+            {
                 break;
             }
             if ch == '^' || ch == '_' {
@@ -480,7 +486,10 @@ impl<'a> MathParser<'a> {
                     };
                     Some(MathNode::Delim { left, right, body })
                 }
-                "right" => None,
+                "right" => {
+                    let _ = self.parse_delim_token();
+                    None
+                }
                 "mathrm" | "operatorname" => {
                     let inner = self.parse_script_arg();
                     let mut styled = inner;
@@ -788,7 +797,7 @@ fn layout_node(ui: &egui::Ui, node: &MathNode, size: f32, color: egui::Color32) 
             // Center tall single-char big operators vertically around the math axis.
             if *is_big_op && unicode.chars().count() == 1 {
                 let half = b.height() * 0.5;
-                let dy = half - b.ascent + size * 0.18;
+                let dy = b.ascent - half - size * 0.18;
                 b.shift(0.0, dy);
                 b.ascent = half + size * 0.18;
                 b.descent = (half - size * 0.18).max(size * 0.25);

@@ -35,7 +35,7 @@ fn highlight_logs(text: &str, font_size: f32, theme: &TerminalTheme) -> egui::te
     let c_ai = parse_hex(&theme.ai);
     let c_text = parse_hex(&theme.text);
 
-    for line in text.lines() {
+    for line in text.split_inclusive('\n') {
         let color = if line.contains("[ERROR]") || line.contains("[STDERR]") || line.contains("❌")
         {
             c_error
@@ -49,7 +49,6 @@ fn highlight_logs(text: &str, font_size: f32, theme: &TerminalTheme) -> egui::te
             c_text
         };
         job.append(line, 0.0, egui::TextFormat::simple(font.clone(), color));
-        job.append("\n", 0.0, egui::TextFormat::simple(font.clone(), color));
     }
     job
 }

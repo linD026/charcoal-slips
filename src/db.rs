@@ -32,18 +32,16 @@ pub(crate) fn open_existing_db(
     db_path: &Path,
     schema_sql: &str,
 ) -> Result<Option<Connection>, String> {
-    let conn = match Connection::open_with_flags(
+    match std::fs::symlink_metadata(db_path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Failed to stat {}: {}", db_path.display(), e)),
+    }
+    let conn = Connection::open_with_flags(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) {
-        Ok(c) => c,
-        Err(rusqlite::Error::SqliteFailure(err, _))
-            if err.code == rusqlite::ErrorCode::CannotOpen =>
-        {
-            return Ok(None);
-        }
-        Err(e) => return Err(format!("Failed to open {}: {}", db_path.display(), e)),
-    };
+    )
+    .map_err(|e| format!("Failed to open {}: {}", db_path.display(), e))?;
     conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
         .map_err(|e| format!("Failed to configure busy timeout: {}", e))?;
     conn.execute_batch(schema_sql)

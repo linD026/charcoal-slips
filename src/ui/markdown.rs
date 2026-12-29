@@ -554,6 +554,21 @@ fn parse_inline_spans(input: &str) -> Vec<InlineSpan<'_>> {
             continue;
         }
 
+        // Inline display-style math: $$...$$
+        if bytes[i] == b'$'
+            && !crate::utils::is_escaped_byte(bytes, i)
+            && bytes.get(i + 1) == Some(&b'$')
+            && let Some(rel_close) = input[i + 2..].find("$$")
+            && !input[i + 2..i + 2 + rel_close].trim().is_empty()
+        {
+            let close_idx = i + 2 + rel_close;
+            flush_plain(&mut spans, input, plain_start, i);
+            spans.push(InlineSpan::Math(input[i + 2..close_idx].trim()));
+            i = close_idx + 2;
+            plain_start = i;
+            continue;
+        }
+
         // Inline math: $...$ (avoid matching currency like "$5 and $10", `$$`, or `\$`).
         if bytes[i] == b'$'
             && !crate::utils::is_escaped_byte(bytes, i)
@@ -905,7 +920,15 @@ fn is_hr(trimmed: &str) -> bool {
     if !matches!(ch, b'-' | b'*' | b'_') {
         return false;
     }
-    trimmed.bytes().all(|b| b == ch || b == b' ')
+    let mut count = 0usize;
+    for b in trimmed.bytes() {
+        if b == ch {
+            count += 1;
+        } else if b != b' ' {
+            return false;
+        }
+    }
+    count >= 3
 }
 
 /// Parses a Markdown heading prefix (`# `..`###### `), returning `(level, rest)`.
