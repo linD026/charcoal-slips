@@ -36,7 +36,7 @@ Configured under `ui.light_theme.citadel` in `.ccslips/config_charcoal_slips.jso
 | `citadel_gradient` | `["#FFFFFF", "#F7FAFE"]` | Core pane headers, PDF & Markdown tabs |
 | `keep_modal_gradient` | `["#FFFFFF", "#F2F7FD"]` | Floating window chrome (`[0]` sets opaque `visuals.window_fill`) |
 | `button_primary_gradient` | `["#00B8F5", "#1B66E0"]` | Cyan-to-cobalt CTAs (`Build`, `Save & Apply`, `Send`) with white text |
-| `chat_user_bg` / `chat_assistant_bg` | `#E2F0FF` / `#F8FBFF` | `You` (right-aligned 90%) and `Assistant` chat card fills |
+| `chat_user_bg` / `chat_assistant_bg` | `#DCEBFA` / `#FFFFFF` | Opaque `You` (cool sky-blue, right-aligned 90%) and `Assistant` (pure white framed body) chat cards |
 | `editor_surface_bg()` (`alabaster::EDITOR_BG`) | `#FCF6F9` | Recessed blush-white code editor interior below tab baseline |
 | `editor_active_line_bg()` (`alabaster::EDITOR_ACTIVE_LINE`) | `#F4E3EC` | Soft blush-pink full-width wrapped active cursor line |
 
@@ -63,12 +63,13 @@ Additional theme-local constants live in `src/ui/theme/alabaster/mod.rs`: `BORDE
 
 - **Decoupled Light Chrome (`src/ui/theme/alabaster/{mod,panels,chat}.rs`):** Panel walls, tabs, and AI Chat chrome share no drawing code with `bastion/{panels,chat}.rs`; `controls`, `toolbar`, `windows`, and `popups` are shared directly under `src/ui/theme/`.
 - **Editor & General Panel Boundaries (`src/ui/theme/alabaster/panels.rs`, `src/ui/panels/central.rs`):** Lighter ice-blue (`#9BD7F0`) `45°`-chamfered outer rim + solid vivid cyan (`#00B8F5`) inner `90°` wall stepped cleanly around the interlocking active tab contour, with a solid cyan horizontal tab baseline (no amber corners on the editor baseline, no extra tab-bar ticks). Preserves the `#FCF6F9` editor interior and `#F4E3EC` active cursor line. Sidebars and floating modals keep their shared framing.
-- **AI Assistant Chat Chrome (`src/ui/theme/alabaster/chat.rs`):**
-  - Straight steel-cyan (`#86BBD8`) horizontal boundary above the composer, subtle left/right stepped vertical tech-rail accents, and nested cyan/amber lower-corner canvas brackets.
-  - **Quick-action row:** slightly rounded white `Grammar` / `Compress` chips (`#9BBAD1` border, no diamond pips) + right-aligned stepped cyan/amber circuit trace showing live status (`READY` / `STREAMING...` / `SELECTION ATTACHED`) in `#2E4A66` with semantic-colored leading pip/ticks (shrinks/hides trace tail first on narrow widths).
-  - **Composer box & message cards:** sharp `90°` rectangles with `#86BBD8` perimeter and nested `90°` cyan corner brackets (composer uses `#FFFFFF` fill and symmetric `8px` padding with no top plaque).
-  - **Dividers (`TURN X · N token`, `CONVERSATION`, footer strip):** clean `#86BBD8` rules with sharp rectangular label tags (`#F4F8FD`) and tiny cyan/amber micro-ticks.
-  - **Bottom controls:** Row 1 `[Ollama/OpenAI | Model | Refresh | Think: | Send]` and Row 2 `[PMM | Clear | Tools | Memory]`.
+- **AI Assistant Chat Chrome (`src/ui/theme/alabaster/chat.rs`, `alabaster/panels.rs`):**
+  - Preserves all existing Alabaster ornaments (straight `#86BBD8` composer boundary, stepped left/right vertical tech rails + amber diagonal hatch ticks, bottom-left/bottom-right nested corner brackets with amber diamond pips, nested `90°` card/composer brackets, `TURN` cyan/amber micro-squares, circuit-trace status line, and footer strip divider) while adding steel-slate layered card accents:
+  - **Right-panel tab strip:** active tab uses a flush `#748BA3` steel-slate backing behind white label text (`paint_right_tab_accent_slot()`), `#38BDF8` top/left accent bars, and amber corner pip; inactive tabs show subtle `#86BBD8` bottom rail ticks; trailing flourish renders `▮▮▮▯ ▪`.
+  - **Timeline canvas:** opaque `#ECF3F9` base fill + faint `22px` dot-grid (`rgba(90,133,176,32)`) + top-corner L-reticles flanking `chat_left` / `chat_right` overlays pushed softly to `~9–12%` opacity.
+  - **Assistant card:** cool-navy soft drop shadow (`rgba(26,54,93,18)`, offset `y +2px`), opaque `#FFFFFF` chassis with `#9BB5CD` border and mid-edge registration ticks, flush `28px` `#748BA3` steel-slate header strip (white title, left `#38BDF8` notch, dual diagonal slashes, 3 telemetry dots, 4-segment mint meter pips, `1px` `#38BDF8` bottom seam), pale-mint `Done` pill (`#E1F7EC` / `#A7E3C6` / `#1E7E5A`), `#E2EAF2` `Stateless` pill, recessed `#F3F7FB` telemetry bar (`#D4E1ED` border, left `#38BDF8` notch, right cyan/amber pips), and `#F4F8FB` `Rerun` / `Copy` buttons with footer cyan highlight + `///` ticks.
+  - **User bubble:** opaque `#DCEBFA` fill with `#8FB2D4` border (no dark header strip), right-edge `#3B8BB8` speaker accent bar, `#2B6CB0` / `#5A7694` header/timestamp, and subtle header underline rule.
+  - **Dividers & composer:** opaque `#FFFFFF` `TURN` pill with left `#38BDF8` bar, stepped wing accents, and diagonal `//` ticks; white composer box with top-edge cyan/amber registration bars.
 - **Shared Controls, Windows & Toolbar (`src/ui/theme/{controls,windows,toolbar,popups}.rs`):** Light mode applies `#F3F7FD` inactive / `#E3EEFA` hovered weak button fills and softer shadow alphas (`36` popup, `48` window) via `apply_visuals()`. Toolbar theme toggle displays `☀ Alabaster` / `🌙 Bastion`.
 
 ## 4. LaTeX Syntax, Search & Terminal Tokens (`ui.light_theme`)
@@ -131,7 +132,7 @@ All 9 overlays are true-alpha RGBA PNGs embedded via `include_bytes!` in `src/ui
 | Surface | Slot | Target Opacity × `0.18` | Helper / Z-Order |
 | --- | --- | --- | --- |
 | Global toolbar (`src/ui/toolbar.rs`) | `Toolbar` | `1.00×` (`0.18`) | `theme::toolbar::paint_toolbar_backdrop` behind toolbar buttons |
-| AI Chat canvas (`src/ui/panels/tabs/ai_chat/mod.rs`) | `ChatLeft` / `ChatRight` | `0.85×` (`~0.15`) / `1.00×` (`0.18`) | `theme::chat::paint_chat_backdrop` (`draw_chat_backdrop`) behind scroll timeline |
+| AI Chat canvas (`src/ui/panels/tabs/ai_chat/mod.rs`) | `ChatLeft` / `ChatRight` | `0.52×` (`~0.09`) / `0.62×` (`~0.11`) | `theme::chat::paint_chat_backdrop` (`#ECF3F9` base + `22px` dot-grid + `draw_chat_backdrop` behind cards) |
 | Flanking sidebars (`src/ui/panels/mod.rs`) | `Sidebar` | `0.42×` (`~0.08`) | `theme::panels::paint_panel_backdrop` behind panel content |
 | General panel concentric frame (`src/ui/panels/mod.rs`) | `PaneBg` | `0.35×` (`~0.06`) | `theme::panels::paint_panel_backdrop` behind PDF/MD/editor |
 | Central editor pane (`src/ui/panels/central.rs`) | `PaneBg` | `0.30×` (`~0.05`) | `theme::panels::paint_central_backdrop` behind LaTeX text |

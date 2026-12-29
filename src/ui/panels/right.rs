@@ -107,7 +107,13 @@ impl CCslipsApp {
                     let is_sel = active_tab.get() == tab;
                     let text = if let Some(c) = palette.citadel {
                         if is_sel {
-                            egui::RichText::new(label).strong().color(c.text_primary)
+                            // Light-mode right panel uses a solid steel-slate active tab with white text.
+                            let fg = if c.is_dark {
+                                c.text_primary
+                            } else {
+                                egui::Color32::WHITE
+                            };
+                            egui::RichText::new(label).strong().color(fg)
                         } else {
                             egui::RichText::new(label).color(c.text_secondary)
                         }
@@ -116,14 +122,26 @@ impl CCslipsApp {
                     } else {
                         egui::RichText::new(label).weak()
                     };
+                    // Allocate the active-tab background slot before painting the label so T3's
+                    // filled steel-slate tab backing always sits cleanly behind the text.
+                    let bg_slot = (is_sel && palette.citadel.is_some())
+                        .then(|| ui.painter().add(egui::Shape::Noop));
                     let resp = ui.add(egui::Button::new(text).frame(false));
-                    if is_sel && let Some(c) = palette.citadel {
-                        // Paint the active tab accent without adding extra horizontal chip padding.
-                        crate::ui::theme::panels::paint_right_tab_accent(
-                            ui.painter(),
-                            resp.rect,
-                            &c,
-                        );
+                    if let Some(c) = palette.citadel {
+                        if let Some(slot) = bg_slot {
+                            crate::ui::theme::panels::paint_right_tab_accent_slot(
+                                ui.painter(),
+                                slot,
+                                resp.rect,
+                                &c,
+                            );
+                        } else {
+                            crate::ui::theme::panels::paint_right_tab_inactive_tick(
+                                ui.painter(),
+                                resp.rect,
+                                &c,
+                            );
+                        }
                     }
                     if resp.clicked() {
                         active_tab.set(tab);

@@ -181,15 +181,26 @@ pub mod panels {
         }
     }
 
-    pub fn paint_right_tab_accent(
+    pub fn paint_right_tab_accent_slot(
         painter: &egui::Painter,
+        slot: egui::layers::ShapeIdx,
         btn_rect: egui::Rect,
         c: &ResolvedCitadel,
     ) {
         if c.is_dark {
             bastion::panels::paint_right_tab_accent(painter, btn_rect, c);
         } else {
-            alabaster::panels::paint_right_tab_accent(painter, btn_rect, c);
+            alabaster::panels::paint_right_tab_accent_slot(painter, slot, btn_rect);
+        }
+    }
+
+    pub fn paint_right_tab_inactive_tick(
+        painter: &egui::Painter,
+        btn_rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if !c.is_dark {
+            alabaster::panels::paint_right_tab_inactive_tick(painter, btn_rect);
         }
     }
 }
@@ -298,6 +309,95 @@ pub mod chat {
         } else {
             alabaster::chat::paint_right_tab_flourish(painter, rect, c);
         }
+    }
+
+    pub fn paint_assistant_slate_header(
+        painter: &egui::Painter,
+        slot: egui::layers::ShapeIdx,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if !c.is_dark {
+            alabaster::chat::paint_assistant_slate_header(painter, slot, rect);
+        }
+    }
+
+    pub fn paint_assistant_telemetry_accent(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if !c.is_dark {
+            alabaster::chat::paint_assistant_telemetry_accent(painter, rect);
+        }
+    }
+
+    pub fn paint_assistant_footer_accent(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if !c.is_dark {
+            alabaster::chat::paint_assistant_footer_accent(painter, rect);
+        }
+    }
+
+    pub fn paint_user_header_accent(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if !c.is_dark {
+            alabaster::chat::paint_user_header_accent(painter, rect);
+        }
+    }
+
+    /// Returns `(telemetry_bg, telemetry_border, btn_bg, btn_border, body_fg, muted_fg)` for
+    /// light-mode **Alabaster Citadel** slate-header cards (`None` under Bastion Dark / fallback).
+    pub fn slate_card_colors(
+        c: &ResolvedCitadel,
+    ) -> Option<(
+        egui::Color32,
+        egui::Color32,
+        egui::Color32,
+        egui::Color32,
+        egui::Color32,
+        egui::Color32,
+    )> {
+        (!c.is_dark).then_some((
+            alabaster::SLATE_TELEMETRY_BG,
+            alabaster::SLATE_TELEMETRY_BORDER,
+            alabaster::SLATE_BTN_BG,
+            alabaster::SLATE_BTN_BORDER,
+            alabaster::SLATE_BODY_TEXT,
+            alabaster::SLATE_MUTED_TEXT,
+        ))
+    }
+
+    /// `(bg, border, fg)` palette for one slate-header pill badge.
+    pub type SlatePillColors = (egui::Color32, egui::Color32, egui::Color32);
+
+    /// Returns `(done, stateless)` pill colors for light-mode card header badges.
+    pub fn slate_header_pill_colors(
+        c: &ResolvedCitadel,
+    ) -> Option<(SlatePillColors, SlatePillColors)> {
+        (!c.is_dark).then_some((
+            (
+                alabaster::SLATE_DONE_BG,
+                alabaster::SLATE_DONE_BORDER,
+                alabaster::SLATE_DONE_TEXT,
+            ),
+            (
+                alabaster::SLATE_STATELESS_BG,
+                alabaster::SLATE_STATELESS_BORDER,
+                alabaster::SLATE_MUTED_TEXT,
+            ),
+        ))
+    }
+
+    /// Returns `(title_fg, time_fg)` for light-mode `You` bubble header text.
+    pub fn slate_user_header_colors(c: &ResolvedCitadel) -> Option<(egui::Color32, egui::Color32)> {
+        (!c.is_dark).then_some((alabaster::SLATE_USER_TITLE, alabaster::SLATE_USER_TIME))
     }
 }
 

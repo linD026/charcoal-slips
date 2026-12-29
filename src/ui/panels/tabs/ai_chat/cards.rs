@@ -634,8 +634,13 @@ impl CCslipsApp {
                         .inner_margin(egui::Margin::symmetric(10.0, 8.0))
                         .show(ui, |ui| {
                             // Single timestamp for the turn lives on the `You` bubble.
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(egui::RichText::new("You").strong().color(palette.info));
+                            let (you_col, ts_col) = palette
+                                .citadel
+                                .as_ref()
+                                .and_then(crate::ui::theme::chat::slate_user_header_colors)
+                                .unwrap_or((palette.info, palette.muted));
+                            let hdr_resp = ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new("You").strong().color(you_col));
                                 if let Some(ref label) = entry.action_label {
                                     pill_badge_tip(
                                         ui,
@@ -652,11 +657,18 @@ impl CCslipsApp {
                                             egui::RichText::new(
                                                 entry.timestamp.format("%H:%M:%S").to_string(),
                                             )
-                                            .color(palette.muted),
+                                            .color(ts_col),
                                         );
                                     },
                                 );
                             });
+                            if let Some(ref c) = palette.citadel {
+                                crate::ui::theme::chat::paint_user_header_accent(
+                                    ui.painter(),
+                                    hdr_resp.response.rect,
+                                    c,
+                                );
+                            }
 
                             if !entry.user_message.trim().is_empty() {
                                 ui.add_space(4.0);
@@ -760,97 +772,180 @@ impl CCslipsApp {
             .then(|| entry.active_turn_thinking())
             .flatten();
 
+        let is_slate_card = palette.citadel.is_some_and(|c| !c.is_dark);
         let bg_idx = ui.painter().add(egui::Shape::Noop);
+        let outer_margin = if is_slate_card {
+            egui::Margin::ZERO
+        } else {
+            egui::Margin::symmetric(10.0, 8.0)
+        };
         let card_resp = egui::Frame::none()
-            .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+            .inner_margin(outer_margin)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
-                // 1. Header row: Assistant (model) + Status + Stateless / + Add to Memory.
-                self.render_assistant_header(ui, entry, palette, actions);
-                ui.add_space(6.0);
+                // 1. Header row: Assistant (model) + Status + Stateless / action button.
+                // Under Alabaster Citadel, paint a flush steel-slate header strip.
+                if let Some(c) = palette.citadel.filter(|c| !c.is_dark) {
+                    let hdr_slot = ui.painter().add(egui::Shape::Noop);
+                    let hdr_resp = egui::Frame::none()
+                        .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(18.0);
+                            self.render_assistant_header(ui, entry, palette, actions);
+                        });
+                    crate::ui::theme::chat::paint_assistant_slate_header(
+                        ui.painter(),
+                        hdr_slot,
+                        hdr_resp.response.rect,
+                        &c,
+                    );
+                } else {
+                    self.render_assistant_header(ui, entry, palette, actions);
+                    ui.add_space(6.0);
+                }
 
-                // 2. Grouped per-turn step outputs inside one Assistant card, keeping all
-                // non-thinking text visible and placing the fixed-height expandable live
-                // thinking box at its chronological turn position.
-                let live_step_in_turn = live_thinking.map_or(1, |(turn_num, _, _)| {
-                    entry.steps.iter().filter(|s| s.turn == turn_num).count() + 1
-                });
-                let fork_after_turn = entry.subagents.first().map(|s| s.after_turn);
-                let mut rendered_live_think = false;
-                let mut rendered_subagents = entry.subagents.is_empty();
-                let mut copy_text: Option<String> = None;
-                let mut copy_is_improved = false;
-                if visible_count == 0 {
-                    let think_after_fork = live_thinking
-                        .is_some_and(|(t, _, _)| fork_after_turn.is_some_and(|after| t > after));
-                    if !think_after_fork
-                        && let Some((turn_num, think_text, started_at)) = live_thinking
-                    {
-                        render_live_thinking_box(
-                            ui,
-                            entry.job_id,
-                            turn_num,
-                            live_step_in_turn,
-                            think_text,
-                            started_at,
-                            palette,
-                        );
-                        if !rendered_subagents {
-                            ui.add_space(6.0);
+                let mut body_inner = |ui: &mut egui::Ui| {
+                    // 2. Grouped per-turn step outputs inside one Assistant card, keeping all
+                    // non-thinking text visible and placing the fixed-height expandable live
+                    // thinking box at its chronological turn position.
+                    let live_step_in_turn = live_thinking.map_or(1, |(turn_num, _, _)| {
+                        entry.steps.iter().filter(|s| s.turn == turn_num).count() + 1
+                    });
+                    let fork_after_turn = entry.subagents.first().map(|s| s.after_turn);
+                    let mut rendered_live_think = false;
+                    let mut rendered_subagents = entry.subagents.is_empty();
+                    let mut copy_text: Option<String> = None;
+                    let mut copy_is_improved = false;
+                    if visible_count == 0 {
+                        let think_after_fork = live_thinking.is_some_and(|(t, _, _)| {
+                            fork_after_turn.is_some_and(|after| t > after)
+                        });
+                        if !think_after_fork
+                            && let Some((turn_num, think_text, started_at)) = live_thinking
+                        {
+                            render_live_thinking_box(
+                                ui,
+                                entry.job_id,
+                                turn_num,
+                                live_step_in_turn,
+                                think_text,
+                                started_at,
+                                palette,
+                            );
+                            if !rendered_subagents {
+                                ui.add_space(6.0);
+                            }
                         }
-                    }
-                    if !rendered_subagents {
-                        render_subagents_panel(
-                            ui,
-                            entry.job_id,
-                            &entry.subagents,
-                            palette,
-                            msg_font_size,
-                        );
-                    }
-                    if think_after_fork
-                        && let Some((turn_num, think_text, started_at)) = live_thinking
-                    {
-                        ui.add_space(6.0);
-                        render_live_thinking_box(
-                            ui,
-                            entry.job_id,
-                            turn_num,
-                            live_step_in_turn,
-                            think_text,
-                            started_at,
-                            palette,
-                        );
-                    } else if entry.pending {
-                        ui.label(
-                            egui::RichText::new("Waiting in queue...")
+                        if !rendered_subagents {
+                            render_subagents_panel(
+                                ui,
+                                entry.job_id,
+                                &entry.subagents,
+                                palette,
+                                msg_font_size,
+                            );
+                        }
+                        if think_after_fork
+                            && let Some((turn_num, think_text, started_at)) = live_thinking
+                        {
+                            ui.add_space(6.0);
+                            render_live_thinking_box(
+                                ui,
+                                entry.job_id,
+                                turn_num,
+                                live_step_in_turn,
+                                think_text,
+                                started_at,
+                                palette,
+                            );
+                        } else if entry.pending {
+                            ui.label(
+                                egui::RichText::new("Waiting in queue...")
+                                    .size(msg_font_size)
+                                    .color(palette.muted)
+                                    .italics(),
+                            );
+                        } else if rendered_subagents
+                            && live_thinking.is_none()
+                            && entry.status == AiStatus::Running
+                            && entry.active_retry.is_none()
+                        {
+                            ui.label(
+                                egui::RichText::new(if entry.stop_requested {
+                                    "Stopping..."
+                                } else {
+                                    "Generating response..."
+                                })
                                 .size(msg_font_size)
                                 .color(palette.muted)
                                 .italics(),
-                        );
-                    } else if rendered_subagents
-                        && live_thinking.is_none()
-                        && entry.status == AiStatus::Running
-                        && entry.active_retry.is_none()
-                    {
-                        ui.label(
-                            egui::RichText::new(if entry.stop_requested {
-                                "Stopping..."
-                            } else {
-                                "Generating response..."
-                            })
-                            .size(msg_font_size)
-                            .color(palette.muted)
-                            .italics(),
-                        );
-                    }
-                } else {
-                    for (idx, turn_out) in entry.visible_turns().enumerate() {
-                        if !rendered_subagents
-                            && let Some(after) = fork_after_turn
-                            && turn_out.turn > after
-                        {
+                            );
+                        }
+                    } else {
+                        for (idx, turn_out) in entry.visible_turns().enumerate() {
+                            if !rendered_subagents
+                                && let Some(after) = fork_after_turn
+                                && turn_out.turn > after
+                            {
+                                ui.add_space(6.0);
+                                render_subagents_panel(
+                                    ui,
+                                    entry.job_id,
+                                    &entry.subagents,
+                                    palette,
+                                    msg_font_size,
+                                );
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+                                rendered_subagents = true;
+                            } else if idx > 0 {
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+                            }
+                            if !rendered_live_think
+                                && let Some((think_turn, think_text, started_at)) = live_thinking
+                                && think_turn <= turn_out.turn
+                            {
+                                render_live_thinking_box(
+                                    ui,
+                                    entry.job_id,
+                                    think_turn,
+                                    live_step_in_turn,
+                                    think_text,
+                                    started_at,
+                                    palette,
+                                );
+                                ui.add_space(6.0);
+                                rendered_live_think = true;
+                            }
+                            if multi {
+                                pill_badge_tip(
+                                    ui,
+                                    &format!("Step {}", turn_out.turn),
+                                    palette.info,
+                                    true,
+                                    "Output emitted by the model during this turn.",
+                                );
+                                ui.add_space(4.0);
+                            }
+                            let step_copy = self.render_assistant_body(
+                                ui,
+                                entry,
+                                &turn_out.content,
+                                palette,
+                                msg_font_size,
+                            );
+                            if idx + 1 == visible_count {
+                                copy_is_improved = entry.action_label.is_some()
+                                    && step_copy.as_deref() != Some(turn_out.content.as_str());
+                                copy_text = step_copy;
+                            }
+                        }
+                        if !rendered_subagents {
                             ui.add_space(6.0);
                             render_subagents_panel(
                                 ui,
@@ -859,19 +954,13 @@ impl CCslipsApp {
                                 palette,
                                 msg_font_size,
                             );
-                            ui.add_space(6.0);
-                            ui.separator();
-                            ui.add_space(4.0);
-                            rendered_subagents = true;
-                        } else if idx > 0 {
-                            ui.add_space(6.0);
-                            ui.separator();
-                            ui.add_space(4.0);
                         }
                         if !rendered_live_think
                             && let Some((think_turn, think_text, started_at)) = live_thinking
-                            && think_turn <= turn_out.turn
                         {
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
                             render_live_thinking_box(
                                 ui,
                                 entry.job_id,
@@ -881,147 +970,111 @@ impl CCslipsApp {
                                 started_at,
                                 palette,
                             );
-                            ui.add_space(6.0);
-                            rendered_live_think = true;
-                        }
-                        if multi {
-                            pill_badge_tip(
-                                ui,
-                                &format!("Step {}", turn_out.turn),
-                                palette.info,
-                                true,
-                                "Output emitted by the model during this turn.",
-                            );
-                            ui.add_space(4.0);
-                        }
-                        let step_copy = self.render_assistant_body(
-                            ui,
-                            entry,
-                            &turn_out.content,
-                            palette,
-                            msg_font_size,
-                        );
-                        if idx + 1 == visible_count {
-                            copy_is_improved = entry.action_label.is_some()
-                                && step_copy.as_deref() != Some(turn_out.content.as_str());
-                            copy_text = step_copy;
                         }
                     }
-                    if !rendered_subagents {
-                        ui.add_space(6.0);
-                        render_subagents_panel(
-                            ui,
-                            entry.job_id,
-                            &entry.subagents,
-                            palette,
-                            msg_font_size,
-                        );
-                    }
-                    if !rendered_live_think
-                        && let Some((think_turn, think_text, started_at)) = live_thinking
-                    {
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.add_space(4.0);
-                        render_live_thinking_box(
-                            ui,
-                            entry.job_id,
-                            think_turn,
-                            live_step_in_turn,
-                            think_text,
-                            started_at,
-                            palette,
-                        );
-                    }
-                }
 
-                // Inline live retry countdown (visible even when Steps & Debug Details is collapsed).
-                if entry.status == AiStatus::Running
-                    && !entry.pending
-                    && let Some(ref retry) = entry.active_retry
-                {
-                    if visible_count > 0 {
-                        ui.add_space(6.0);
-                    }
-                    let rem_secs = retry_remaining_secs(retry.resume_at);
-                    request_retry_tick(ui.ctx(), retry.resume_at);
-                    let next_attempt = retry.attempt.saturating_add(1).min(retry.max_attempts);
-                    let status_line = if rem_secs > 0 {
-                        format!(
-                            "Attempt {}/{} failed — waiting {}s before retry {}/{} ({})...",
-                            retry.attempt,
-                            retry.max_attempts,
-                            rem_secs,
-                            next_attempt,
-                            retry.max_attempts,
-                            retry.wait_source_label()
-                        )
-                    } else {
-                        format!(
-                            "Attempt {}/{} failed — sending retry {}/{}...",
-                            retry.attempt, retry.max_attempts, next_attempt, retry.max_attempts
-                        )
-                    };
-                    egui::Frame::none()
-                        .fill(palette.subtle_bg)
-                        .stroke(egui::Stroke::new(1.0, palette.warn))
-                        .rounding(6.0)
-                        .inner_margin(egui::Margin::symmetric(8.0, 5.0))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(status_line)
-                                        .color(palette.warn)
-                                        .strong(),
-                                )
-                                .wrap(true),
-                            );
-                            if !retry.reason.trim().is_empty() {
+                    // Inline live retry countdown (visible even when Steps & Debug Details is collapsed).
+                    if entry.status == AiStatus::Running
+                        && !entry.pending
+                        && let Some(ref retry) = entry.active_retry
+                    {
+                        if visible_count > 0 {
+                            ui.add_space(6.0);
+                        }
+                        let rem_secs = retry_remaining_secs(retry.resume_at);
+                        request_retry_tick(ui.ctx(), retry.resume_at);
+                        let next_attempt = retry.attempt.saturating_add(1).min(retry.max_attempts);
+                        let status_line = if rem_secs > 0 {
+                            format!(
+                                "Attempt {}/{} failed — waiting {}s before retry {}/{} ({})...",
+                                retry.attempt,
+                                retry.max_attempts,
+                                rem_secs,
+                                next_attempt,
+                                retry.max_attempts,
+                                retry.wait_source_label()
+                            )
+                        } else {
+                            format!(
+                                "Attempt {}/{} failed — sending retry {}/{}...",
+                                retry.attempt, retry.max_attempts, next_attempt, retry.max_attempts
+                            )
+                        };
+                        egui::Frame::none()
+                            .fill(palette.subtle_bg)
+                            .stroke(egui::Stroke::new(1.0, palette.warn))
+                            .rounding(6.0)
+                            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(&retry.reason)
-                                            .monospace()
-                                            .color(palette.muted),
+                                        egui::RichText::new(status_line)
+                                            .color(palette.warn)
+                                            .strong(),
                                     )
                                     .wrap(true),
                                 );
-                            }
-                        });
-                }
-
-                if entry.stopped {
-                    if visible_count > 0 || !entry.subagents.is_empty() {
-                        ui.add_space(6.0);
+                                if !retry.reason.trim().is_empty() {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&retry.reason)
+                                                .monospace()
+                                                .color(palette.muted),
+                                        )
+                                        .wrap(true),
+                                    );
+                                }
+                            });
                     }
+
+                    if entry.stopped {
+                        if visible_count > 0 || !entry.subagents.is_empty() {
+                            ui.add_space(6.0);
+                        }
+                        egui::Frame::none()
+                            .fill(palette.subtle_bg)
+                            .stroke(egui::Stroke::new(1.0, palette.warn))
+                            .rounding(6.0)
+                            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Stopped by user — not recorded in PMM memory or database.",
+                                    )
+                                    .color(palette.warn)
+                                    .strong(),
+                                );
+                            });
+                    }
+
+                    // 4. Single-line summary bar & collapsible step trace (omitted on DB-restored cards without run metrics).
+                    if !entry.usage.endpoint.is_empty() || entry.usage.turns_used > 0 {
+                        ui.add_space(8.0);
+                        self.render_summary_bar(ui, entry, palette);
+                    } else {
+                        ui.add_space(4.0);
+                    }
+                    self.render_debug_details(ui, entry, palette);
+
+                    // 5. Footer action row (`Rerun` and `Copy` only).
+                    self.render_card_footer(
+                        ui,
+                        entry,
+                        palette,
+                        copy_text,
+                        copy_is_improved,
+                        actions,
+                    );
+                };
+                if is_slate_card {
                     egui::Frame::none()
-                        .fill(palette.subtle_bg)
-                        .stroke(egui::Stroke::new(1.0, palette.warn))
-                        .rounding(6.0)
-                        .inner_margin(egui::Margin::symmetric(8.0, 5.0))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(
-                                egui::RichText::new(
-                                    "Stopped by user — not recorded in PMM memory or database.",
-                                )
-                                .color(palette.warn)
-                                .strong(),
-                            );
-                        });
-                }
-
-                // 4. Single-line summary bar & collapsible step trace (omitted on DB-restored cards without run metrics).
-                if !entry.usage.endpoint.is_empty() || entry.usage.turns_used > 0 {
-                    ui.add_space(8.0);
-                    self.render_summary_bar(ui, entry, palette);
+                        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                        .show(ui, body_inner);
                 } else {
-                    ui.add_space(4.0);
+                    body_inner(ui);
                 }
-                self.render_debug_details(ui, entry, palette);
-
-                // 5. Footer action row (`Rerun` and `Copy` only).
-                self.render_card_footer(ui, entry, copy_text, copy_is_improved, actions);
             })
             .response;
         if let Some(c) = palette.citadel {
@@ -1072,48 +1125,104 @@ impl CCslipsApp {
         actions: &mut CardActions,
     ) {
         ui.horizontal_wrapped(|ui| {
+            let slate_pills = palette
+                .citadel
+                .as_ref()
+                .and_then(crate::ui::theme::chat::slate_header_pill_colors);
+            let is_slate_card = slate_pills.is_some();
             let header = if entry.usage.model.trim().is_empty() {
                 "Assistant".to_string()
             } else {
                 format!("Assistant ({})", entry.usage.model)
             };
-            ui.label(egui::RichText::new(header).strong().color(palette.succ));
+            let title_col = if is_slate_card {
+                egui::Color32::WHITE
+            } else {
+                palette.succ
+            };
+            ui.label(egui::RichText::new(header).strong().color(title_col));
             // Status badges always precede interactive buttons: `[status] [status] [button]`.
             let mut stop_tooltip: Option<&str> = None;
+            let light_pill = |ui: &mut egui::Ui,
+                              label: &str,
+                              fg: egui::Color32,
+                              bg: egui::Color32,
+                              border: egui::Color32,
+                              tip: &str| {
+                crate::ui::theme::pill_badge_filled(ui, label, fg, bg, border, false)
+                    .on_hover_text(tip);
+            };
             match entry.status {
                 AiStatus::Running => {
                     if entry.pending {
-                        pill_badge_tip(
-                            ui,
-                            "Pending",
-                            palette.warn,
-                            false,
-                            "Queued behind the active request; starts automatically when it finishes.",
-                        );
+                        if is_slate_card {
+                            light_pill(
+                                ui,
+                                "Pending",
+                                egui::Color32::from_rgb(0x8A, 0x52, 0x0A),
+                                egui::Color32::from_rgb(0xFE, 0xF3, 0xDB),
+                                egui::Color32::from_rgb(0xF2, 0xC9, 0x7D),
+                                "Queued behind the active request; starts automatically when it finishes.",
+                            );
+                        } else {
+                            pill_badge_tip(
+                                ui,
+                                "Pending",
+                                palette.warn,
+                                false,
+                                "Queued behind the active request; starts automatically when it finishes.",
+                            );
+                        }
                         stop_tooltip = Some("Cancel this queued request before it starts");
                     } else if entry.stop_requested {
                         ui.spinner();
-                        pill_badge_tip(
-                            ui,
-                            "Stopping...",
-                            palette.warn,
-                            false,
-                            "Waiting for the active request and any sub-agents to finish cancelling.",
-                        );
+                        if is_slate_card {
+                            light_pill(
+                                ui,
+                                "Stopping...",
+                                egui::Color32::from_rgb(0x8A, 0x52, 0x0A),
+                                egui::Color32::from_rgb(0xFE, 0xF3, 0xDB),
+                                egui::Color32::from_rgb(0xF2, 0xC9, 0x7D),
+                                "Waiting for the active request and any sub-agents to finish cancelling.",
+                            );
+                        } else {
+                            pill_badge_tip(
+                                ui,
+                                "Stopping...",
+                                palette.warn,
+                                false,
+                                "Waiting for the active request and any sub-agents to finish cancelling.",
+                            );
+                        }
                     } else {
                         ui.spinner();
                         if let Some(ref retry) = entry.active_retry {
                             let badge = format_retry_badge(ui.ctx(), retry);
-                            pill_badge_tip(
+                            let tip = format!(
+                                "Waiting before next attempt ({}).\n{}",
+                                retry.wait_source_label(),
+                                retry.reason
+                            );
+                            if is_slate_card {
+                                light_pill(
+                                    ui,
+                                    &badge,
+                                    egui::Color32::from_rgb(0x8A, 0x52, 0x0A),
+                                    egui::Color32::from_rgb(0xFE, 0xF3, 0xDB),
+                                    egui::Color32::from_rgb(0xF2, 0xC9, 0x7D),
+                                    &tip,
+                                );
+                            } else {
+                                pill_badge_tip(ui, &badge, palette.warn, false, &tip);
+                            }
+                        } else if is_slate_card {
+                            light_pill(
                                 ui,
-                                &badge,
-                                palette.warn,
-                                false,
-                                &format!(
-                                    "Waiting before next attempt ({}).\n{}",
-                                    retry.wait_source_label(),
-                                    retry.reason
-                                ),
+                                "Streaming...",
+                                egui::Color32::from_rgb(0x1E, 0x4E, 0x8C),
+                                egui::Color32::from_rgb(0xE0, 0xF0, 0xFE),
+                                egui::Color32::from_rgb(0x9C, 0xC8, 0xF5),
+                                "Receiving live tokens from endpoint.",
                             );
                         } else {
                             pill_badge_tip(
@@ -1130,7 +1239,9 @@ impl CCslipsApp {
                     }
                 }
                 AiStatus::Done => {
-                    if let Some(c) = palette.citadel {
+                    if let Some(((bg, border, fg), _)) = slate_pills {
+                        light_pill(ui, "Done", fg, bg, border, "Response completed successfully.");
+                    } else if let Some(c) = palette.citadel {
                         crate::ui::theme::pill_badge_filled(
                             ui,
                             "Done",
@@ -1157,12 +1268,32 @@ impl CCslipsApp {
                 }
                 AiStatus::Failed => {
                     if entry.stopped {
-                        pill_badge_tip(
+                        if is_slate_card {
+                            light_pill(
+                                ui,
+                                "Stopped",
+                                egui::Color32::from_rgb(0x8A, 0x52, 0x0A),
+                                egui::Color32::from_rgb(0xFE, 0xF3, 0xDB),
+                                egui::Color32::from_rgb(0xF2, 0xC9, 0x7D),
+                                "Stopped by user. Not recorded in PMM memory or database.",
+                            );
+                        } else {
+                            pill_badge_tip(
+                                ui,
+                                "Stopped",
+                                palette.warn,
+                                false,
+                                "Stopped by user. Not recorded in PMM memory or database.",
+                            );
+                        }
+                    } else if is_slate_card {
+                        light_pill(
                             ui,
-                            "Stopped",
-                            palette.warn,
-                            false,
-                            "Stopped by user. Not recorded in PMM memory or database.",
+                            "Failed",
+                            egui::Color32::from_rgb(0x9B, 0x22, 0x35),
+                            egui::Color32::from_rgb(0xFD, 0xE6, 0xE9),
+                            egui::Color32::from_rgb(0xF0, 0xA8, 0xB3),
+                            "The request encountered an error. Check Steps & Debug Details.",
                         );
                     } else {
                         pill_badge_tip(
@@ -1176,28 +1307,77 @@ impl CCslipsApp {
                 }
             }
             if !entry.in_memory {
-                pill_badge_tip(
-                    ui,
-                    "Stateless",
-                    palette.muted,
-                    true,
-                    "Not stored in PMM chat memory.",
-                );
+                if let Some((_, (bg, border, fg))) = slate_pills {
+                    light_pill(
+                        ui,
+                        "Stateless",
+                        fg,
+                        bg,
+                        border,
+                        "Not stored in PMM chat memory.",
+                    );
+                } else {
+                    pill_badge_tip(
+                        ui,
+                        "Stateless",
+                        palette.muted,
+                        true,
+                        "Not stored in PMM chat memory.",
+                    );
+                }
             }
-            if let Some(tip) = stop_tooltip
-                && ui.small_button("Stop").on_hover_text(tip).clicked()
-            {
-                actions.stop_id = Some(entry.job_id);
-            }
-            if !entry.in_memory
-                && entry.status == AiStatus::Done
-                && !entry.stopped
-                && ui
-                    .small_button("+ Add to Memory")
-                    .on_hover_text("Insert this prompt and final response into PMM chat history")
+            if let Some(tip) = stop_tooltip {
+                let clicked = if is_slate_card {
+                    ui.add(
+                        egui::Button::new(
+                            egui::RichText::new("Stop")
+                                .small()
+                                .color(egui::Color32::from_rgb(0x33, 0x4E, 0x68)),
+                        )
+                        .fill(egui::Color32::from_rgb(0xF4, 0xF8, 0xFB))
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            egui::Color32::from_rgb(0xC3, 0xD4, 0xE4),
+                        ))
+                        .rounding(3.0)
+                        .small(),
+                    )
+                    .on_hover_text(tip)
                     .clicked()
-            {
-                actions.add_to_memory_id = Some(entry.job_id);
+                } else {
+                    ui.small_button("Stop").on_hover_text(tip).clicked()
+                };
+                if clicked {
+                    actions.stop_id = Some(entry.job_id);
+                }
+            }
+            if !entry.in_memory && entry.status == AiStatus::Done && !entry.stopped {
+                let tip = "Insert this prompt and final response into PMM chat history";
+                let clicked = if is_slate_card {
+                    ui.add(
+                        egui::Button::new(
+                            egui::RichText::new("+ Add to Memory")
+                                .small()
+                                .color(egui::Color32::from_rgb(0x33, 0x4E, 0x68)),
+                        )
+                        .fill(egui::Color32::from_rgb(0xF4, 0xF8, 0xFB))
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            egui::Color32::from_rgb(0xC3, 0xD4, 0xE4),
+                        ))
+                        .rounding(3.0)
+                        .small(),
+                    )
+                    .on_hover_text(tip)
+                    .clicked()
+                } else {
+                    ui.small_button("+ Add to Memory")
+                        .on_hover_text(tip)
+                        .clicked()
+                };
+                if clicked {
+                    actions.add_to_memory_id = Some(entry.job_id);
+                }
             }
         });
     }
@@ -1206,17 +1386,33 @@ impl CCslipsApp {
     fn render_summary_bar(&self, ui: &mut egui::Ui, entry: &ChatEntry, palette: &UiPalette) {
         let duration_secs = format!("{:.1} s", entry.usage.total_duration_ms as f64 / 1000.0);
 
-        egui::Frame::none()
-            .fill(palette.subtle_bg)
-            .stroke(egui::Stroke::new(1.0, palette.assistant_border))
-            .rounding(6.0)
+        let slate = palette
+            .citadel
+            .as_ref()
+            .and_then(crate::ui::theme::chat::slate_card_colors);
+        let (fill, border, rounding, text_col, sep_col) = match slate {
+            Some((t_bg, t_border, _, _, body_fg, muted_fg)) => {
+                (t_bg, t_border, 3.0, body_fg, muted_fg)
+            }
+            None => (
+                palette.subtle_bg,
+                palette.assistant_border,
+                6.0,
+                palette.body,
+                palette.muted,
+            ),
+        };
+        let frame_resp = egui::Frame::none()
+            .fill(fill)
+            .stroke(egui::Stroke::new(1.0, border))
+            .rounding(rounding)
             .inner_margin(egui::Margin::symmetric(8.0, 4.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let sep = |ui: &mut egui::Ui| {
-                        ui.label(egui::RichText::new(" | ").monospace().color(palette.muted));
+                        ui.label(egui::RichText::new(" | ").monospace().color(sep_col));
                     };
                     ui.label(
                         egui::RichText::new(format!(
@@ -1225,7 +1421,7 @@ impl CCslipsApp {
                             entry.steps.len()
                         ))
                         .monospace()
-                        .color(palette.body),
+                        .color(text_col),
                     );
                     sep(ui);
                     ui.label(
@@ -1235,16 +1431,23 @@ impl CCslipsApp {
                             entry.usage.total_completion_tokens()
                         ))
                         .monospace()
-                        .color(palette.body),
+                        .color(text_col),
                     );
                     sep(ui);
                     ui.label(
                         egui::RichText::new(duration_secs)
                             .monospace()
-                            .color(palette.body),
+                            .color(text_col),
                     );
                 });
             });
+        if let Some(ref c) = palette.citadel {
+            crate::ui::theme::chat::paint_assistant_telemetry_accent(
+                ui.painter(),
+                frame_resp.response.rect,
+                c,
+            );
+        }
     }
 
     /// Renders collapsible `Steps & Debug Details` with structured run metadata (endpoint,
@@ -1630,6 +1833,7 @@ impl CCslipsApp {
         &self,
         ui: &mut egui::Ui,
         entry: &ChatEntry,
+        palette: &UiPalette,
         copy_text: Option<String>,
         copy_is_improved: bool,
         actions: &mut CardActions,
@@ -1640,16 +1844,33 @@ impl CCslipsApp {
             return;
         }
 
+        let slate = palette
+            .citadel
+            .as_ref()
+            .and_then(crate::ui::theme::chat::slate_card_colors);
         ui.add_space(6.0);
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if show_rerun
-                && ui
-                    .button("Rerun")
-                    .on_hover_text(
-                        "Drop this response from Chat & PMM and rerun using the current model and Think settings",
+        let footer_resp = ui.horizontal_wrapped(|ui| {
+            let slate_style = |ui: &mut egui::Ui, label: &str, tip: &str| {
+                if let Some((_, _, btn_bg, btn_border, _, btn_fg)) = slate {
+                    ui.add(
+                        egui::Button::new(egui::RichText::new(label).color(btn_fg))
+                            .fill(btn_bg)
+                            .stroke(egui::Stroke::new(1.0, btn_border))
+                            .rounding(3.0),
                     )
-                    .clicked()
+                    .on_hover_text(tip)
+                } else {
+                    ui.button(label).on_hover_text(tip)
+                }
+            };
+            if show_rerun
+                && slate_style(
+                    ui,
+                    "Rerun",
+                    "Drop this response from Chat & PMM and rerun using the current model and Think settings",
+                )
+                .clicked()
             {
                 actions.rerun_id = Some(entry.job_id);
             }
@@ -1659,15 +1880,18 @@ impl CCslipsApp {
                 } else {
                     "📋 Copy"
                 };
-                if ui
-                    .button(label)
-                    .on_hover_text("Copy the final response text to the clipboard")
-                    .clicked()
-                {
+                if slate_style(ui, label, "Copy the final response text to the clipboard").clicked() {
                     ui.ctx().copy_text(text);
                 }
             }
         });
+        if let Some(ref c) = palette.citadel {
+            crate::ui::theme::chat::paint_assistant_footer_accent(
+                ui.painter(),
+                footer_resp.response.rect,
+                c,
+            );
+        }
     }
 
     /// Renders assistant response Markdown or structured `Errors Found` + LCS word diff.

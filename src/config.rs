@@ -204,8 +204,8 @@ impl CitadelTheme {
             text_primary: "#1A2433".into(),
             text_secondary: "#50657E".into(),
             text_muted: "#8497B0".into(),
-            chat_user_bg: "#E2F0FF".into(),
-            chat_assistant_bg: "#F8FBFF".into(),
+            chat_user_bg: "#DCEBFA".into(),
+            chat_assistant_bg: "#FFFFFF".into(),
         }
     }
 }

@@ -360,14 +360,46 @@ pub fn paint_interlocking_tab(
     }
 }
 
-/// Paints the vivid cyan top accent bar above the active frameless right-panel tab.
-pub fn paint_right_tab_accent(painter: &egui::Painter, btn_rect: egui::Rect, _c: &ResolvedCitadel) {
-    let r = btn_rect.expand2(egui::vec2(2.0, 1.0));
-    painter.line_segment(
-        [
-            egui::pos2(r.left(), r.top()),
-            egui::pos2(r.right(), r.top()),
-        ],
-        egui::Stroke::new(2.0, CYAN_VIVID),
+/// Populates a pre-allocated background `ShapeIdx` slot with the steel-slate active-tab
+/// backing for the right-panel tab strip so crisp white label text stays strictly in front.
+pub fn paint_right_tab_accent_slot(
+    painter: &egui::Painter,
+    slot: egui::layers::ShapeIdx,
+    btn_rect: egui::Rect,
+) {
+    let r = btn_rect.expand2(egui::vec2(3.5, 2.0));
+    let shapes = vec![
+        egui::Shape::rect_filled(r, 0.0, super::SLATE_HEADER_BG),
+        egui::Shape::line_segment(
+            [
+                egui::pos2(r.left(), r.top()),
+                egui::pos2(r.right(), r.top()),
+            ],
+            egui::Stroke::new(2.0, super::SLATE_CYAN_ACCENT),
+        ),
+        egui::Shape::rect_filled(
+            egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 2.5, r.bottom())),
+            0.0,
+            super::SLATE_CYAN_ACCENT,
+        ),
+        egui::Shape::rect_filled(
+            egui::Rect::from_center_size(
+                egui::pos2(r.right() - 3.0, r.top() + 3.0),
+                egui::vec2(2.6, 2.6),
+            ),
+            0.0,
+            super::AMBER_ACCENT,
+        ),
+    ];
+    painter.set(slot, egui::Shape::Vec(shapes));
+}
+
+/// Paints a subtle bottom rail tick under an inactive right-panel tab.
+pub fn paint_right_tab_inactive_tick(painter: &egui::Painter, btn_rect: egui::Rect) {
+    let y = btn_rect.bottom() + 1.5;
+    painter.rect_filled(
+        egui::Rect::from_center_size(egui::pos2(btn_rect.center().x, y), egui::vec2(3.0, 2.0)),
+        0.0,
+        super::BORDER_STEEL_CYAN,
     );
 }

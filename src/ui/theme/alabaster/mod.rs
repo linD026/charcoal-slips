@@ -30,7 +30,31 @@ pub(crate) const CHIP_BORDER_HOVER: egui::Color32 = egui::Color32::from_rgb(0x56
 /// Recessed subtle blush-white editor surface and blush-pink active cursor line.
 pub(crate) const EDITOR_BG: egui::Color32 = egui::Color32::from_rgb(0xFC, 0xF6, 0xF9);
 pub(crate) const EDITOR_ACTIVE_LINE: egui::Color32 = egui::Color32::from_rgb(0xF4, 0xE3, 0xEC);
-/// Soft ice-white fill for sharp rectangular divider label tags.
-pub(crate) const TAG_BG: egui::Color32 = egui::Color32::from_rgb(0xF4, 0xF8, 0xFD);
 /// Inactive interlocking tab surface fill.
 pub(crate) const INACTIVE_TAB_BG: egui::Color32 = egui::Color32::from_rgb(0xEE, 0xF4, 0xFA);
+
+/// Steel-slate chat card and right-panel tab palette constants for **Alabaster Citadel**.
+/// Keeps `BORDER_STEEL_CYAN` (`#86BBD8`) and existing Alabaster ornaments intact.
+pub(crate) const SLATE_CANVAS_BG: egui::Color32 = egui::Color32::from_rgb(0xEC, 0xF3, 0xF9);
+pub(crate) const SLATE_CARD_BORDER: egui::Color32 = egui::Color32::from_rgb(0x9B, 0xB5, 0xCD);
+pub(crate) const SLATE_HEADER_BG: egui::Color32 = egui::Color32::from_rgb(0x74, 0x8B, 0xA3);
+pub(crate) const SLATE_CYAN_ACCENT: egui::Color32 = egui::Color32::from_rgb(0x38, 0xBD, 0xF8);
+pub(crate) const SLATE_DONE_BG: egui::Color32 = egui::Color32::from_rgb(0xE1, 0xF7, 0xEC);
+pub(crate) const SLATE_DONE_BORDER: egui::Color32 = egui::Color32::from_rgb(0xA7, 0xE3, 0xC6);
+pub(crate) const SLATE_DONE_TEXT: egui::Color32 = egui::Color32::from_rgb(0x1E, 0x7E, 0x5A);
+pub(crate) const SLATE_TELEMETRY_BG: egui::Color32 = egui::Color32::from_rgb(0xF3, 0xF7, 0xFB);
+pub(crate) const SLATE_TELEMETRY_BORDER: egui::Color32 = egui::Color32::from_rgb(0xD4, 0xE1, 0xED);
+pub(crate) const SLATE_BTN_BG: egui::Color32 = egui::Color32::from_rgb(0xF4, 0xF8, 0xFB);
+pub(crate) const SLATE_BTN_BORDER: egui::Color32 = egui::Color32::from_rgb(0xC3, 0xD4, 0xE4);
+pub(crate) const SLATE_USER_BG: egui::Color32 = egui::Color32::from_rgb(0xDC, 0xEB, 0xFA);
+pub(crate) const SLATE_USER_BORDER: egui::Color32 = egui::Color32::from_rgb(0x8F, 0xB2, 0xD4);
+pub(crate) const SLATE_USER_TITLE: egui::Color32 = egui::Color32::from_rgb(0x2B, 0x6C, 0xB0);
+pub(crate) const SLATE_USER_TIME: egui::Color32 = egui::Color32::from_rgb(0x5A, 0x76, 0x94);
+pub(crate) const SLATE_BODY_TEXT: egui::Color32 = egui::Color32::from_rgb(0x1E, 0x29, 0x3B);
+pub(crate) const SLATE_MUTED_TEXT: egui::Color32 = egui::Color32::from_rgb(0x33, 0x4E, 0x68);
+pub(crate) const SLATE_STATELESS_BG: egui::Color32 = egui::Color32::from_rgb(0xE2, 0xEA, 0xF2);
+pub(crate) const SLATE_STATELESS_BORDER: egui::Color32 = egui::Color32::from_rgb(0xB8, 0xCB, 0xE0);
+/// Cool-navy drop shadow (`#1A365D` @ `18/255`) and faint canvas dot-grid (`#5A85B0` @ `32/255`).
+pub(crate) const SLATE_SHADOW: egui::Color32 = egui::Color32::from_rgba_premultiplied(2, 4, 7, 18);
+pub(crate) const SLATE_DOT_GRID: egui::Color32 =
+    egui::Color32::from_rgba_premultiplied(11, 17, 22, 32);
