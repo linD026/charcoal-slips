@@ -106,37 +106,47 @@ impl CCslipsApp {
             )
             .show_inside(ui, |ui| {
                 let baseline_slot = palette.citadel.map(|_| ui.painter().add(egui::Shape::Noop));
-                let tab_resp = ui.horizontal(|ui| {
-                    let Some(ref path) = self.current_file else {
-                        ui.label(egui::RichText::new("No file open").color(palette.muted));
-                        return;
-                    };
+                // Scroll long filenames horizontally so the tab chip never forces CentralPanel
+                // wider than its allocated rect onto adjacent panels.
+                let tab_resp = egui::ScrollArea::horizontal()
+                    .id_source("central_editor_tab_strip")
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let Some(ref path) = self.current_file else {
+                                ui.label(egui::RichText::new("No file open").color(palette.muted));
+                                return;
+                            };
 
-                    let wd = std::path::Path::new(&self.config.build.working_directory);
-                    let is_dirty = self
-                        .file_sync
-                        .is_buffer_dirty(self.editor.text_generation());
-                    if render_file_tab_chip(
-                        ui,
-                        palette,
-                        wd,
-                        path,
-                        is_dirty,
-                        self.file_sync.external_state,
-                        true,
-                        "Close file",
-                    ) == TabChipAction::Close
-                    {
-                        request_close = true;
-                    }
-                });
-                if let (Some(c), Some(slot)) = (palette.citadel, baseline_slot) {
+                            let wd = std::path::Path::new(&self.config.build.working_directory);
+                            let is_dirty = self
+                                .file_sync
+                                .is_buffer_dirty(self.editor.text_generation());
+                            if render_file_tab_chip(
+                                ui,
+                                palette,
+                                wd,
+                                path,
+                                is_dirty,
+                                self.file_sync.external_state,
+                                true,
+                                "Close file",
+                            ) == TabChipAction::Close
+                            {
+                                request_close = true;
+                            }
+                        })
+                    });
+                if let (Some(c), Some(slot)) = (palette.citadel, baseline_slot)
+                    && ui.max_rect().is_positive()
+                {
                     // Extend the baseline flush to the inner 90° square boundary on both sides.
                     crate::ui::theme::panels::paint_central_tab_bar_baseline(
                         ui.painter(),
                         slot,
                         ui.max_rect(),
-                        tab_resp.response.rect.bottom() - 0.5,
+                        tab_resp.inner.response.rect.bottom() - 0.5,
                         &c,
                     );
                 }
@@ -159,16 +169,25 @@ impl CCslipsApp {
             egui::Frame::central_panel(&ctx.style())
         };
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            let orig_rect = ui.max_rect();
+            if !orig_rect.is_positive() {
+                // Skip painting and interaction if an extreme window resize collapses the pane.
+                return;
+            }
+            // Clip CentralPanel strictly to its own frame bounds so it cannot paint over or
+            // intercept clicks from neighboring side panels sharing `LayerId::background()`.
+            let frame_clip = if let Some(c) = palette.citadel {
+                let inset = c.outer_border_px + c.moat_trench_px + c.inner_border_px;
+                orig_rect.expand(inset + 0.5).intersect(ui.clip_rect())
+            } else {
+                orig_rect.intersect(ui.clip_rect())
+            };
+            ui.set_clip_rect(frame_clip);
+
             let panel_outer_rect = palette.citadel.map(|c| {
-                let outer_rect = ui
-                    .max_rect()
-                    .expand(c.outer_border_px + c.moat_trench_px + c.inner_border_px);
-                crate::ui::theme::panels::paint_central_backdrop(
-                    ctx,
-                    ui.painter(),
-                    ui.max_rect(),
-                    &c,
-                );
+                let outer_rect =
+                    orig_rect.expand(c.outer_border_px + c.moat_trench_px + c.inner_border_px);
+                crate::ui::theme::panels::paint_central_backdrop(ctx, ui.painter(), orig_rect, &c);
                 (c, outer_rect)
             });
             let editor_id = egui::Id::new("latex_editor");
@@ -184,12 +203,14 @@ impl CCslipsApp {
                 light_body_top = Some(top_y);
                 let editor_rect =
                     egui::Rect::from_min_max(egui::pos2(avail.left(), top_y), avail.right_bottom());
-                crate::ui::theme::panels::paint_editor_surface_backdrop(
-                    ctx,
-                    ui.painter(),
-                    editor_rect,
-                    &c,
-                );
+                if editor_rect.is_positive() {
+                    crate::ui::theme::panels::paint_editor_surface_backdrop(
+                        ctx,
+                        ui.painter(),
+                        editor_rect,
+                        &c,
+                    );
+                }
             }
             self.render_deleted_file_notice(ui);
             self.render_conflict_bottom_banner(ui);

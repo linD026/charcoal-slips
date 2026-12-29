@@ -122,6 +122,9 @@ pub fn paint_concentric_moat_frame(
     outer_cut: f32,
 ) {
     let outer_rect = rect.shrink(0.5);
+    if !outer_rect.is_positive() {
+        return;
+    }
     let inner_inset = concentric_inner_inset(c);
     let inner_rect = outer_rect.shrink(inner_inset);
     let outer_w = (c.outer_border_px + 0.35).max(1.25);

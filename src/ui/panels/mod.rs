@@ -21,6 +21,10 @@ use std::path::PathBuf;
 /// Fixed width (in logical pixels) of a folded side-panel icon strip.
 const FOLDED_STRIP_WIDTH: f32 = 32.0;
 
+/// Minimum width (in logical pixels) reserved for the **Central Editor** so expanding
+/// side panels (especially the **General Panel**) never crush it to zero width.
+pub(crate) const MIN_CENTRAL_WIDTH: f32 = 200.0;
+
 /// Side of the main window where a collapsible panel is anchored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelSide {
@@ -77,6 +81,9 @@ pub fn render_collapsible_side_panel(
 
     let inner = if *is_open {
         let panel_id = egui::Id::new(id);
+        // Reserve room for the Central Editor so no side panel can consume 100% of the
+        // remaining viewport width and force Central to overflow on `LayerId::background()`.
+        let max_width = (ctx.available_rect().width() - MIN_CENTRAL_WIDTH).max(min_width);
         let panel = match side {
             PanelSide::Left => egui::SidePanel::left(panel_id),
             PanelSide::Right => egui::SidePanel::right(panel_id),
@@ -84,6 +91,7 @@ pub fn render_collapsible_side_panel(
         .resizable(true)
         .default_width(*width)
         .min_width(min_width)
+        .max_width(max_width)
         .frame(outer_frame);
 
         panel.show(ctx, |ui| {
@@ -418,6 +426,109 @@ mod tests {
         assert!(
             (right_w - 320.0).abs() < 1.0,
             "right_w drifted to {right_w}"
+        );
+    }
+
+    #[test]
+    fn oversized_general_panel_preserves_central_editor_width() {
+        let ctx = egui::Context::default();
+        let citadel = crate::ui::theme::ResolvedCitadel::from_config(
+            &crate::config::CitadelTheme::gilded_bastion(),
+        );
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+
+        let mut left_w = 200.0;
+        let mut right_w = 320.0;
+        let mut general_w = 1200.0;
+        let mut left_rect = egui::Rect::NOTHING;
+        let mut right_rect = egui::Rect::NOTHING;
+        let mut general_rect = egui::Rect::NOTHING;
+        let mut central_rect = egui::Rect::NOTHING;
+
+        for _ in 0..2 {
+            let mut l_open = true;
+            let mut r_open = true;
+            let mut g_open = true;
+            let _ = ctx.run(raw.clone(), |ctx| {
+                left_rect = render_collapsible_side_panel(
+                    ctx,
+                    "clamp_left",
+                    PanelSide::Left,
+                    "Workspace",
+                    &mut l_open,
+                    &mut left_w,
+                    160.0,
+                    &[],
+                    Some(&citadel),
+                    false,
+                    |_| {},
+                    |ui| {
+                        ui.label("tree");
+                    },
+                )
+                .response
+                .rect;
+                right_rect = render_collapsible_side_panel(
+                    ctx,
+                    "clamp_right",
+                    PanelSide::Right,
+                    "",
+                    &mut r_open,
+                    &mut right_w,
+                    200.0,
+                    &[],
+                    Some(&citadel),
+                    false,
+                    |_| {},
+                    |ui| {
+                        ui.label("right");
+                    },
+                )
+                .response
+                .rect;
+                general_rect = render_collapsible_side_panel(
+                    ctx,
+                    "clamp_general",
+                    PanelSide::Right,
+                    "",
+                    &mut g_open,
+                    &mut general_w,
+                    240.0,
+                    &[],
+                    Some(&citadel),
+                    true,
+                    |_| {},
+                    |ui| {
+                        ui.label("general");
+                    },
+                )
+                .response
+                .rect;
+                central_rect = egui::CentralPanel::default()
+                    .show(ctx, |ui| {
+                        ui.label("editor");
+                    })
+                    .response
+                    .rect;
+            });
+        }
+
+        assert!(
+            central_rect.width() >= MIN_CENTRAL_WIDTH - 0.5,
+            "central_rect shrunk below {MIN_CENTRAL_WIDTH}: {central_rect:?}"
+        );
+        assert!(left_rect.max.x <= central_rect.min.x + 0.5);
+        assert!(central_rect.max.x <= general_rect.min.x + 0.5);
+        assert!(general_rect.max.x <= right_rect.min.x + 0.5);
+        assert!(
+            general_w <= (1400.0 - 200.0 - 320.0 - MIN_CENTRAL_WIDTH) + 1.0,
+            "general_w was not clamped: {general_w}"
         );
     }
 }

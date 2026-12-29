@@ -104,6 +104,9 @@ pub fn vertical_gradient_shape(
     top: egui::Color32,
     bot: egui::Color32,
 ) -> egui::Shape {
+    if !rect.is_positive() {
+        return egui::Shape::Noop;
+    }
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), top);
     mesh.colored_vertex(rect.right_top(), top);
@@ -121,6 +124,9 @@ pub fn paint_vertical_gradient(
     top: egui::Color32,
     bot: egui::Color32,
 ) {
+    if !rect.is_positive() {
+        return;
+    }
     painter.add(vertical_gradient_shape(rect, top, bot));
 }
 
