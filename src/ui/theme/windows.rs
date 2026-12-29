@@ -12,12 +12,20 @@ pub fn with_window_backdrop<R>(
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let slot = citadel.map(|_| ui.painter().add(egui::Shape::Noop));
+    let origin = ui.min_rect();
+    if let Some(c) = citadel
+        && c.modal_crest_height_px > 0.0
+    {
+        // Reserve clearance below the top-edge modal crest figure so content never crowds it.
+        ui.add_space(c.modal_crest_height_px + 6.0);
+    }
     let out = body(ui);
     if let (Some(c), Some(slot)) = (citadel, slot) {
         // `egui::Window`'s `Resize` sets `ui.max_rect()` to `default_size` even when the rendered
-        // frame shrinks tightly around content; use `ui.min_rect()` so the gradient, hairline,
-        // and bottom constellation PNG never extend past the window border.
-        let body_rect = ui.min_rect();
+        // frame shrinks tightly around content; use `ui.min_rect()` (unioned with `origin` to
+        // preserve the top crest clearance) so the gradient, hairline, and bottom constellation
+        // PNG never extend past the window border.
+        let body_rect = ui.min_rect().union(origin);
         let assets = ThemeAssets::get_for(ui.ctx(), c.is_dark);
         let mut shapes = Vec::with_capacity(4);
 

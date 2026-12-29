@@ -39,8 +39,8 @@ impl CCslipsApp {
 
         floating_window(ctx, "Subagent Notes")
             .open(&mut is_open)
-            .default_width(540.0)
-            .default_height(420.0)
+            .default_width(560.0)
+            .default_height(440.0)
             .min_width(380.0)
             .min_height(240.0)
             .show(ctx, |ui| {
@@ -87,7 +87,6 @@ impl CCslipsApp {
                             egui::RichText::new(
                                 "Session tasks are automatically deleted on Clear and app exit. Pin a task to keep it in Persistent Tasks.",
                             )
-                            .small()
                             .color(palette.muted),
                         )
                         .wrap(true),
@@ -111,9 +110,7 @@ impl CCslipsApp {
                             );
                             if index.persistent.is_empty() {
                                 ui.label(
-                                    egui::RichText::new("  (none pinned)")
-                                        .small()
-                                        .color(palette.muted),
+                                    egui::RichText::new("  (none pinned)").color(palette.muted),
                                 );
                             } else {
                                 for task in index.persistent.iter().rev() {
@@ -134,7 +131,6 @@ impl CCslipsApp {
                             if index.session.is_empty() {
                                 ui.label(
                                     egui::RichText::new("  (no session sub-agent notes yet)")
-                                        .small()
                                         .color(palette.muted),
                                 );
                             } else {
@@ -245,18 +241,13 @@ fn render_task_card(
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(task_status_meta(task))
-                        .small()
                         .color(task_status_color(task, palette)),
                 )
                 .wrap(true),
             );
             ui.add(
-                egui::Label::new(
-                    egui::RichText::new(task.brief_summary())
-                        .small()
-                        .color(palette.muted),
-                )
-                .wrap(true),
+                egui::Label::new(egui::RichText::new(task.brief_summary()).color(palette.muted))
+                    .wrap(true),
             );
             if !task.subagents.is_empty() {
                 ui.add_space(4.0);
@@ -408,7 +399,6 @@ fn render_collapsible_subagent_row(
             ui.label(
                 egui::RichText::new(format!("{}L · {}", sub.lines, format_bytes(sub.bytes)))
                     .monospace()
-                    .small()
                     .color(palette.muted),
             );
             pill_badge_tip(
@@ -435,13 +425,12 @@ fn render_collapsible_subagent_row(
                         egui::RichText::new(&sub.subagent_id)
                             .monospace()
                             .strong()
-                            .small()
                             .color(palette.body),
                     )
                     .sense(egui::Sense::click()),
                 );
                 let name_resp = ui.add(
-                    egui::Label::new(egui::RichText::new(&sub.name).small().color(palette.body))
+                    egui::Label::new(egui::RichText::new(&sub.name).color(palette.body))
                         .truncate(true)
                         .sense(egui::Sense::click()),
                 );
@@ -467,16 +456,14 @@ fn render_collapsible_subagent_row(
                 .max_col_width((avail - 64.0).max(80.0))
                 .show(ui, |ui| {
                     if !sub.role.trim().is_empty() {
-                        ui.label(egui::RichText::new("Role").small().color(palette.muted));
+                        ui.label(egui::RichText::new("Role").color(palette.muted));
                         ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&sub.role).small().color(palette.body),
-                            )
-                            .wrap(true),
+                            egui::Label::new(egui::RichText::new(&sub.role).color(palette.body))
+                                .wrap(true),
                         );
                         ui.end_row();
                     }
-                    ui.label(egui::RichText::new("Size").small().color(palette.muted));
+                    ui.label(egui::RichText::new("Size").color(palette.muted));
                     ui.label(
                         egui::RichText::new(format!(
                             "{} lines · {}",
@@ -484,24 +471,19 @@ fn render_collapsible_subagent_row(
                             format_bytes(sub.bytes)
                         ))
                         .monospace()
-                        .small()
                         .color(palette.body),
                     );
                     ui.end_row();
 
-                    ui.label(egui::RichText::new("Summary").small().color(palette.muted));
+                    ui.label(egui::RichText::new("Summary").color(palette.muted));
                     let summary_text = if sub.summary.trim().is_empty() {
                         "(no summary)"
                     } else {
                         sub.summary.trim()
                     };
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(summary_text)
-                                .small()
-                                .color(palette.body),
-                        )
-                        .wrap(true),
+                        egui::Label::new(egui::RichText::new(summary_text).color(palette.body))
+                            .wrap(true),
                     );
                     ui.end_row();
                 });
