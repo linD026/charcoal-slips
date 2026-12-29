@@ -232,6 +232,8 @@ impl AgentContext {
                 self.listed_dir_keys.clear();
                 self.memory_read = false;
                 self.memory_read_unchanged = false;
+                self.listed_subagent_note_keys.clear();
+                self.fetched_subagent_note_keys.clear();
             } else {
                 break;
             }

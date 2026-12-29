@@ -89,7 +89,7 @@ fn find_improved_marker(summary: &str) -> Option<(usize, &'static str)> {
         IMPROVED_MARKERS
             .iter()
             .filter_map(|&m| summary.rfind(m).map(|idx| (idx, m)))
-            .max_by_key(|(idx, _)| *idx)
+            .max_by_key(|(idx, m)| (*idx + m.len(), m.len()))
     })
 }
 

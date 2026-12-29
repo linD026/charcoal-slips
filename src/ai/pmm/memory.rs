@@ -187,6 +187,7 @@ impl ConversationMemory {
         messages: Vec<OllamaMessage>,
         compression: Option<(String, usize, String)>,
     ) {
+        self.dropped_leading_count = 0;
         self.messages = messages;
         if let Some((summary, covered, strategy)) = compression {
             self.set_compression(summary, covered, &strategy);
@@ -338,6 +339,9 @@ impl ConversationMemory {
             let drop_idx = self.compressed_count();
             if drop_idx < self.messages.len() {
                 let removed = self.messages.remove(drop_idx);
+                if drop_idx == 0 {
+                    self.dropped_leading_count += 1;
+                }
                 let removed_chars = removed.content.as_deref().map_or(0, |c| c.chars().count())
                     + removed.thinking.as_deref().map_or(0, |t| t.chars().count());
                 total = total.saturating_sub(removed_chars);

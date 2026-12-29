@@ -251,6 +251,7 @@ impl ChatState {
     /// `assistant` or trailing `user` message if trimming split a turn).
     pub fn restore_entries_from_memory(&mut self) {
         self.entries.clear();
+        self.memory.dropped_leading_count = 0;
         let msgs = self.memory.messages();
         let mut i = 0;
         while i < msgs.len() {
@@ -1083,6 +1084,15 @@ pub fn rerun_entry(
         chat.memory.reset_compression();
     }
 
+    let restored_in_memory = if old.status == AiStatus::Failed {
+        old.tool_name
+            .as_deref()
+            .and_then(crate::ai::tools::find_tool)
+            .is_none_or(|t| !t.stateless_by_default)
+    } else {
+        old.in_memory
+    };
+
     let mut replacement = ChatEntry::new_running(
         new_job_id,
         old.user_message,
@@ -1090,7 +1100,7 @@ pub fn rerun_entry(
         old.tool_name.clone(),
         old.selection,
         old.memory_user_prompt.clone(),
-        old.in_memory,
+        restored_in_memory,
         &config,
     );
     replacement.pending = true;
