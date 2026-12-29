@@ -19,3 +19,9 @@ Agents modifying `src/editor/`, `src/ui/panels/central.rs`, `src/ui/panels/docum
    - Never wrap `VirtualCodeEditor::show` in `ui.push_id(editor_id, ...)` or use `allocate_exact_size` with an auto-ID. Always allocate space and call `ui.interact(full_rect, editor_id, ...)` so `request_focus(editor_id)`, `set_focus_lock_filter(editor_id, ...)`, and the AccessKit focus tree node share the exact same `egui::Id`.
 8. **Center Current Line on Panel Toggles, Layout Shifts & Jumps:**
    - Whenever a side/PDF panel is opened or collapsed (`res.toggled`), `VirtualCodeEditor::sync_style` invalidates line layouts (`had_prior_layout && layout_changed`), or a jump/tag action (`Ctrl+]`, `Ctrl+T`, `jump_request`) runs, call `center_on_cursor()` / `Align::Center` via `ScrollArea::vertical_scroll_offset` so the current cursor line stays centered in the middle of the editor.
+9. **Maintain Central ↔ General Editor Feature Parity (`owner_editor_id`):**
+   - Wire all editor features (autocomplete popouts, hover preview cards, `\begin`/`\end` sync undo guards, vertical edit mode, conflict resolution, and formatting/navigation shortcuts) symmetrically for both Central Editor (`src/ui/panels/central.rs`) and General Panel Editor tabs (`src/ui/panels/general.rs`) instead of hardcoding `self.editor` / `self.current_file`.
+   - Tag shared popout/overlay state (`CompletionMenuState`, `HoverCardState`) with `owner_editor_id: Option<egui::Id>` so an unfocused or unhovered pane never clears another pane's active popout.
+10. **Gate Editor Input Strictly on Focus & Modifiers:**
+    - Gate all editor-scoped keyboard handlers (vertical edit mode, autocomplete navigation, formatting shortcuts) on `ctx.memory(|m| m.has_focus(editor_id))` so unfocused panes never hijack global input.
+    - Explicitly reject unintended modifiers (`Alt` / `Shift`) on single-key bindings (`Tab`, `Enter`, `Arrow*`) so OS window switching or selection never triggers editor completions or actions.
