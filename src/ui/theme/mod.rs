@@ -91,7 +91,14 @@ pub mod panels {
         if c.is_dark {
             bastion::panels::paint_panel_tab_baseline(painter, slot, visual_rect, y, tab_end_x, c);
         } else {
-            alabaster::panels::paint_panel_tab_baseline(painter, slot, visual_rect, y, c);
+            alabaster::panels::paint_panel_tab_baseline(
+                painter,
+                slot,
+                visual_rect,
+                y,
+                tab_end_x,
+                c,
+            );
         }
     }
 
@@ -152,7 +159,9 @@ pub mod panels {
                 painter, slot, bar_rect, y, tab_end_x, c,
             );
         } else {
-            alabaster::panels::paint_central_tab_bar_baseline(painter, slot, bar_rect, y, c);
+            alabaster::panels::paint_central_tab_bar_baseline(
+                painter, slot, bar_rect, y, tab_end_x, c,
+            );
         }
     }
 

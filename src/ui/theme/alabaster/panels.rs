@@ -1,7 +1,10 @@
 //! **Alabaster Citadel** light-mode panel frames, solid cyan interlocking tabs,
 //! and editor surface helpers.
 
-use super::{CYAN_VIVID, EDITOR_ACTIVE_LINE, EDITOR_BG, INACTIVE_TAB_BG, OUTER_ICE_BLUE};
+use super::{
+    AMBER_ACCENT, BORDER_STEEL_CYAN, CYAN_SOFT, CYAN_VIVID, EDITOR_ACTIVE_LINE, EDITOR_BG,
+    INACTIVE_TAB_BG, OUTER_ICE_BLUE, SLATE_CYAN_ACCENT, SLATE_HEADER_BG,
+};
 use crate::ui::theme::{
     DecorSlot, ResolvedCitadel, ThemeAssets, lerp_color, paint_vertical_gradient,
     top_chamfered_points_asym,
@@ -28,6 +31,205 @@ pub fn active_file_row_shape(rect: egui::Rect, c: &ResolvedCitadel) -> egui::Sha
             egui::Stroke::new(2.0, c.accent_warm),
         ),
     ])
+}
+
+/// Appends compact mid-left/mid-right stacked micro-bars and mid-bottom 5-pip accents
+/// tucked strictly inside the `4.5px` moat gap between `outer` and `inner`.
+fn push_perimeter_pips(shapes: &mut Vec<egui::Shape>, outer: egui::Rect, inner: egui::Rect) {
+    if outer.height() >= 140.0 {
+        let my = outer.center().y;
+        let gap_l = (inner.left() - outer.left()).max(2.6);
+        let w = 2.2_f32.min(gap_l - 1.0).max(1.4);
+        let left_x = outer.left() + (gap_l - w) * 0.5;
+        let right_x = outer.right() - (gap_l - w) * 0.5 - w;
+        for x in [left_x, right_x] {
+            shapes.push(egui::Shape::rect_filled(
+                egui::Rect::from_min_max(egui::pos2(x, my - 7.0), egui::pos2(x + w, my - 1.5)),
+                0.0,
+                SLATE_HEADER_BG.linear_multiply(0.82),
+            ));
+            shapes.push(egui::Shape::rect_filled(
+                egui::Rect::from_min_max(egui::pos2(x, my + 1.5), egui::pos2(x + w, my + 4.0)),
+                0.0,
+                SLATE_CYAN_ACCENT.linear_multiply(0.88),
+            ));
+            shapes.push(egui::Shape::rect_filled(
+                egui::Rect::from_min_max(egui::pos2(x, my + 6.5), egui::pos2(x + w, my + 8.5)),
+                0.0,
+                AMBER_ACCENT.linear_multiply(0.90),
+            ));
+        }
+    }
+
+    if outer.width() >= 160.0 {
+        let mx = outer.center().x;
+        let by = outer.bottom();
+        let top = (by - 3.4).max(inner.bottom() + 0.6);
+        let bot = by - 0.8;
+        if bot > top {
+            for (ox, col) in [
+                (-14.0, BORDER_STEEL_CYAN),
+                (-7.0, SLATE_CYAN_ACCENT),
+                (0.0, AMBER_ACCENT),
+                (7.0, SLATE_HEADER_BG),
+                (14.0, BORDER_STEEL_CYAN),
+            ] {
+                shapes.push(egui::Shape::rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(mx + ox - 1.6, top),
+                        egui::pos2(mx + ox + 1.6, bot),
+                    ),
+                    0.0,
+                    col.linear_multiply(0.90),
+                ));
+            }
+        }
+    }
+}
+
+/// Appends the **Alabaster Citadel** tab-bar decoration along `y` (`tab_decoration.png` style):
+/// 1. Right-of-tab low overlapping cyan/amber/slate squares with opaque tinted fills so the
+///    outer ice-blue rim never slices through the inner area, plus an L-branch and 3 fading pips.
+/// 2. Far-right 2×5 dot grid and 4-bar ascending meter with amber pip seated cleanly above the
+///    outer ice-blue rim.
+///
+/// Auto-hides either element when open tabs leave insufficient horizontal space.
+fn push_tab_bar_square_decor(
+    shapes: &mut Vec<egui::Shape>,
+    right_x: f32,
+    y: f32,
+    tab_end_x: f32,
+    c: &ResolvedCitadel,
+) {
+    let gap = (c.outer_border_px + c.moat_trench_px).max(3.0);
+    let outer_y = y - gap;
+    let sx = tab_end_x + 12.0;
+    let rx = right_x - 14.0;
+    let draw_cluster = right_x - sx > 88.0;
+    let draw_meter = rx - 56.0 > tab_end_x + 98.0;
+
+    if draw_cluster {
+        let base_white = c.citadel_grad[0];
+        let cyan_fill = lerp_color(base_white, CYAN_SOFT, 0.16);
+        let amber_fill = lerp_color(base_white, AMBER_ACCENT, 0.14);
+        let slate_fill = lerp_color(base_white, SLATE_HEADER_BG, 0.14);
+
+        // Opaque filled squares prevent the outer ice-blue baseline from bleeding through.
+        let big = egui::Rect::from_min_max(
+            egui::pos2(sx + 4.0, y - 13.5),
+            egui::pos2(sx + 16.5, y - 1.5),
+        );
+        shapes.push(egui::Shape::rect_filled(big, 0.0, cyan_fill));
+        shapes.push(egui::Shape::rect_stroke(
+            big,
+            0.0,
+            egui::Stroke::new(1.0, CYAN_VIVID),
+        ));
+
+        let amber_sq = egui::Rect::from_min_max(
+            egui::pos2(sx + 12.0, y - 16.5),
+            egui::pos2(sx + 20.5, y - 8.0),
+        );
+        shapes.push(egui::Shape::rect_filled(amber_sq, 0.0, amber_fill));
+        shapes.push(egui::Shape::rect_stroke(
+            amber_sq,
+            0.0,
+            egui::Stroke::new(0.95, AMBER_ACCENT),
+        ));
+
+        let slate_sq = egui::Rect::from_min_max(
+            egui::pos2(sx + 0.5, y - 10.5),
+            egui::pos2(sx + 5.0, y - 6.0),
+        );
+        shapes.push(egui::Shape::rect_filled(slate_sq, 0.0, slate_fill));
+        shapes.push(egui::Shape::rect_stroke(
+            slate_sq,
+            0.0,
+            egui::Stroke::new(0.85, SLATE_HEADER_BG),
+        ));
+
+        // Sleek L-branch trace + 3 fading micro-squares.
+        shapes.push(egui::Shape::line(
+            vec![
+                egui::pos2(sx + 24.0, y - 7.5),
+                egui::pos2(sx + 38.0, y - 7.5),
+                egui::pos2(sx + 42.5, y - 3.0),
+                egui::pos2(sx + 54.0, y - 3.0),
+            ],
+            egui::Stroke::new(0.95, BORDER_STEEL_CYAN),
+        ));
+        shapes.push(egui::Shape::line_segment(
+            [
+                egui::pos2(sx + 30.0, y - 12.0),
+                egui::pos2(sx + 30.0, y - 3.5),
+            ],
+            egui::Stroke::new(0.9, SLATE_CYAN_ACCENT),
+        ));
+        for (ox, col, alpha) in [
+            (59.0, AMBER_ACCENT, 235u8),
+            (65.0, SLATE_CYAN_ACCENT, 200u8),
+            (71.0, BORDER_STEEL_CYAN, 150u8),
+        ] {
+            let tint = egui::Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), alpha);
+            shapes.push(egui::Shape::rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(sx + ox, y - 4.4),
+                    egui::pos2(sx + ox + 2.8, y - 1.6),
+                ),
+                0.0,
+                tint,
+            ));
+        }
+    }
+
+    if draw_meter {
+        let meter_base = outer_y - 1.2;
+        for row in 0..2 {
+            for col in 0..5 {
+                let px = rx - 46.0 + (col as f32) * 4.5;
+                let py = meter_base - 8.5 + (row as f32) * 4.5;
+                let alpha = (64 + col * 36).min(215) as u8;
+                let dot_col = egui::Color32::from_rgba_unmultiplied(
+                    SLATE_HEADER_BG.r(),
+                    SLATE_HEADER_BG.g(),
+                    SLATE_HEADER_BG.b(),
+                    alpha,
+                );
+                shapes.push(egui::Shape::rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(px, py), egui::vec2(2.0, 2.0)),
+                    0.0,
+                    dot_col,
+                ));
+            }
+        }
+        for (k, (bh, col)) in [
+            (4.5, SLATE_CYAN_ACCENT),
+            (7.5, SLATE_HEADER_BG),
+            (10.5, CYAN_VIVID),
+            (7.0, BORDER_STEEL_CYAN),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bx = rx - 20.0 + (k as f32) * 4.8;
+            shapes.push(egui::Shape::rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(bx, meter_base - bh),
+                    egui::pos2(bx + 3.0, meter_base),
+                ),
+                0.0,
+                col.linear_multiply(0.90),
+            ));
+        }
+        shapes.push(egui::Shape::rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(rx - 0.8, meter_base - 3.0),
+                egui::pos2(rx + 2.2, meter_base),
+            ),
+            0.0,
+            AMBER_ACCENT,
+        ));
+    }
 }
 
 /// Builds the open-top dual-line cyan/ice-blue frame for the editor body below `top_y`:
@@ -69,10 +271,12 @@ fn body_dual_frame_shapes(
         egui::pos2(outer.left() + bot_cut, outer.bottom()),
         egui::pos2(outer.left(), outer.bottom() - bot_cut),
     ];
-    vec![
+    let mut shapes = vec![
         egui::Shape::closed_line(outer_pts, egui::Stroke::new(1.0, OUTER_ICE_BLUE)),
         egui::Shape::rect_stroke(inner, 0.0, egui::Stroke::new(1.35, CYAN_VIVID)),
-    ]
+    ];
+    push_perimeter_pips(&mut shapes, outer, inner);
+    shapes
 }
 
 /// Paints the **Alabaster Citadel** dual-line cyan/ice-blue body frame starting at `rect.top()`.
@@ -123,6 +327,11 @@ pub fn paint_concentric_moat_frame(
         inner_sides,
         egui::Stroke::new(1.35, CYAN_VIVID),
     ));
+    let mut pips = Vec::new();
+    push_perimeter_pips(&mut pips, outer, inner);
+    if !pips.is_empty() {
+        painter.add(egui::Shape::Vec(pips));
+    }
 }
 
 /// Paints the panel gradient and decorative overlay for a Light-mode side panel.
@@ -163,15 +372,25 @@ pub fn paint_panel_backdrop(
 }
 
 /// Draws the continuous dual-line cyan/ice-blue frame starting at the tab baseline (`y`)
-/// behind the interlocking active tab so the active tab cleanly merges into the body below.
+/// behind the interlocking active tab so the active tab cleanly merges into the body below,
+/// layered with the overlapping-square cluster and right-side meter flourish when space allows.
 pub fn paint_panel_tab_baseline(
     painter: &egui::Painter,
     slot: egui::layers::ShapeIdx,
     visual_rect: egui::Rect,
     y: f32,
+    tab_end_x: f32,
     c: &ResolvedCitadel,
 ) {
-    let shapes = body_dual_frame_shapes(visual_rect, y, c);
+    let mut shapes = body_dual_frame_shapes(visual_rect, y, c);
+    let gap = (c.outer_border_px + c.moat_trench_px).max(3.0);
+    push_tab_bar_square_decor(
+        &mut shapes,
+        visual_rect.right() - 0.5 - gap,
+        y,
+        tab_end_x,
+        c,
+    );
     painter.set(slot, egui::Shape::Vec(shapes));
 }
 
@@ -216,34 +435,35 @@ pub fn paint_editor_surface_backdrop(
 }
 
 /// Draws the dual-line cyan/ice-blue top baseline beneath Central's editor tab bar flush to
-/// the inner and outer walls (masked cleanly behind the active interlocking tab).
+/// the inner and outer walls (masked cleanly behind the active interlocking tab), layered with
+/// the overlapping-square cluster and right-side meter flourish when space allows.
 pub fn paint_central_tab_bar_baseline(
     painter: &egui::Painter,
     slot: egui::layers::ShapeIdx,
     bar_rect: egui::Rect,
     y: f32,
+    tab_end_x: f32,
     c: &ResolvedCitadel,
 ) {
     let gap = (c.outer_border_px + c.moat_trench_px).max(3.0);
     let left_x = bar_rect.left() - 5.0 - 0.5;
     let right_x = bar_rect.right() + 4.0 + 0.5;
     let outer_y = y - gap;
-    painter.set(
-        slot,
-        egui::Shape::Vec(vec![
-            egui::Shape::line_segment(
-                [
-                    egui::pos2(left_x - gap, outer_y),
-                    egui::pos2(right_x + gap, outer_y),
-                ],
-                egui::Stroke::new(1.0, OUTER_ICE_BLUE),
-            ),
-            egui::Shape::line_segment(
-                [egui::pos2(left_x, y), egui::pos2(right_x, y)],
-                egui::Stroke::new(1.35, CYAN_VIVID),
-            ),
-        ]),
-    );
+    let mut shapes = vec![
+        egui::Shape::line_segment(
+            [
+                egui::pos2(left_x - gap, outer_y),
+                egui::pos2(right_x + gap, outer_y),
+            ],
+            egui::Stroke::new(1.0, OUTER_ICE_BLUE),
+        ),
+        egui::Shape::line_segment(
+            [egui::pos2(left_x, y), egui::pos2(right_x, y)],
+            egui::Stroke::new(1.35, CYAN_VIVID),
+        ),
+    ];
+    push_tab_bar_square_decor(&mut shapes, right_x, y, tab_end_x, c);
+    painter.set(slot, egui::Shape::Vec(shapes));
 }
 
 /// Populates `bg_idx` with the asymmetric open-bottom interlocking tab chip in vivid cyan
