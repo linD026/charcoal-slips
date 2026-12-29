@@ -7,16 +7,17 @@ impl VirtualCodeEditor {
     /// Installs `egui` focus-lock filters when `has_focus` and processes all text, clipboard,
     /// IME, undo/redo, and caret navigation events for the current frame.
     ///
-    /// Returns `true` if `self.rope` was mutated on this frame.
+    /// Returns `(changed, was_undo_or_redo)` if `self.rope` was mutated on this frame.
     pub(crate) fn handle_keyboard_and_clipboard(
         &mut self,
         ui: &mut egui::Ui,
         editor_id: egui::Id,
         has_focus: bool,
         visible_line_count: usize,
-    ) -> bool {
+    ) -> (bool, bool) {
         if !has_focus {
-            return false;
+            self.ime_preedit = None;
+            return (false, false);
         }
 
         ui.ctx().memory_mut(|m| {
@@ -44,10 +45,11 @@ impl VirtualCodeEditor {
             i.events.clone()
         });
         if events.is_empty() {
-            return false;
+            return (false, false);
         }
 
         let mut changed = false;
+        let mut was_undo_or_redo = false;
 
         for event in events {
             match event {
@@ -60,6 +62,7 @@ impl VirtualCodeEditor {
                 egui::Event::Cut => {
                     let (s, e) = self.selection_bounds();
                     if s < e {
+                        self.ime_preedit = None;
                         ui.ctx().copy_text(self.slice_chars_string(s, e));
                         self.replace_char_range(s, e, "", true);
                         changed = true;
@@ -67,6 +70,50 @@ impl VirtualCodeEditor {
                 }
                 egui::Event::Paste(text) => {
                     if !text.is_empty() {
+                        self.ime_preedit = None;
+                        let (s, e) = self.selection_bounds();
+                        self.replace_char_range(s, e, &text, true);
+                        changed = true;
+                    }
+                }
+                egui::Event::CompositionStart => {
+                    let (s, e) = self.selection_bounds();
+                    if s < e {
+                        self.replace_char_range(s, e, "", true);
+                        changed = true;
+                    }
+                    let pos = self.head_char.min(self.len_chars());
+                    self.ime_preedit = Some((pos, pos));
+                }
+                egui::Event::CompositionUpdate(text) => {
+                    let (start, end) = if let Some((ps, pe)) = self.ime_preedit {
+                        let len = self.len_chars();
+                        (ps.min(len), pe.min(len))
+                    } else {
+                        let (s, e) = self.selection_bounds();
+                        if s < e {
+                            self.replace_char_range(s, e, "", true);
+                        }
+                        let pos = self.head_char.min(self.len_chars());
+                        (pos, pos)
+                    };
+                    self.replace_char_range(start, end, &text, false);
+                    let new_end = start + text.chars().count();
+                    self.ime_preedit = Some((start, new_end));
+                    changed = true;
+                }
+                egui::Event::CompositionEnd(text) => {
+                    if let Some((ps, pe)) = self.ime_preedit.take() {
+                        let len = self.len_chars();
+                        let (ps, pe) = (ps.min(len), pe.min(len));
+                        if ps < pe {
+                            self.replace_char_range(ps, pe, "", false);
+                        }
+                        if !text.is_empty() {
+                            self.replace_char_range(ps, ps, &text, true);
+                        }
+                        changed = true;
+                    } else if !text.is_empty() {
                         let (s, e) = self.selection_bounds();
                         self.replace_char_range(s, e, &text, true);
                         changed = true;
@@ -81,6 +128,7 @@ impl VirtualCodeEditor {
                     {
                         continue;
                     }
+                    self.ime_preedit = None;
                     let (s, e) = self.selection_bounds();
                     self.replace_char_range(s, e, &text, true);
                     changed = true;
@@ -91,21 +139,25 @@ impl VirtualCodeEditor {
                     modifiers,
                     ..
                 } => {
-                    if self.handle_key_event(
+                    let (key_changed, key_undo) = self.handle_key_event(
                         ui,
                         key,
                         modifiers,
                         window_just_focused,
                         visible_line_count,
-                    ) {
+                    );
+                    if key_changed {
                         changed = true;
+                    }
+                    if key_undo {
+                        was_undo_or_redo = true;
                     }
                 }
                 _ => {}
             }
         }
 
-        changed
+        (changed, was_undo_or_redo)
     }
 
     fn handle_key_event(
@@ -115,26 +167,35 @@ impl VirtualCodeEditor {
         modifiers: egui::Modifiers,
         window_just_focused: bool,
         visible_line_count: usize,
-    ) -> bool {
+    ) -> (bool, bool) {
         if modifiers.command {
             match key {
                 egui::Key::A => {
                     self.set_cursor(0, self.len_chars(), false);
-                    return false;
+                    return (false, false);
                 }
-                egui::Key::Z if modifiers.shift => return self.redo(),
-                egui::Key::Z => return self.undo(),
-                egui::Key::Y => return self.redo(),
+                egui::Key::Z if modifiers.shift => {
+                    let did = self.redo();
+                    return (did, did);
+                }
+                egui::Key::Z => {
+                    let did = self.undo();
+                    return (did, did);
+                }
+                egui::Key::Y => {
+                    let did = self.redo();
+                    return (did, did);
+                }
                 _ => {}
             }
         }
 
         // Ignore Alt+Tab / Alt-modified navigation when switching OS windows.
         if modifiers.alt {
-            return false;
+            return (false, false);
         }
 
-        match key {
+        let changed = match key {
             egui::Key::Enter if !modifiers.command => {
                 let (s, e) = self.selection_bounds();
                 self.replace_char_range(s, e, "\n", true);
@@ -154,7 +215,7 @@ impl VirtualCodeEditor {
                     let del_start = if modifiers.command {
                         self.prev_word_boundary(s)
                     } else {
-                        s - 1
+                        self.step_char_left(s)
                     };
                     self.replace_char_range(del_start, s, "", true);
                     true
@@ -171,7 +232,7 @@ impl VirtualCodeEditor {
                     let del_end = if modifiers.command {
                         self.next_word_boundary(e)
                     } else {
-                        e + 1
+                        self.step_char_right(e)
                     };
                     self.replace_char_range(e, del_end, "", true);
                     true
@@ -226,12 +287,37 @@ impl VirtualCodeEditor {
                 false
             }
             _ => false,
+        };
+        (changed, false)
+    }
+
+    /// Steps one visual character left, treating `\r\n` as a single atomic newline unit.
+    pub(crate) fn step_char_left(&self, idx: usize) -> usize {
+        let buf = self.buffer.borrow();
+        let idx = idx.min(buf.rope.len_chars());
+        if idx >= 2 && buf.rope.char(idx - 1) == '\n' && buf.rope.char(idx - 2) == '\r' {
+            idx - 2
+        } else {
+            idx.saturating_sub(1)
+        }
+    }
+
+    /// Steps one visual character right, treating `\r\n` as a single atomic newline unit.
+    pub(crate) fn step_char_right(&self, idx: usize) -> usize {
+        let buf = self.buffer.borrow();
+        let total = buf.rope.len_chars();
+        let idx = idx.min(total);
+        if idx + 1 < total && buf.rope.char(idx) == '\r' && buf.rope.char(idx + 1) == '\n' {
+            idx + 2
+        } else {
+            (idx + 1).min(total)
         }
     }
 
     fn move_head(&mut self, new_head: usize, keep_anchor: bool) {
         let clamped = new_head.min(self.len_chars());
         self.head_char = clamped;
+        self.head_prefer_next_row = false;
         if !keep_anchor {
             self.anchor_char = clamped;
         }
@@ -254,9 +340,9 @@ impl VirtualCodeEditor {
                 self.prev_word_boundary(self.head_char)
             }
         } else if right {
-            (self.head_char + 1).min(self.len_chars())
+            self.step_char_right(self.head_char)
         } else {
-            self.head_char.saturating_sub(1)
+            self.step_char_left(self.head_char)
         };
         self.move_head(target, shift);
     }
@@ -265,7 +351,10 @@ impl VirtualCodeEditor {
         let cur_line = self.char_to_line(self.head_char);
         let cur_col = self.head_char.saturating_sub(self.line_to_char(cur_line));
         let cur_galley = self.ensure_line_galley(ui, cur_line);
-        let cur_cursor = cur_galley.from_ccursor(egui::text::CCursor::new(cur_col));
+        let cur_cursor = cur_galley.from_ccursor(egui::text::CCursor {
+            index: cur_col,
+            prefer_next_row: self.head_prefer_next_row,
+        });
 
         let x_target = self
             .preferred_x
@@ -281,6 +370,7 @@ impl VirtualCodeEditor {
                 .min(self.line_len_chars_trimmed(cur_line));
             let new_head = self.line_to_char(cur_line) + col;
             self.head_char = new_head;
+            self.head_prefer_next_row = next_c.ccursor.prefer_next_row;
             if !shift {
                 self.anchor_char = new_head;
             }
@@ -297,6 +387,7 @@ impl VirtualCodeEditor {
                 .min(self.line_len_chars_trimmed(cur_line));
             let new_head = self.line_to_char(cur_line) + col;
             self.head_char = new_head;
+            self.head_prefer_next_row = next_c.ccursor.prefer_next_row;
             if !shift {
                 self.anchor_char = new_head;
             }
@@ -325,6 +416,7 @@ impl VirtualCodeEditor {
         let new_head = self.line_to_char(target_line) + col;
 
         self.head_char = new_head;
+        self.head_prefer_next_row = ccursor.ccursor.prefer_next_row;
         if !shift {
             self.anchor_char = new_head;
         }

@@ -115,6 +115,7 @@ pub struct ActiveLineStyle {
 pub struct VirtualEditorOutput {
     pub response: egui::Response,
     pub changed: bool,
+    pub was_undo_or_redo: bool,
     pub has_focus: bool,
     pub cursor_range: Option<(usize, usize)>,
     pub hovered_char_idx: Option<usize>,
@@ -134,6 +135,8 @@ pub struct VirtualCodeEditor {
     local_flat_cache: Option<(u64, String)>,
     anchor_char: usize,
     head_char: usize,
+    pub(crate) head_prefer_next_row: bool,
+    pub(crate) ime_preedit: Option<(usize, usize)>,
     pub(crate) lines: Vec<CachedLine>,
 
     /// Style & wrap fingerprint for invalidating per-line `Galley` caches.
@@ -183,6 +186,8 @@ impl VirtualCodeEditor {
             local_flat_cache: None,
             anchor_char: 0,
             head_char: 0,
+            head_prefer_next_row: false,
+            ime_preedit: None,
             lines: vec![CachedLine::default()],
             font_size_bits: 0,
             pixels_per_point_bits: 0,
@@ -228,6 +233,8 @@ impl VirtualCodeEditor {
         self.local_flat_cache = None;
         self.anchor_char = 0;
         self.head_char = 0;
+        self.head_prefer_next_row = false;
+        self.ime_preedit = None;
         self.preferred_x = None;
         self.sync_from_shared();
     }
@@ -239,6 +246,8 @@ impl VirtualCodeEditor {
         self.local_flat_cache = None;
         self.anchor_char = 0;
         self.head_char = 0;
+        self.head_prefer_next_row = false;
+        self.ime_preedit = None;
         self.preferred_x = None;
         self.lines = vec![CachedLine {
             height: self.row_height,
@@ -827,6 +836,7 @@ impl VirtualCodeEditor {
             || self.wrap_width_bits != wrap_bits
             || self.dark_mode != dark_mode;
 
+        let colors_just_initialized = self.colors.is_none();
         self.row_height = row_height;
         if lex_changed || layout_changed {
             self.font_size_bits = font_bits;
@@ -843,7 +853,7 @@ impl VirtualCodeEditor {
                 line.height = row_height;
             }
             self.offsets_dirty = true;
-            if label_cmds_changed {
+            if colors_just_initialized || label_cmds_changed {
                 self.propagate_states_range(0, usize::MAX);
             }
             if had_prior_layout && layout_changed && self.pending_scroll_char.is_none() {
@@ -1093,13 +1103,19 @@ impl VirtualCodeEditor {
         }
 
         let before = &line_str[..brace_start];
-        let is_begin = if before.ends_with("\\begin") {
-            true
+        let (is_begin, tag_len) = if before.ends_with("\\begin") {
+            (true, 6usize)
         } else if before.ends_with("\\end") {
-            false
+            (false, 4usize)
         } else {
             return None;
         };
+        let tag_start_byte = before.len() - tag_len;
+        if crate::utils::latex::is_escaped_byte(line_str.as_bytes(), tag_start_byte)
+            || is_in_latex_comment(&line_str, tag_start_byte)
+        {
+            return None;
+        }
 
         let env_name = line_str[brace_start + 1..brace_end].to_string();
         let buf = self.buffer.borrow();
@@ -1113,8 +1129,8 @@ impl VirtualCodeEditor {
             let mut depth = 1usize;
             let mut pos = 0usize;
             while pos < window.len() {
-                let nb = window[pos..].find("\\begin{").map(|i| pos + i);
-                let ne = window[pos..].find("\\end{").map(|i| pos + i);
+                let nb = find_next_unescaped_env_tag(&window, pos, "\\begin{");
+                let ne = find_next_unescaped_env_tag(&window, pos, "\\end{");
                 match (nb, ne) {
                     (Some(b), Some(e)) if b < e => {
                         depth += 1;
@@ -1150,8 +1166,8 @@ impl VirtualCodeEditor {
             let mut depth = 1usize;
             let mut pos = window.len();
             while pos > 0 {
-                let pb = window[..pos].rfind("\\begin{");
-                let pe = window[..pos].rfind("\\end{");
+                let pb = find_prev_unescaped_env_tag(&window, pos, "\\begin{");
+                let pe = find_prev_unescaped_env_tag(&window, pos, "\\end{");
                 match (pb, pe) {
                     (Some(b), Some(e)) if e > b => {
                         depth += 1;
@@ -1182,6 +1198,47 @@ impl VirtualCodeEditor {
         }
         None
     }
+}
+
+/// Returns `true` if `byte_idx` falls after an unescaped `%` comment marker on its line.
+fn is_in_latex_comment(text: &str, byte_idx: usize) -> bool {
+    let line_start = text[..byte_idx].rfind('\n').map_or(0, |i| i + 1);
+    let bytes = text.as_bytes();
+    let mut i = line_start;
+    while i < byte_idx {
+        if bytes[i] == b'%' && !crate::utils::latex::is_escaped_byte(bytes, i) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn find_next_unescaped_env_tag(window: &str, mut pos: usize, needle: &str) -> Option<usize> {
+    while pos < window.len() {
+        let rel = window[pos..].find(needle)?;
+        let idx = pos + rel;
+        if !crate::utils::latex::is_escaped_byte(window.as_bytes(), idx)
+            && !is_in_latex_comment(window, idx)
+        {
+            return Some(idx);
+        }
+        pos = idx + needle.len();
+    }
+    None
+}
+
+fn find_prev_unescaped_env_tag(window: &str, mut pos: usize, needle: &str) -> Option<usize> {
+    while pos > 0 {
+        let idx = window[..pos].rfind(needle)?;
+        if !crate::utils::latex::is_escaped_byte(window.as_bytes(), idx)
+            && !is_in_latex_comment(window, idx)
+        {
+            return Some(idx);
+        }
+        pos = idx;
+    }
+    None
 }
 
 impl MonitoredResource for VirtualCodeEditor {

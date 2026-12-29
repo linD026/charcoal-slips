@@ -273,7 +273,7 @@ impl VirtualCodeEditor {
             }
             let hide_caret_and_selection = hide_caret_and_selection || self.is_alt_dragging;
 
-            let changed =
+            let (changed, was_undo_or_redo) =
                 self.handle_keyboard_and_clipboard(ui, editor_id, has_focus, visible_lines_count);
             if changed {
                 response.mark_changed();
@@ -283,6 +283,12 @@ impl VirtualCodeEditor {
             let updated_total = self.line_count();
             let first_vis = first_line.min(updated_total.saturating_sub(1));
             let last_vis = last_line.min(updated_total.saturating_sub(1));
+            // Pre-shape visible lines and refresh cumulative Y offsets before painting so
+            // wrapped-line height changes never overlap subsequent lines or gutter numbers.
+            for line_idx in first_vis..=last_vis {
+                self.ensure_line_galley(ui, line_idx);
+            }
+            self.ensure_offsets();
 
             let (sel_start, sel_end) = self.selection_bounds();
             let has_selection = sel_start < sel_end;
@@ -417,7 +423,10 @@ impl VirtualCodeEditor {
             let head_galley = self.ensure_line_galley(ui, head_line);
             self.ensure_offsets();
             let caret_in_galley = head_galley
-                .pos_from_ccursor(egui::text::CCursor::new(head_col))
+                .pos_from_ccursor(egui::text::CCursor {
+                    index: head_col,
+                    prefer_next_row: self.head_prefer_next_row,
+                })
                 .min;
             let caret_y = text_origin.y + self.line_y_offsets[head_line] + caret_in_galley.y;
             let caret_pos = egui::pos2(text_origin.x + caret_in_galley.x, caret_y);
@@ -468,6 +477,7 @@ impl VirtualCodeEditor {
             output_opt = Some(VirtualEditorOutput {
                 response,
                 changed,
+                was_undo_or_redo,
                 has_focus,
                 cursor_range: Some((self.anchor_char, self.head_char)),
                 hovered_char_idx,

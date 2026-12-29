@@ -287,7 +287,9 @@ impl CCslipsApp {
             // Intercept text changes to trigger synchronous paired environment updating.
             if output.changed || autocomplete_handled {
                 self.frame_was_edit = true;
-                apply_sync_env_edits_for(&mut self.editor, &output);
+                if !output.was_undo_or_redo {
+                    apply_sync_env_edits_for(&mut self.editor, &output);
+                }
             }
 
             {

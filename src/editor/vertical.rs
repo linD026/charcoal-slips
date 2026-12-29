@@ -58,6 +58,15 @@ pub fn handle_vertical_edit_input_for(
     scroll_to_vc: &mut bool,
     last_vc_action_time: &mut f64,
 ) -> Option<&'static str> {
+    let has_focus = ctx.memory(|m| m.has_focus(editor_id));
+    if !has_focus {
+        if vertical_cursor.is_some() {
+            *vertical_cursor = None;
+            return Some("[SYSTEM] Vertical edit mode deactivated.");
+        }
+        return None;
+    }
+
     if toggle_mode {
         ctx.input_mut(|i| {
             i.events.retain(|e| match e {
@@ -111,12 +120,30 @@ pub fn handle_vertical_edit_input_for(
                     }
                 }
                 egui::Event::Key {
-                    key, pressed: true, ..
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
                 } => match key {
                     egui::Key::Escape => {
                         clear_vc = true;
                         restore_focus = true;
                         consume = true;
+                    }
+                    egui::Key::Z if modifiers.command && modifiers.shift => {
+                        editor.redo();
+                        consume = true;
+                        text_changed = true;
+                    }
+                    egui::Key::Z if modifiers.command => {
+                        editor.undo();
+                        consume = true;
+                        text_changed = true;
+                    }
+                    egui::Key::Y if modifiers.command => {
+                        editor.redo();
+                        consume = true;
+                        text_changed = true;
                     }
                     egui::Key::ArrowUp => {
                         vc.active_line = vc.active_line.saturating_sub(1);
@@ -144,6 +171,18 @@ pub fn handle_vertical_edit_input_for(
                         text_changed = true;
                         cursor_moved = true;
                     }
+                    egui::Key::Delete => {
+                        apply_vertical_delete_on(editor, &vc);
+                        consume = true;
+                        text_changed = true;
+                        cursor_moved = true;
+                    }
+                    egui::Key::Tab if !modifiers.alt && !modifiers.command => {
+                        vc.col = apply_vertical_insert_on(editor, &vc, "\t");
+                        consume = true;
+                        text_changed = true;
+                        cursor_moved = true;
+                    }
                     egui::Key::Enter => {
                         vc.col = apply_vertical_insert_on(editor, &vc, "\n");
                         consume = true;
@@ -152,6 +191,14 @@ pub fn handle_vertical_edit_input_for(
                     }
                     _ => {}
                 },
+                egui::Event::CompositionEnd(text) => {
+                    if !text.is_empty() {
+                        vc.col = apply_vertical_insert_on(editor, &vc, text);
+                        consume = true;
+                        text_changed = true;
+                        cursor_moved = true;
+                    }
+                }
                 egui::Event::Text(text) => {
                     if !(text == "\t" && i.modifiers.alt) {
                         vc.col = apply_vertical_insert_on(editor, &vc, text);
@@ -281,6 +328,15 @@ fn apply_vertical_backspace_on(editor: &mut VirtualCodeEditor, vc: &VerticalCurs
         }
     });
     vc.col.saturating_sub(1)
+}
+
+fn apply_vertical_delete_on(editor: &mut VirtualCodeEditor, vc: &VerticalCursor) {
+    apply_vertical_line_edit_on(editor, vc, |ed, line_start, col_pos, line_len| {
+        if col_pos < line_len {
+            let del_start = line_start + col_pos;
+            ed.replace_char_range(del_start, del_start + 1, "", true);
+        }
+    });
 }
 
 #[cfg(test)]
