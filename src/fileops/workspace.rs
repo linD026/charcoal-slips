@@ -35,34 +35,55 @@ pub fn invalidate_dir_cache() {
 /// preservation, and `rename` so crashes or concurrent readers never see truncated files.
 pub(crate) fn atomic_write_file(path: &Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let parent = path
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    // Resolve symlink target so atomic rename updates the target instead of unlinking the symlink.
+    let target_buf = if fs::symlink_metadata(path)
+        .ok()
+        .is_some_and(|m| m.file_type().is_symlink())
+    {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    let target = target_buf.as_path();
+
+    let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
     let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let tmp_path = parent.join(format!(".{}.ccslips-{}-{}.tmp", file_name, pid, nanos));
-    let existing_perms = fs::metadata(path).ok().map(|m| m.permissions());
+    let tmp_path = parent.join(format!(
+        ".{}.ccslips-{}-{}-{}.tmp",
+        file_name, pid, nanos, seq
+    ));
+    let existing_perms = fs::metadata(target).ok().map(|m| m.permissions());
 
+    let mut created = false;
     let write_res = (|| -> std::io::Result<()> {
         let mut f = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp_path)?;
+        created = true;
         if let Some(perms) = existing_perms {
             let _ = f.set_permissions(perms);
         }
         f.write_all(content.as_bytes())?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp_path, path)?;
+        fs::rename(&tmp_path, target)?;
         Ok(())
     })();
 
-    if write_res.is_err() {
+    if write_res.is_err() && created {
         let _ = fs::remove_file(&tmp_path);
     }
     write_res

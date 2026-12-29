@@ -214,11 +214,29 @@ struct PickerDir {
 /// Builds a pruned directory tree containing only files accepted by `allow_file`
 /// and subdirectories that hold at least one matching descendant.
 fn build_picker_dir(dir: &Path, allow_file: &dyn Fn(&Path) -> bool) -> Option<PickerDir> {
+    let mut visited = std::collections::HashSet::new();
+    build_picker_dir_inner(dir, allow_file, &mut visited, 0)
+}
+
+fn build_picker_dir_inner(
+    dir: &Path,
+    allow_file: &dyn Fn(&Path) -> bool,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    depth: usize,
+) -> Option<PickerDir> {
+    const MAX_PICKER_DEPTH: usize = 16;
+    if depth > MAX_PICKER_DEPTH {
+        return None;
+    }
+    let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if !visited.insert(canon) {
+        return None;
+    }
     let listed = crate::fileops::list_sorted_dir_entries(dir, None, false);
     let (sub_dirs, raw_files) = &*listed;
     let dirs: Vec<PickerDir> = sub_dirs
         .iter()
-        .filter_map(|d| build_picker_dir(d, allow_file))
+        .filter_map(|d| build_picker_dir_inner(d, allow_file, visited, depth + 1))
         .collect();
     let files: Vec<PathBuf> = raw_files
         .iter()
@@ -474,13 +492,19 @@ impl CCslipsApp {
                                 ));
                                 return false;
                             }
-                            // Clean local buffer with newer disk contents: skip write and let
-                            // external sync reload the file cleanly without clobbering disk.
+                            // Clean local buffer with newer disk contents: reload in-place so
+                            // exit/build/replace-all are never blocked by a clean tab.
+                            let len = pane.editor.len_chars();
+                            pane.editor.replace_char_range(0, len, &disk_text, true);
+                            pane.file_sync.last_disk_mtime = meta.modified().ok();
+                            pane.file_sync.last_disk_len = meta.len();
+                            pane.file_sync.last_disk_hash = disk_hash;
+                            pane.file_sync.saved_text_generation = pane.editor.text_generation();
                             self.append_log(&format!(
-                                "[FILE] ⚠ Skipped General save (file changed on disk): {}",
+                                "[FILE] Reloaded clean General tab from disk: {}",
                                 path.display()
                             ));
-                            return false;
+                            return true;
                         }
                     }
                 }
@@ -541,6 +565,9 @@ impl CCslipsApp {
             Some(GeneralTabItem::Pdf)
         );
         self.general_panel.tabs.remove(tab_idx);
+        if tab_idx < self.general_panel.active_idx {
+            self.general_panel.active_idx = self.general_panel.active_idx.saturating_sub(1);
+        }
         if was_pdf {
             self.general_panel.pdf_search_has_focus = false;
         }
@@ -620,11 +647,27 @@ impl CCslipsApp {
 
         self.editor.center_on_cursor();
         pane.editor.center_on_cursor();
-        let general_name = pane
-            .file
+        let general_file_after = pane.file.clone();
+        let general_name = general_file_after
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(none)".to_string());
+        let remove_ghost_or_dup = match general_file_after.as_deref() {
+            None => true,
+            Some(p) => self
+                .general_panel
+                .tabs
+                .iter()
+                .enumerate()
+                .any(|(i, t)| {
+                    i != tab_idx
+                        && matches!(t, GeneralTabItem::Editor(other) if other.file.as_deref().is_some_and(|op| paths_match_tab(op, p)))
+                }),
+        };
+        if remove_ghost_or_dup {
+            self.general_panel.tabs.remove(tab_idx);
+            self.general_panel.clamp_indices();
+        }
         self.config.editor.last_opened_file = self
             .current_file
             .as_ref()
@@ -1093,11 +1136,11 @@ impl CCslipsApp {
                             GeneralTabItem::Markdown(md) => md.path.clone(),
                             _ => return,
                         };
-                        let live_editor_idx = if self
+                        let central_matches = self
                             .current_file
                             .as_deref()
-                            .is_some_and(|p| paths_match_tab(p, &target_path))
-                        {
+                            .is_some_and(|p| paths_match_tab(p, &target_path));
+                        let live_editor_idx = if central_matches {
                             None
                         } else {
                             self.general_panel
@@ -1120,7 +1163,7 @@ impl CCslipsApp {
                         };
                         // Borrow live editor text directly via disjoint fields or `split_at_mut`
                         // so live Markdown preview never duplicates the buffer.
-                        let md_action = if self.current_file.as_deref() == Some(&target_path) {
+                        let md_action = if central_matches {
                             let live_text = self.editor.flat_text();
                             match &mut self.general_panel.tabs[active_idx] {
                                 GeneralTabItem::Markdown(md) => render_markdown_tab(
@@ -1261,6 +1304,10 @@ impl CCslipsApp {
                 }));
         if !is_open || !self.general_panel.is_pdf_active() {
             self.general_panel.pdf_search_has_focus = false;
+        }
+        if !is_open {
+            self.general_panel.focus_on_general_panel = false;
+            self.general_panel.focused_editor = FocusedEditor::Central;
         }
     }
 
@@ -1521,7 +1568,9 @@ impl CCslipsApp {
         if frame_res.output.changed {
             changed_for_search = true;
             self.frame_was_edit = true;
-            apply_sync_env_edits_for(&mut pane.editor, &frame_res.output);
+            if !frame_res.output.was_undo_or_redo {
+                apply_sync_env_edits_for(&mut pane.editor, &frame_res.output);
+            }
         }
 
         render_search_matches_for(
