@@ -654,7 +654,7 @@ impl CCslipsApp {
                 let mem_tip = match (mem_path.as_ref(), mem_size) {
                     (None, _) => "No workspace directory configured.".to_string(),
                     (Some(_), Some(bytes)) if bytes > 0 => format!(
-                        "Open .ccslips/AGENT_MEMORY.md ({} / {}) in General Panel Markdown preview (click Edit to modify).\nLoaded only when the agent calls the memory tool.",
+                        "Toggle .ccslips/AGENT_MEMORY.md ({} / {}) in General Panel Markdown preview (click Edit to modify).\nLoaded only when the agent calls the memory tool.",
                         crate::utils::format_bytes(
                             usize::try_from(bytes).unwrap_or(usize::MAX)
                         ),
@@ -672,13 +672,8 @@ impl CCslipsApp {
                 if mem_resp.clicked() {
                     open_memory_path = mem_path;
                 }
-                let notes_label = if self.chat.show_notes_window {
-                    "Notes*"
-                } else {
-                    "Notes"
-                };
                 if ui
-                    .add(egui::Button::new(notes_label).small())
+                    .add(egui::Button::new("Notes").small())
                     .on_hover_text(
                         "Open Subagent Notes status window (Persistent & Session tasks, #files, size, Pin/Remove).",
                     )
@@ -688,7 +683,14 @@ impl CCslipsApp {
                 }
             });
             if let Some(path) = open_memory_path {
-                self.open_markdown_in_general(path);
+                if let Some(idx) = self.general_panel.find_markdown_tab(&path)
+                    && self.config.ui.show_general_panel
+                    && self.general_panel.active_idx == idx
+                {
+                    self.close_general_tab(idx);
+                } else {
+                    self.open_markdown_in_general(path);
+                }
             }
             if let Some(note_path) = ui
                 .ctx()
