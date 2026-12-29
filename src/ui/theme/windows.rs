@@ -77,14 +77,10 @@ pub fn with_window_backdrop<R>(
             c.keep_modal_grad[1],
         ));
 
-        // 2. Decorative backdrop PNG behind controls (higher target opacity for the full-size
-        // Bastion modal overlay, preserving the softer legacy multiplier on Alabaster fallback).
-        let modal_opacity = if assets.modal_bg.is_some() {
-            c.constellation_opacity * 0.95
-        } else {
-            c.constellation_opacity * 0.45
-        };
-        if let Some(decor) = assets.decor_shape(body_rect, DecorSlot::Modal, modal_opacity) {
+        // 2. Full-size decorative modal backdrop PNG behind content cards.
+        if let Some(decor) =
+            assets.decor_shape(body_rect, DecorSlot::Modal, c.constellation_opacity * 0.95)
+        {
             shapes.push(decor);
         }
 

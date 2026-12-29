@@ -9,7 +9,8 @@
 //! - `figs/sidebar.png` (`DecorSlot::Sidebar`)
 //! - `figs/pane_bg.png` (`DecorSlot::PaneBg`)
 //! - `figs/popup_list.png` (`DecorSlot::PopupList`)
-//! - `figs/popup_detail.png` (`DecorSlot::PopupDetail` & `DecorSlot::Modal`)
+//! - `figs/popup_detail.png` (`DecorSlot::PopupDetail`)
+//! - `figs/modal_bg.png` (`DecorSlot::Modal`)
 //! - `figs/modal_crest.png` (top crest inside floating modals)
 //!
 //! Callers outside `src/ui/theme/` should import through the facade re-exports below
