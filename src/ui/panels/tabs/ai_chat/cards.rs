@@ -1078,6 +1078,8 @@ impl CCslipsApp {
                 format!("Assistant ({})", entry.usage.model)
             };
             ui.label(egui::RichText::new(header).strong().color(palette.succ));
+            // Status badges always precede interactive buttons: `[status] [status] [button]`.
+            let mut stop_tooltip: Option<&str> = None;
             match entry.status {
                 AiStatus::Running => {
                     if entry.pending {
@@ -1088,13 +1090,7 @@ impl CCslipsApp {
                             false,
                             "Queued behind the active request; starts automatically when it finishes.",
                         );
-                        if ui
-                            .small_button("Stop")
-                            .on_hover_text("Cancel this queued request before it starts")
-                            .clicked()
-                        {
-                            actions.stop_id = Some(entry.job_id);
-                        }
+                        stop_tooltip = Some("Cancel this queued request before it starts");
                     } else if entry.stop_requested {
                         ui.spinner();
                         pill_badge_tip(
@@ -1128,15 +1124,9 @@ impl CCslipsApp {
                                 "Receiving live tokens from endpoint.",
                             );
                         }
-                        if ui
-                            .small_button("Stop")
-                            .on_hover_text(
-                                "Stop this request and exclude it from PMM memory and database",
-                            )
-                            .clicked()
-                        {
-                            actions.stop_id = Some(entry.job_id);
-                        }
+                        stop_tooltip = Some(
+                            "Stop this request and exclude it from PMM memory and database",
+                        );
                     }
                 }
                 AiStatus::Done => {
@@ -1193,17 +1183,21 @@ impl CCslipsApp {
                     true,
                     "Not stored in PMM chat memory.",
                 );
-                if entry.status == AiStatus::Done
-                    && !entry.stopped
-                    && ui
-                        .small_button("+ Add to Memory")
-                        .on_hover_text(
-                            "Insert this prompt and final response into PMM chat history",
-                        )
-                        .clicked()
-                {
-                    actions.add_to_memory_id = Some(entry.job_id);
-                }
+            }
+            if let Some(tip) = stop_tooltip
+                && ui.small_button("Stop").on_hover_text(tip).clicked()
+            {
+                actions.stop_id = Some(entry.job_id);
+            }
+            if !entry.in_memory
+                && entry.status == AiStatus::Done
+                && !entry.stopped
+                && ui
+                    .small_button("+ Add to Memory")
+                    .on_hover_text("Insert this prompt and final response into PMM chat history")
+                    .clicked()
+            {
+                actions.add_to_memory_id = Some(entry.job_id);
             }
         });
     }
