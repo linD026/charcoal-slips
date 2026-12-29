@@ -6,7 +6,7 @@ use crate::ai::subagent_notes::{
     TaskNoteEntry, load_meta_index, prune_session_tasks, remove_task, resolve_note_path,
     set_task_persistent,
 };
-use crate::ui::theme::windows::with_window_backdrop;
+use crate::ui::theme::windows::{modal_section_frame, with_window_backdrop};
 use crate::ui::theme::{UiPalette, pill_badge_tip};
 use crate::ui::windows::floating_window;
 use crate::utils::format_bytes;
@@ -57,41 +57,50 @@ impl CCslipsApp {
                     let total_files = index.total_files();
                     let total_bytes = index.total_bytes();
 
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} task(s) · {} file(s) · {}  (session cap: {})",
-                                total_tasks,
-                                total_files,
-                                format_bytes(total_bytes),
-                                max_tasks
-                            ))
-                            .strong()
-                            .color(palette.body),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let can_prune = !index.session.is_empty();
-                            if ui
-                                .add_enabled(can_prune, egui::Button::new("Prune Session").small())
-                                .on_hover_text(
-                                    "Delete all ephemeral session notes (persistent tasks are kept).",
-                                )
-                                .clicked()
-                            {
-                                action = Some(NotesAction::PruneSession);
-                            }
+                    modal_section_frame(ui, palette.citadel.as_ref()).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} task(s) · {} file(s) · {}  (session cap: {})",
+                                    total_tasks,
+                                    total_files,
+                                    format_bytes(total_bytes),
+                                    max_tasks
+                                ))
+                                .strong()
+                                .color(palette.body),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let can_prune = !index.session.is_empty();
+                                    if ui
+                                        .add_enabled(
+                                            can_prune,
+                                            egui::Button::new("Prune Session").small(),
+                                        )
+                                        .on_hover_text(
+                                            "Delete all ephemeral session notes (persistent tasks are kept).",
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(NotesAction::PruneSession);
+                                    }
+                                },
+                            );
                         });
-                    });
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(
-                                "Session tasks are automatically deleted on Clear and app exit. Pin a task to keep it in Persistent Tasks.",
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "Session tasks are automatically deleted on Clear and app exit. Pin a task to keep it in Persistent Tasks.",
+                                )
+                                .color(palette.muted),
                             )
-                            .color(palette.muted),
-                        )
-                        .wrap(true),
-                    );
-                    ui.separator();
+                            .wrap(true),
+                        );
+                    });
+                    ui.add_space(4.0);
 
                     let scroll_w = ui.spacing().scroll.bar_width
                         + ui.spacing().scroll.bar_inner_margin
@@ -186,85 +195,69 @@ fn render_task_card(
     action: &mut Option<NotesAction>,
 ) {
     ui.add_space(4.0);
-    egui::Frame::none()
-        .fill(palette.subtle_bg)
-        .stroke(egui::Stroke::new(
-            1.0,
-            if is_persistent {
-                palette.info
-            } else {
-                palette.assistant_border
-            },
-        ))
-        .rounding(4.0)
-        .inner_margin(egui::Margin::symmetric(8.0, 6.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("Remove")
-                        .on_hover_text("Delete this task's note files and index entry.")
-                        .clicked()
-                    {
-                        *action = Some(NotesAction::Remove(task.task_id.clone()));
-                    }
-                    let pin_label = if is_persistent { "Unpin" } else { "Pin" };
-                    let pin_tip = if is_persistent {
-                        "Move back to ephemeral Session Tasks."
-                    } else {
-                        "Keep in Persistent Tasks across Clear and app exit."
-                    };
-                    if ui.small_button(pin_label).on_hover_text(pin_tip).clicked() {
-                        *action = Some(NotesAction::Pin {
-                            task_id: task.task_id.clone(),
-                            persistent: !is_persistent,
-                        });
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "{} · {} file(s) · {}",
-                                    task.task_id,
-                                    task.file_count(),
-                                    format_bytes(task.total_bytes())
-                                ))
-                                .monospace()
-                                .strong()
-                                .color(palette.body),
-                            )
-                            .truncate(true),
-                        );
+    let mut frame = modal_section_frame(ui, palette.citadel.as_ref());
+    if is_persistent {
+        frame = frame.stroke(egui::Stroke::new(1.0, palette.info));
+    }
+    frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("Remove")
+                    .on_hover_text("Delete this task's note files and index entry.")
+                    .clicked()
+                {
+                    *action = Some(NotesAction::Remove(task.task_id.clone()));
+                }
+                let pin_label = if is_persistent { "Unpin" } else { "Pin" };
+                let pin_tip = if is_persistent {
+                    "Move back to ephemeral Session Tasks."
+                } else {
+                    "Keep in Persistent Tasks across Clear and app exit."
+                };
+                if ui.small_button(pin_label).on_hover_text(pin_tip).clicked() {
+                    *action = Some(NotesAction::Pin {
+                        task_id: task.task_id.clone(),
+                        persistent: !is_persistent,
                     });
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "{} · {} file(s) · {}",
+                                task.task_id,
+                                task.file_count(),
+                                format_bytes(task.total_bytes())
+                            ))
+                            .monospace()
+                            .strong()
+                            .color(palette.body),
+                        )
+                        .truncate(true),
+                    );
                 });
             });
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(task_status_meta(task))
-                        .color(task_status_color(task, palette)),
-                )
-                .wrap(true),
-            );
-            ui.add(
-                egui::Label::new(egui::RichText::new(task.brief_summary()).color(palette.muted))
-                    .wrap(true),
-            );
-            if !task.subagents.is_empty() {
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(2.0);
-            }
-            for sub in &task.subagents {
-                render_collapsible_subagent_row(
-                    ui,
-                    canon_root,
-                    &task.task_id,
-                    sub,
-                    palette,
-                    action,
-                );
-            }
         });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(task_status_meta(task)).color(task_status_color(task, palette)),
+            )
+            .wrap(true),
+        );
+        ui.add(
+            egui::Label::new(egui::RichText::new(task.brief_summary()).color(palette.muted))
+                .wrap(true),
+        );
+        if !task.subagents.is_empty() {
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(2.0);
+        }
+        for sub in &task.subagents {
+            render_collapsible_subagent_row(ui, canon_root, &task.task_id, sub, palette, action);
+        }
+    });
 }
 
 /// Returns `(badge_text, color, is_done, is_failed)` for a persisted note's status string.
@@ -453,6 +446,7 @@ fn render_collapsible_subagent_row(
             egui::Grid::new(("subagent_note_grid", task_id, &sub.subagent_id))
                 .num_columns(2)
                 .spacing([8.0, 2.0])
+                .striped(true)
                 .max_col_width((avail - 64.0).max(80.0))
                 .show(ui, |ui| {
                     if !sub.role.trim().is_empty() {

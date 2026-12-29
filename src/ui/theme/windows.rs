@@ -3,6 +3,27 @@
 use super::{DecorSlot, ResolvedCitadel, ThemeAssets, vertical_gradient_shape};
 use eframe::egui;
 
+/// Returns the shared translucent card/section frame used inside floating windows so text,
+/// controls, and striped grids stay crisp over the full-size modal backdrop artwork.
+pub fn modal_section_frame(ui: &egui::Ui, citadel: Option<&ResolvedCitadel>) -> egui::Frame {
+    if let Some(c) = citadel {
+        let base = c.input_bg;
+        let alpha = if c.is_dark { 208 } else { 222 };
+        egui::Frame::none()
+            .fill(egui::Color32::from_rgba_unmultiplied(
+                base.r(),
+                base.g(),
+                base.b(),
+                alpha,
+            ))
+            .stroke(egui::Stroke::new(1.0, c.line_gold_dim))
+            .rounding(4.0)
+            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+    } else {
+        egui::Frame::group(ui.style())
+    }
+}
+
 /// Runs `body` inside a floating window while painting the shared **Gilded Bastion Dark**
 /// modal backdrop strictly behind content: vertical keep gradient, embedded constellation
 /// PNG, subtle inner hairline, and centered Venetian crimson trapezoid crest PNG.
@@ -19,7 +40,27 @@ pub fn with_window_backdrop<R>(
         // Reserve clearance below the top-edge modal crest figure so content never crowds it.
         ui.add_space(c.modal_crest_height_px + 6.0);
     }
-    let out = body(ui);
+    let out = if let Some(c) = citadel {
+        let stripe_base = if c.is_dark {
+            c.input_bg
+        } else {
+            c.sidebar_grad[0]
+        };
+        let stripe_alpha = if c.is_dark { 184 } else { 200 };
+        ui.scope(|ui| {
+            // Keep striped grid rows consistent with `modal_section_frame` across all popouts.
+            ui.visuals_mut().faint_bg_color = egui::Color32::from_rgba_unmultiplied(
+                stripe_base.r(),
+                stripe_base.g(),
+                stripe_base.b(),
+                stripe_alpha,
+            );
+            body(ui)
+        })
+        .inner
+    } else {
+        body(ui)
+    };
     if let (Some(c), Some(slot)) = (citadel, slot) {
         // `egui::Window`'s `Resize` sets `ui.max_rect()` to `default_size` even when the rendered
         // frame shrinks tightly around content; use `ui.min_rect()` (unioned with `origin` to
@@ -36,10 +77,14 @@ pub fn with_window_backdrop<R>(
             c.keep_modal_grad[1],
         ));
 
-        // 2. Faint decorative backdrop PNG behind controls.
-        if let Some(decor) =
-            assets.decor_shape(body_rect, DecorSlot::Modal, c.constellation_opacity * 0.45)
-        {
+        // 2. Decorative backdrop PNG behind controls (higher target opacity for the full-size
+        // Bastion modal overlay, preserving the softer legacy multiplier on Alabaster fallback).
+        let modal_opacity = if assets.modal_bg.is_some() {
+            c.constellation_opacity * 0.95
+        } else {
+            c.constellation_opacity * 0.45
+        };
+        if let Some(decor) = assets.decor_shape(body_rect, DecorSlot::Modal, modal_opacity) {
             shapes.push(decor);
         }
 

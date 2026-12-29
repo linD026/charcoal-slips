@@ -485,47 +485,49 @@ fn render_tab_body(
         + scroll_style.bar_inner_margin
         + scroll_style.bar_outer_margin
         + 6.0;
-    let body_w = (ui.available_width() - scroll_reserve).max(260.0);
-    egui::ScrollArea::vertical()
-        .id_source("settings_tab_body")
-        .max_height(body_height)
-        .auto_shrink([false, false])
-        .show(ui, |ui| match st.active_tab {
-            SettingsTab::Build => render_build_tab(
-                ui,
-                &mut st.draft,
-                &mut st.pdf_path_buf,
-                &mut st.pdfium_lib_buf,
-                body_w,
-                citadel,
-            ),
-            SettingsTab::Editor => {
-                rescan_macros = render_editor_tab(
+    let body_w = (ui.available_width() - scroll_reserve - 16.0).max(260.0);
+    crate::ui::theme::windows::modal_section_frame(ui, citadel).show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_source("settings_tab_body")
+            .max_height(body_height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| match st.active_tab {
+                SettingsTab::Build => render_build_tab(
                     ui,
                     &mut st.draft,
-                    &mut st.label_cmds_buf,
-                    &mut st.scan_dirs_buf,
-                    auto_macro_count,
-                    auto_scanning,
+                    &mut st.pdf_path_buf,
+                    &mut st.pdfium_lib_buf,
                     body_w,
-                );
-            }
-            SettingsTab::Ai => {
-                render_ai_tab(ui, &mut st.draft, &mut st.api_key_buf, body_w, citadel)
-            }
-            SettingsTab::Ui => render_ui_tab(ui, &mut st.draft, citadel),
-            SettingsTab::RawJson => {
-                let resp = ui.add(
-                    egui::TextEdit::multiline(&mut st.raw_json)
-                        .code_editor()
-                        .desired_width(body_w)
-                        .desired_rows(16),
-                );
-                if resp.changed() {
-                    st.raw_json_dirty = true;
+                    citadel,
+                ),
+                SettingsTab::Editor => {
+                    rescan_macros = render_editor_tab(
+                        ui,
+                        &mut st.draft,
+                        &mut st.label_cmds_buf,
+                        &mut st.scan_dirs_buf,
+                        auto_macro_count,
+                        auto_scanning,
+                        body_w,
+                    );
                 }
-            }
-        });
+                SettingsTab::Ai => {
+                    render_ai_tab(ui, &mut st.draft, &mut st.api_key_buf, body_w, citadel)
+                }
+                SettingsTab::Ui => render_ui_tab(ui, &mut st.draft, citadel),
+                SettingsTab::RawJson => {
+                    let resp = ui.add(
+                        egui::TextEdit::multiline(&mut st.raw_json)
+                            .code_editor()
+                            .desired_width(body_w)
+                            .desired_rows(16),
+                    );
+                    if resp.changed() {
+                        st.raw_json_dirty = true;
+                    }
+                }
+            });
+    });
     rescan_macros
 }
 
@@ -587,6 +589,7 @@ fn render_build_tab(
     egui::Grid::new("settings_build_grid")
         .num_columns(2)
         .spacing([col_spacing, 8.0])
+        .striped(true)
         .show(ui, |ui| {
             ui.label("Build Command:")
                 .on_hover_text("Shell command run asynchronously on Ctrl/Cmd+S from Central (e.g. make, latexmk -pdf main.tex).");
@@ -681,6 +684,7 @@ fn render_editor_tab(
     egui::Grid::new("settings_editor_grid")
         .num_columns(2)
         .spacing([col_spacing, 8.0])
+        .striped(true)
         .show(ui, |ui| {
             ui.label("Font Size:");
             ui.add(egui::Slider::new(&mut draft.editor.font_size, 8.0..=32.0).step_by(0.5))
@@ -796,6 +800,7 @@ fn render_ai_tab(
     egui::Grid::new("settings_ai_conn_grid")
         .num_columns(2)
         .spacing([col_spacing, 6.0])
+        .striped(true)
         .show(ui, |ui| {
             let api_format = draft.ai.api_format;
             ui.label("API Format:")
@@ -877,6 +882,7 @@ fn render_ai_tab(
     egui::Grid::new("settings_ai_gen_grid")
         .num_columns(2)
         .spacing([col_spacing, 6.0])
+        .striped(true)
         .show(ui, |ui| {
             ui.label("Reasoning:");
             ui.horizontal_wrapped(|ui| {
@@ -960,6 +966,7 @@ fn render_ai_tab(
     egui::Grid::new("settings_ai_agent_grid")
         .num_columns(2)
         .spacing([col_spacing, 6.0])
+        .striped(true)
         .show(ui, |ui| {
             ui.label("Main Agent:");
             ui.horizontal_wrapped(|ui| {
@@ -1119,6 +1126,7 @@ fn render_ai_tab(
     egui::Grid::new("settings_ai_pmm_grid")
         .num_columns(2)
         .spacing([col_spacing, 6.0])
+        .striped(true)
         .show(ui, |ui| {
             ui.label("History Limits:");
             ui.horizontal_wrapped(|ui| {
@@ -1271,6 +1279,7 @@ fn render_ui_tab(
     egui::Grid::new("settings_ui_grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
+        .striped(true)
         .show(ui, |ui| {
             ui.label("Theme:");
             let theme_name = if draft.ui.dark_mode {

@@ -14,6 +14,7 @@ const SIDEBAR_PNG: &[u8] = include_bytes!("bastion/figs/sidebar.png");
 const PANE_BG_PNG: &[u8] = include_bytes!("bastion/figs/pane_bg.png");
 const POPUP_LIST_PNG: &[u8] = include_bytes!("bastion/figs/popup_list.png");
 const POPUP_DETAIL_PNG: &[u8] = include_bytes!("bastion/figs/popup_detail.png");
+const MODAL_BG_PNG: &[u8] = include_bytes!("bastion/figs/modal_bg.png");
 const MODAL_CREST_PNG: &[u8] = include_bytes!("bastion/figs/modal_crest.png");
 
 const ALABASTER_TOOLBAR_PNG: &[u8] = include_bytes!("alabaster/figs/toolbar.png");
@@ -75,6 +76,9 @@ pub struct ThemeAssets {
     pub pane_bg: egui::TextureHandle,
     pub popup_list: egui::TextureHandle,
     pub popup_detail: egui::TextureHandle,
+    /// Optional full-size split-flank modal backdrop (used by Gilded Bastion Dark; falls back
+    /// to `popup_detail` for themes that do not supply a dedicated modal asset).
+    pub modal_bg: Option<egui::TextureHandle>,
     pub modal_crest: egui::TextureHandle,
 }
 
@@ -258,6 +262,7 @@ impl ThemeAssets {
                 pane_bg: load_texture(ctx, "gb_decor_pane_bg", PANE_BG_PNG),
                 popup_list: load_texture(ctx, "gb_decor_popup_list", POPUP_LIST_PNG),
                 popup_detail: load_texture(ctx, "gb_decor_popup_detail", POPUP_DETAIL_PNG),
+                modal_bg: Some(load_texture(ctx, "gb_decor_modal_bg", MODAL_BG_PNG)),
                 modal_crest: load_texture(ctx, "gb_modal_crest", MODAL_CREST_PNG),
             }
         } else {
@@ -273,6 +278,7 @@ impl ThemeAssets {
                     "ac_decor_popup_detail",
                     ALABASTER_POPUP_DETAIL_PNG,
                 ),
+                modal_bg: None,
                 modal_crest: load_texture(ctx, "ac_modal_crest", ALABASTER_MODAL_CREST_PNG),
             }
         };
@@ -310,6 +316,20 @@ impl ThemeAssets {
             || target_opacity <= 0.0
         {
             return None;
+        }
+        // Full-size Bastion modal overlay covers the whole window proportionally so left
+        // astrolabe and right constellations remain anchored across wide/tall popout sizes.
+        if slot == DecorSlot::Modal
+            && let Some(ref modal_tex) = self.modal_bg
+        {
+            let ts = modal_tex.size_vec2();
+            let tw = ts.x.max(1.0);
+            let th = ts.y.max(1.0);
+            let scale = (rect.width() / tw).max(rect.height() / th) * user_scale.clamp(0.25, 1.5);
+            let draw_rect =
+                egui::Rect::from_center_size(rect.center(), egui::vec2(tw * scale, th * scale));
+            let tint = opacity_tint(target_opacity, FULL_ALPHA_PNG_BASE_OPACITY);
+            return textured_quad_clipped(modal_tex.id(), draw_rect, rect, tint);
         }
         let tex = match slot {
             DecorSlot::Toolbar => &self.toolbar,
@@ -428,6 +448,7 @@ mod tests {
             ("bastion/figs/pane_bg.png", PANE_BG_PNG),
             ("bastion/figs/popup_list.png", POPUP_LIST_PNG),
             ("bastion/figs/popup_detail.png", POPUP_DETAIL_PNG),
+            ("bastion/figs/modal_bg.png", MODAL_BG_PNG),
             ("bastion/figs/modal_crest.png", MODAL_CREST_PNG),
             ("alabaster/figs/toolbar.png", ALABASTER_TOOLBAR_PNG),
             ("alabaster/figs/chat_left.png", ALABASTER_CHAT_LEFT_PNG),
@@ -468,6 +489,8 @@ mod tests {
         assert_eq!(a1.chat_left.id(), a2.chat_left.id());
         assert_eq!(a1.chat_right.id(), a2.chat_right.id());
         assert_eq!(a1.modal_crest.id(), a2.modal_crest.id());
+        assert!(a1.modal_bg.is_some());
+        assert!(l1.modal_bg.is_none());
         assert_ne!(a1.toolbar.id(), l1.toolbar.id());
         // Single active slot: switching dark -> light -> dark replaces rather than pinning both.
         assert_ne!(a1.toolbar.id(), a3.toolbar.id());

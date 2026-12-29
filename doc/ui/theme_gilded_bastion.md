@@ -128,7 +128,8 @@ Textures are positioned declaratively via `slot_placement(DecorSlot)` and `revea
 | `sidebar.png` | `Sidebar` (bottom-center reveal rect, `0.42×` × `0.14`) |
 | `pane_bg.png` | `PaneBg` (bottom-right reveal rect; General `0.35×`, Central `0.30×`) |
 | `popup_list.png` | `PopupList` (bottom-center inside `ui.min_rect()`, `0.55×` × `0.14`) |
-| `popup_detail.png` | `Modal` & `PopupDetail` (bottom-right; modal `0.45×`, detail `0.55×`, hover `0.50×`) |
+| `popup_detail.png` | `PopupDetail` (bottom-right; detail `0.55×`, hover `0.50×`) |
+| `modal_bg.png` | `Modal` (full-size cover overlay with top-left astrolabe & right constellations, `0.95×` × `0.14`, `FULL_ALPHA_PNG_BASE_OPACITY`) |
 | `modal_crest.png` | Centered Venetian crimson trapezoid crest (`with_window_backdrop`) |
 
 | Surface | Slot | Target Opacity × `0.14` | Helper / Z-Order |
@@ -138,7 +139,7 @@ Textures are positioned declaratively via `slot_placement(DecorSlot)` and `revea
 | Flanking sidebars (`src/ui/panels/mod.rs`) | `Sidebar` | `0.42×` (`~0.06`) | `theme::panels::paint_panel_backdrop` behind panel content |
 | General panel concentric frame (`src/ui/panels/mod.rs`) | `PaneBg` | `0.35×` (`~0.05`) | `theme::panels::paint_panel_backdrop` behind PDF/MD/editor |
 | Central editor pane (`src/ui/panels/central.rs`) | `PaneBg` | `0.30×` (`~0.04`) | `theme::panels::paint_central_backdrop` behind LaTeX text |
-| `Settings`, `Tools`, `Context`, `Help`, FileOp, `Find & Replace` (`src/ui/windows/`) | `Modal` | `0.45×` (`~0.06`) | `theme::windows::with_window_backdrop` (`ShapeIdx` slot inside `ui.min_rect()` + `figs/modal_crest.png`) |
+| `Settings`, `Tools`, `Context`, `Help`, `Subagent Notes`, FileOp, `Find & Replace` (`src/ui/windows/`) | `Modal` | `0.95×` (`~0.13`) | `theme::windows::with_window_backdrop` (`modal_bg.png` full-size cover in `ui.min_rect()` + `modal_crest_height_px + 6.0` top clearance + `figs/modal_crest.png`) |
 | Autocomplete list (`src/autocomplete/mod.rs`) | `PopupList` | `0.55×` (`~0.08`) | `theme::popups::paint_popup_decor_slot` inside popup `ui.min_rect()` |
 | Autocomplete detail card (`src/autocomplete/mod.rs`) | `PopupDetail` | `0.55×` (`~0.08`) | `theme::popups::paint_popup_decor_slot` inside popup `ui.min_rect()` |
 | LaTeX hover card (`src/autocomplete/editor_overlay.rs`) | `PopupDetail` | `0.50×` (`~0.07`) | `theme::popups::paint_popup_decor_slot` inside popup `ui.min_rect()` |

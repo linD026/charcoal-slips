@@ -2,7 +2,7 @@
 
 use crate::CCslipsApp;
 use crate::ai::tools::{ToolCaller, ToolScope, all_tools, tool_guidelines_for};
-use crate::ui::theme::windows::with_window_backdrop;
+use crate::ui::theme::windows::{modal_section_frame, with_window_backdrop};
 use crate::ui::theme::{UiPalette, pill_badge_tip};
 use crate::ui::windows::floating_window;
 use eframe::egui;
@@ -28,20 +28,23 @@ impl CCslipsApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(
-                            "Unified tools combine executable context tools and prompt-only skills. \
-                             Each tool contributes a compact guideline to the general system prompt \
-                             and a follow-up prompt attached after tool output (or in place of execution \
-                             for prompt-only tools).",
-                        )
-                        .color(palette.muted),
-                    );
+                    modal_section_frame(ui, palette.citadel.as_ref()).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            egui::RichText::new(
+                                "Unified tools combine executable context tools and prompt-only skills. \
+                                 Each tool contributes a compact guideline to the general system prompt \
+                                 and a follow-up prompt attached after tool output (or in place of execution \
+                                 for prompt-only tools).",
+                            )
+                            .color(palette.muted),
+                        );
+                    });
                     ui.add_space(8.0);
 
                     for tool in all_tools() {
                         ui.push_id(tool.name, |ui| {
-                            ui.group(|ui| {
+                            modal_section_frame(ui, palette.citadel.as_ref()).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(

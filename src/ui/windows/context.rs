@@ -7,7 +7,7 @@
 use crate::CCslipsApp;
 use crate::ai::chat::compress_pmm_memory;
 use crate::ai::pmm::memory::{AUTO_COMPRESS_PCT, format_tokens};
-use crate::ui::theme::windows::with_window_backdrop;
+use crate::ui::theme::windows::{modal_section_frame, with_window_backdrop};
 use crate::ui::theme::{UiPalette, pill_badge_tip};
 use crate::ui::windows::floating_window;
 use eframe::egui;
@@ -117,6 +117,8 @@ impl CCslipsApp {
                     palette.citadel.as_ref(),
                     |ui| {
                 let _inner_w = ui.available_width().max(320.0);
+                modal_section_frame(ui, palette.citadel.as_ref()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
 
                 // Header: model · used/limit (pct%) + auto-compact note.
                 let model_label = if self.config.ai.model.trim().is_empty() {
@@ -334,6 +336,7 @@ impl CCslipsApp {
                                 });
                         });
                 }
+                });
                     },
                 );
             });
