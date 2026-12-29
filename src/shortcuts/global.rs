@@ -31,15 +31,22 @@ impl CCslipsApp {
                 self.execute_build(ctx);
             }
             AppAction::ReloadPdf => {
-                self.reload_built_pdf(ctx);
+                self.reload_active_pdf(ctx);
             }
             AppAction::CloseWindowOrFile => {
                 if self.general_panel.focus_on_general_panel {
-                    let active = self.general_panel.active_idx;
-                    if active > 0 {
+                    if self.general_panel.tabs.is_empty() {
+                        // Pressing Ctrl+W again on an empty General Panel collapses it back to Central.
+                        self.config.ui.show_general_panel = false;
+                        self.general_panel.focus_on_general_panel = false;
+                        self.general_panel.focused_editor = FocusedEditor::Central;
+                        self.editor.center_on_cursor();
+                        self.save_config();
+                        ctx.memory_mut(|m| m.request_focus(editor_id));
+                    } else {
+                        let active = self.general_panel.active_idx;
                         self.close_general_tab(active);
                     }
-                    // When PDF tab (index 0) is focused, Ctrl+W is a safe no-op rather than closing Central/app.
                 } else if self.general_panel.focused_editor == FocusedEditor::General
                     && let Some(tab_idx) = self.general_panel.active_editor_tab_idx()
                 {

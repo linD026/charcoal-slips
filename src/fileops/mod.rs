@@ -193,9 +193,12 @@ impl CCslipsApp {
                         self.config.editor.last_opened_file = None;
                         self.save_config();
                     }
-                    // Close General Panel Editor/Markdown tabs whose path was deleted.
+                    // Close General Panel PDF/Editor/Markdown tabs whose path was deleted.
+                    let loaded_pdf = self.pdf_state.doc_path.clone();
                     self.general_panel.tabs.retain(|tab| match tab {
-                        crate::ui::panels::general::GeneralTabItem::Pdf => true,
+                        crate::ui::panels::general::GeneralTabItem::Pdf => {
+                            loaded_pdf.as_ref().is_none_or(|p| !p.starts_with(&path))
+                        }
                         crate::ui::panels::general::GeneralTabItem::Editor(pane) => {
                             pane.file.as_ref().is_none_or(|p| !p.starts_with(&path))
                         }

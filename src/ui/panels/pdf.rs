@@ -605,16 +605,22 @@ impl CCslipsApp {
         }
 
         if let Some((page_idx, synctex_x, synctex_y, pdf_pt)) = inverse_sync_request {
-            let text_snapshot = self.editor.flat_text().to_string();
-            self.pdf_state.trigger_pdf_to_editor_jump(
-                page_idx,
-                synctex_x,
-                synctex_y,
-                pdf_pt,
-                self.current_file.as_deref(),
-                &text_snapshot,
-                Path::new(&self.config.build.working_directory),
-            );
+            // Only the configured built PDF supports source SyncTeX / inverse jump.
+            if !self.is_loaded_pdf_built() {
+                self.pdf_state.synctex.status_msg =
+                    Some("Source jump is available only for the configured built PDF.".to_string());
+            } else {
+                let text_snapshot = self.editor.flat_text().to_string();
+                self.pdf_state.trigger_pdf_to_editor_jump(
+                    page_idx,
+                    synctex_x,
+                    synctex_y,
+                    pdf_pt,
+                    self.current_file.as_deref(),
+                    &text_snapshot,
+                    Path::new(&self.config.build.working_directory),
+                );
+            }
         }
     }
 }

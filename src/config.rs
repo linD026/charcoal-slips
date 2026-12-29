@@ -488,6 +488,9 @@ pub enum SessionGeneralTab {
     Pdf {
         #[serde(default)]
         page: usize,
+        /// Optional path to a non-built workspace PDF (`None` = configured `build.pdf_path`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
     },
     Markdown {
         path: String,
@@ -507,12 +510,16 @@ pub struct EditorSessionState {
     /// Last 1-indexed cursor line in the Central Editor (`0` means unset / line 1).
     #[serde(default)]
     pub central_line: usize,
-    /// Ordered tabs inside the General Panel (`Pdf` pinned at index `0`).
+    /// Ordered tabs inside the General Panel (`Pdf` is optional and may sit at any index).
     #[serde(default)]
     pub general_tabs: Vec<SessionGeneralTab>,
     /// Index of the active tab inside `general_tabs`.
     #[serde(default)]
     pub general_active_idx: usize,
+    /// `true` once a session has been explicitly saved, distinguishing an intentionally empty
+    /// General Panel (`0` tabs) from a fresh/legacy config (which opens the built PDF tab).
+    #[serde(default)]
+    pub has_saved_tabs: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1285,8 +1292,12 @@ mod tests {
         cfg.editor.session = EditorSessionState {
             central_line: 42,
             general_active_idx: 2,
+            has_saved_tabs: true,
             general_tabs: vec![
-                SessionGeneralTab::Pdf { page: 7 },
+                SessionGeneralTab::Pdf {
+                    page: 7,
+                    path: Some("refs/survey.pdf".to_string()),
+                },
                 SessionGeneralTab::Markdown {
                     path: "notes.md".to_string(),
                     line: 18,
@@ -1302,9 +1313,34 @@ mod tests {
         let loaded = parse_config_from_path(&cfg_path).expect("parse session config");
         assert_eq!(loaded.editor.session, cfg.editor.session);
 
-        // Legacy config JSON omitting `editor.session` still parses with empty defaults.
+        // Legacy PDF entry without `path` and omitting `has_saved_tabs` still parses cleanly.
         let mut raw_val: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        raw_val["editor"]["session"]
+            .as_object_mut()
+            .unwrap()
+            .remove("has_saved_tabs");
+        raw_val["editor"]["session"]["general_tabs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("path");
+        let partial_path = dir.path().join("partial_cfg.json");
+        fs::write(
+            &partial_path,
+            serde_json::to_string_pretty(&raw_val).unwrap(),
+        )
+        .unwrap();
+        let partial = parse_config_from_path(&partial_path).expect("parse partial session");
+        assert!(!partial.editor.session.has_saved_tabs);
+        assert_eq!(
+            partial.editor.session.general_tabs[0],
+            SessionGeneralTab::Pdf {
+                page: 7,
+                path: None,
+            }
+        );
+
+        // Legacy config JSON omitting `editor.session` still parses with empty defaults.
         raw_val["editor"].as_object_mut().unwrap().remove("session");
         let legacy_path = dir.path().join("legacy_cfg.json");
         fs::write(

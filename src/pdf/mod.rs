@@ -73,13 +73,63 @@ impl CCslipsApp {
         }
     }
 
+    /// Returns `true` when the currently loaded PDF matches the configured `build.pdf_path`
+    /// (canonical-aware), gating built-PDF-only actions such as SyncTeX jumps and build reload.
+    pub fn is_loaded_pdf_built(&self) -> bool {
+        let Some(built) = self.resolve_built_pdf_path() else {
+            return false;
+        };
+        self.pdf_state
+            .doc_path
+            .as_deref()
+            .is_some_and(|loaded| crate::ui::panels::general::paths_match_tab(loaded, &built))
+    }
+
+    /// Loads or reloads a specific PDF file path into `pdf_state` (clearing SyncTeX status when
+    /// switching to a different file so stale messages never bleed across documents).
+    pub fn load_pdf_path(&mut self, ctx: &egui::Context, pdf_path: PathBuf) {
+        let switching = self
+            .pdf_state
+            .doc_path
+            .as_deref()
+            .is_none_or(|cur| !crate::ui::panels::general::paths_match_tab(cur, &pdf_path));
+        if switching {
+            self.pdf_state.synctex.clear();
+            self.pdf_state.synctex.pending_inverse_jump = None;
+            self.pdf_state.current_page = 0;
+            self.pdf_state.page_input_buf = "1".to_string();
+        }
+        self.pdf_state
+            .load_or_reload(ctx, pdf_path, self.config.build.pdfium_lib_path.clone());
+    }
+
+    /// Reloads whichever PDF is currently open in the General Panel PDF tab (falling back to
+    /// `build.pdf_path` when the tab is open with no path loaded yet). Does nothing if closed.
+    pub fn reload_active_pdf(&mut self, ctx: &egui::Context) {
+        if self.general_panel.find_pdf_tab().is_none() {
+            return;
+        }
+        if let Some(loaded) = self.pdf_state.doc_path.clone() {
+            if self.is_loaded_pdf_built() {
+                self.reload_built_pdf(ctx);
+            } else {
+                self.pdf_state.load_or_reload(
+                    ctx,
+                    loaded,
+                    self.config.build.pdfium_lib_path.clone(),
+                );
+            }
+        } else {
+            self.reload_built_pdf(ctx);
+        }
+    }
+
     /// Syncs config from disk if modified, then loads or reloads the configured built PDF.
     pub fn reload_built_pdf(&mut self, ctx: &egui::Context) {
         self.sync_config_from_disk_if_modified(None);
         self.pending_pdf_reload = false;
         if let Some(pdf_path) = self.resolve_built_pdf_path() {
-            self.pdf_state
-                .load_or_reload(ctx, pdf_path, self.config.build.pdfium_lib_path.clone());
+            self.load_pdf_path(ctx, pdf_path);
         } else {
             self.pdf_state.mark_unset_pdf();
         }
@@ -88,7 +138,11 @@ impl CCslipsApp {
     /// Reloads the built PDF immediately when `ctx` is available, or defers to the next frame.
     pub fn schedule_pdf_reload(&mut self, ctx: Option<&egui::Context>) {
         if let Some(ctx) = ctx {
-            self.reload_built_pdf(ctx);
+            if self.general_panel.find_pdf_tab().is_some()
+                && (self.pdf_state.doc_path.is_none() || self.is_loaded_pdf_built())
+            {
+                self.reload_built_pdf(ctx);
+            }
         } else {
             self.pending_pdf_reload = true;
         }

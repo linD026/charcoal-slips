@@ -324,9 +324,13 @@ impl CCslipsApp {
                         });
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new("4.").strong());
-                            ui.label("Reload: Press");
+                            ui.label("Tabs & Reload: Open the built PDF or any workspace PDF from");
+                            ui.label(egui::RichText::new("+ -> PDF").strong().code());
+                            ui.label("in the General Panel (inverse SyncTeX and build auto-reload apply only to the built PDF). Press");
                             ui.label(egui::RichText::new("Ctrl/Cmd + R").strong().code());
-                            ui.label("or click the reload button on the PDF tab.");
+                            ui.label("or click 🔄 on the open PDF tab to reload it. Press");
+                            ui.label(egui::RichText::new("Ctrl/Cmd + W").strong().code());
+                            ui.label("to close the active tab (again on an empty General Panel collapses it).");
                         });
                     });
 

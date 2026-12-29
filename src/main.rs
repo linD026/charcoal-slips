@@ -248,7 +248,9 @@ impl CCslipsApp {
             Err(err) => app.append_log(&format!("[AUTO] Failed to load autocomplete DB: {}", err)),
         }
 
-        app.reload_built_pdf(&cc.egui_ctx);
+        if app.general_panel.find_pdf_tab().is_some() {
+            app.reload_active_pdf(&cc.egui_ctx);
+        }
 
         app
     }
@@ -285,7 +287,11 @@ impl eframe::App for CCslipsApp {
         }
         if self.pending_pdf_reload {
             self.pending_pdf_reload = false;
-            self.reload_built_pdf(ctx);
+            if self.general_panel.find_pdf_tab().is_some()
+                && (self.pdf_state.doc_path.is_none() || self.is_loaded_pdf_built())
+            {
+                self.reload_built_pdf(ctx);
+            }
         }
 
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -451,7 +457,11 @@ impl eframe::App for CCslipsApp {
                     if success {
                         self.append_log("[SUCCESS] ✅ Build Completed.");
                         self.pdf_state.build_status = BuildStatus::Success;
-                        self.reload_built_pdf(ctx);
+                        // Never auto-open a closed PDF tab or clobber a non-built workspace PDF.
+                        if self.general_panel.find_pdf_tab().is_some() && self.is_loaded_pdf_built()
+                        {
+                            self.reload_built_pdf(ctx);
+                        }
                         self.notify_file_event(FileEventKind::Built, None);
                     } else {
                         self.append_log(&format!("[ERROR] ❌ Build Failed: {}", status_text));

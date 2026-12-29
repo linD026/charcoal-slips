@@ -334,16 +334,18 @@ impl CCslipsApp {
 
         ui.separator();
 
+        let pdf_open = self.general_panel.find_pdf_tab().is_some();
         if ui
             .add_enabled(
-                has_doc,
+                has_doc && pdf_open,
                 egui::SelectableLabel::new(self.pdf_state.search_open, "🔍"),
             )
             .on_hover_text("Search in PDF (Ctrl+F while hovering PDF)")
             .clicked()
+            && let Some(pdf_idx) = self.general_panel.find_pdf_tab()
         {
             self.config.ui.show_general_panel = true;
-            self.general_panel.active_idx = 0;
+            self.general_panel.active_idx = pdf_idx;
             self.pdf_state.search_open = !self.pdf_state.search_open;
             if self.pdf_state.search_open {
                 self.pdf_state.focus_search_input = true;
@@ -352,13 +354,17 @@ impl CCslipsApp {
             }
         }
 
-        if ui.button("🔄").on_hover_text("Reload Built PDF").clicked() {
-            self.reload_built_pdf(ui.ctx());
+        if ui
+            .add_enabled(pdf_open, egui::Button::new("🔄"))
+            .on_hover_text("Reload Active PDF (Ctrl+R)")
+            .clicked()
+        {
+            self.reload_active_pdf(ui.ctx());
         }
 
         if ui
             .add_enabled(self.pdf_state.doc_path.is_some(), egui::Button::new("Open"))
-            .on_hover_text("Open Built PDF Externally")
+            .on_hover_text("Open Active PDF Externally")
             .clicked()
             && let Some(ref p) = self.pdf_state.doc_path
         {

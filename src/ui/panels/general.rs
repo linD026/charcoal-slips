@@ -25,6 +25,13 @@ use eframe::egui;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Header variant for dynamic General Panel tabs (`PDF`, `Markdown`, `Editor`).
+enum TabHeaderKind {
+    Pdf,
+    Markdown,
+    Editor,
+}
+
 /// Which editor pane currently owns keyboard focus for `Ctrl+S` / `Ctrl+W` routing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FocusedEditor {
@@ -57,6 +64,7 @@ pub struct GeneralPanelState {
     /// and zero memory is retained when idle.
     picker_md_cache: Option<PickerDir>,
     picker_ed_cache: Option<PickerDir>,
+    picker_pdf_cache: Option<PickerDir>,
 }
 
 impl Default for GeneralPanelState {
@@ -78,6 +86,7 @@ impl GeneralPanelState {
             focus_on_general_panel: false,
             picker_md_cache: None,
             picker_ed_cache: None,
+            picker_pdf_cache: None,
         }
     }
 
@@ -87,14 +96,23 @@ impl GeneralPanelState {
         id
     }
 
-    /// Ensures the pinned PDF tab remains valid at index `0` and `active_idx` is in bounds.
+    /// Keeps `active_idx` in bounds without forcing a PDF tab when the panel is intentionally empty.
     fn clamp_indices(&mut self) {
         if self.tabs.is_empty() {
-            self.tabs.push(GeneralTabItem::Pdf);
+            self.active_idx = 0;
+            self.focused_editor = FocusedEditor::Central;
+            return;
         }
         if self.active_idx >= self.tabs.len() {
             self.active_idx = self.tabs.len() - 1;
         }
+    }
+
+    /// Returns the index of the single PDF tab if currently open in the General Panel.
+    pub fn find_pdf_tab(&self) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|t| matches!(t, GeneralTabItem::Pdf))
     }
 
     /// Returns `true` when the pinned PDF tab is currently selected.
@@ -132,7 +150,7 @@ impl GeneralPanelState {
 }
 
 /// Fast path equality with canonical fallback so equivalent `./` vs absolute paths share one tab.
-fn paths_match_tab(a: &Path, b: &Path) -> bool {
+pub(crate) fn paths_match_tab(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -177,6 +195,12 @@ pub(crate) fn is_markdown_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+fn is_pdf_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
 /// Filtered hierarchical directory node used inside the General Panel's `[+]` file picker.
@@ -282,7 +306,12 @@ fn render_file_picker_menu(
     picked
 }
 
-fn pdf_tab_display_name(pdf_path_cfg: Option<&str>) -> String {
+fn pdf_tab_display_name(loaded_path: Option<&Path>, pdf_path_cfg: Option<&str>) -> String {
+    if let Some(p) = loaded_path
+        && let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned())
+    {
+        return name;
+    }
     let raw = pdf_path_cfg
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -294,6 +323,19 @@ fn pdf_tab_display_name(pdf_path_cfg: Option<&str>) -> String {
 }
 
 impl CCslipsApp {
+    /// Opens (or focuses) the single PDF tab in the General Panel and loads `pdf_path`.
+    pub fn open_pdf_in_general(&mut self, ctx: &egui::Context, pdf_path: PathBuf) {
+        self.config.ui.show_general_panel = true;
+        if let Some(idx) = self.general_panel.find_pdf_tab() {
+            self.general_panel.active_idx = idx;
+        } else {
+            self.general_panel.tabs.push(GeneralTabItem::Pdf);
+            self.general_panel.active_idx = self.general_panel.tabs.len() - 1;
+        }
+        self.general_panel.focus_on_general_panel = true;
+        self.general_panel.focused_editor = FocusedEditor::Central;
+        self.load_pdf_path(ctx, pdf_path);
+    }
     /// Opens (or focuses) a read-only Markdown preview tab for `path` in the General Panel.
     pub fn open_markdown_in_general(&mut self, path: PathBuf) {
         self.config.ui.show_general_panel = true;
@@ -475,9 +517,9 @@ impl CCslipsApp {
         }
     }
 
-    /// Closes tab `tab_idx` in the General Panel (index `0`, the pinned PDF tab, cannot be closed).
+    /// Closes tab `tab_idx` in the General Panel (including the optional PDF tab).
     pub fn close_general_tab(&mut self, tab_idx: usize) -> bool {
-        if tab_idx == 0 || tab_idx >= self.general_panel.tabs.len() {
+        if tab_idx >= self.general_panel.tabs.len() {
             return false;
         }
         if matches!(
@@ -494,10 +536,15 @@ impl CCslipsApp {
             }
         }
 
+        let was_pdf = matches!(
+            self.general_panel.tabs.get(tab_idx),
+            Some(GeneralTabItem::Pdf)
+        );
         self.general_panel.tabs.remove(tab_idx);
-        if self.general_panel.active_idx >= self.general_panel.tabs.len() {
-            self.general_panel.active_idx = self.general_panel.tabs.len() - 1;
+        if was_pdf {
+            self.general_panel.pdf_search_has_focus = false;
         }
+        self.general_panel.clamp_indices();
         if self.general_panel.active_editor_tab_idx().is_none() {
             self.general_panel.focused_editor = FocusedEditor::Central;
         }
@@ -609,11 +656,19 @@ impl CCslipsApp {
         };
 
         let mut general_tabs = Vec::with_capacity(self.general_panel.tabs.len());
+        let built_pdf = self.resolve_built_pdf_path();
         for tab in &self.general_panel.tabs {
             match tab {
                 GeneralTabItem::Pdf => {
+                    let custom_path = self.pdf_state.doc_path.as_ref().and_then(|loaded| {
+                        let is_built = built_pdf
+                            .as_deref()
+                            .is_some_and(|b| paths_match_tab(loaded, b));
+                        (!is_built).then(|| loaded.to_string_lossy().into_owned())
+                    });
                     general_tabs.push(SessionGeneralTab::Pdf {
                         page: self.pdf_state.current_page.saturating_add(1),
+                        path: custom_path,
                     });
                 }
                 GeneralTabItem::Markdown(md) => {
@@ -641,6 +696,7 @@ impl CCslipsApp {
                 .active_idx
                 .min(general_tabs.len().saturating_sub(1)),
             general_tabs,
+            has_saved_tabs: true,
         };
     }
 
@@ -659,9 +715,27 @@ impl CCslipsApp {
             self.editor.center_on_cursor();
         }
 
+        if session.has_saved_tabs {
+            self.general_panel.tabs.clear();
+        }
+
+        let built_pdf = self.resolve_built_pdf_path();
         for entry in session.general_tabs {
             match entry {
-                SessionGeneralTab::Pdf { page } => {
+                SessionGeneralTab::Pdf { page, path } => {
+                    let resolved = path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_file())
+                        .or_else(|| built_pdf.clone());
+                    if self.general_panel.find_pdf_tab().is_none() {
+                        self.general_panel.tabs.push(GeneralTabItem::Pdf);
+                    }
+                    // Pre-populate doc_path so startup's `reload_active_pdf` preserves `page`
+                    // and loads the exact saved workspace PDF instead of overwriting it.
+                    self.pdf_state.doc_path = resolved;
                     if page > 1 {
                         let page_idx = page - 1;
                         self.pdf_state.current_page = page_idx;
@@ -729,29 +803,42 @@ impl CCslipsApp {
         let mut reload_pdf = false;
         let mut open_md_req: Option<PathBuf> = None;
         let mut open_ed_req: Option<PathBuf> = None;
+        let mut open_pdf_req: Option<PathBuf> = None;
         let mut body_open_ed_req: Option<PathBuf> = None;
 
         // Snapshot header data before entering the panel closures so the body closure
         // can borrow `&mut self` exclusively.
         let palette = UiPalette::from_app(self);
         let wd_buf = PathBuf::from(&self.config.build.working_directory);
-        let pdf_name = pdf_tab_display_name(self.config.build.pdf_path.as_deref());
+        let built_pdf_opt = self.resolve_built_pdf_path();
+        let loaded_pdf_is_built = self.is_loaded_pdf_built();
+        let pdf_name = pdf_tab_display_name(
+            self.pdf_state.doc_path.as_deref(),
+            self.config.build.pdf_path.as_deref(),
+        );
         let active_tab_snapshot = self.general_panel.active_idx;
         let mut picker_md_cache = self.general_panel.picker_md_cache.take();
         let mut picker_ed_cache = self.general_panel.picker_ed_cache.take();
+        let mut picker_pdf_cache = self.general_panel.picker_pdf_cache.take();
         let mut md_menu_open = false;
         let mut ed_menu_open = false;
+        let mut pdf_menu_open = false;
         let tab_headers: Vec<_> = self
             .general_panel
             .tabs
             .iter()
             .enumerate()
-            .skip(1)
             .filter_map(|(idx, item)| match item {
-                GeneralTabItem::Pdf => None,
+                GeneralTabItem::Pdf => Some((
+                    idx,
+                    TabHeaderKind::Pdf,
+                    PathBuf::new(),
+                    false,
+                    crate::fileops::ExternalFileState::Clean,
+                )),
                 GeneralTabItem::Markdown(md) => Some((
                     idx,
-                    true,
+                    TabHeaderKind::Markdown,
                     md.path.clone(),
                     false,
                     crate::fileops::ExternalFileState::Clean,
@@ -759,7 +846,7 @@ impl CCslipsApp {
                 GeneralTabItem::Editor(pane) => pane.file.as_ref().map(|p| {
                     (
                         idx,
-                        false,
+                        TabHeaderKind::Editor,
                         p.clone(),
                         pane.is_dirty(),
                         pane.file_sync.external_state,
@@ -791,104 +878,172 @@ impl CCslipsApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
 
-                            // Pinned PDF tab: `[main.pdf 🔄]`
-                            let is_pdf_sel = active_tab_snapshot == 0;
-                            render_tab_chip_frame(
-                                ui,
-                                &palette,
-                                is_pdf_sel,
-                                None,
-                                None,
-                                |ui, fg| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                egui::RichText::new(format!("📄 {}", pdf_name))
-                                                    .color(fg),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .on_hover_text("PDF Preview")
-                                        .clicked()
-                                    {
-                                        select_tab = Some(0);
-                                    }
-                                    if ui
-                                        .add(
-                                            egui::Button::new(egui::RichText::new("🔄").color(fg))
-                                                .frame(false),
-                                        )
-                                        .on_hover_text("Reload Built PDF (Ctrl+R)")
-                                        .clicked()
-                                    {
-                                        reload_pdf = true;
-                                    }
-                                },
-                            );
-
-                            // Dynamic tabs (`Markdown` and `Editor`).
-                            for (idx, is_md, path, is_dirty, ext_state) in &tab_headers {
+                            // Dynamic tabs (`PDF`, `Markdown`, and `Editor`) in user order.
+                            for (idx, kind, path, is_dirty, ext_state) in &tab_headers {
                                 let is_active = active_tab_snapshot == *idx;
-                                if *is_md {
-                                    let label = format_workspace_rel_label(wd, path);
-                                    render_tab_chip_frame(
-                                        ui,
-                                        &palette,
-                                        is_active,
-                                        None,
-                                        None,
-                                        |ui, fg| {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new(format!(
-                                                            "📝 {}",
-                                                            label
-                                                        ))
-                                                        .color(fg),
+                                match kind {
+                                    TabHeaderKind::Pdf => {
+                                        let pdf_tip = if loaded_pdf_is_built {
+                                            "Built PDF Preview (SyncTeX enabled)"
+                                        } else {
+                                            "Workspace PDF Preview (read-only; SyncTeX applies only to the built PDF)"
+                                        };
+                                        render_tab_chip_frame(
+                                            ui,
+                                            &palette,
+                                            is_active,
+                                            None,
+                                            None,
+                                            |ui, fg| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(format!(
+                                                                "📄 {}",
+                                                                pdf_name
+                                                            ))
+                                                            .color(fg),
+                                                        )
+                                                        .frame(false),
                                                     )
-                                                    .frame(false),
-                                                )
-                                                .on_hover_text(path.display().to_string())
-                                                .clicked()
-                                            {
-                                                select_tab = Some(*idx);
-                                            }
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new("×").color(fg),
+                                                    .on_hover_text(pdf_tip)
+                                                    .clicked()
+                                                {
+                                                    select_tab = Some(*idx);
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("🔄").color(fg),
+                                                        )
+                                                        .frame(false),
                                                     )
-                                                    .frame(false),
-                                                )
-                                                .on_hover_text("Close tab")
-                                                .clicked()
-                                            {
-                                                close_tab = Some(*idx);
-                                            }
-                                        },
-                                    );
-                                } else {
-                                    match render_file_tab_chip(
-                                        ui,
-                                        &palette,
-                                        wd,
-                                        path,
-                                        *is_dirty,
-                                        *ext_state,
-                                        is_active,
-                                        "Save & close tab",
-                                    ) {
-                                        TabChipAction::Select => select_tab = Some(*idx),
-                                        TabChipAction::Close => close_tab = Some(*idx),
-                                        TabChipAction::None => {}
+                                                    .on_hover_text("Reload PDF (Ctrl+R)")
+                                                    .clicked()
+                                                {
+                                                    reload_pdf = true;
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("×").color(fg),
+                                                        )
+                                                        .frame(false),
+                                                    )
+                                                    .on_hover_text("Close tab")
+                                                    .clicked()
+                                                {
+                                                    close_tab = Some(*idx);
+                                                }
+                                            },
+                                        );
+                                    }
+                                    TabHeaderKind::Markdown => {
+                                        let label = format_workspace_rel_label(wd, path);
+                                        render_tab_chip_frame(
+                                            ui,
+                                            &palette,
+                                            is_active,
+                                            None,
+                                            None,
+                                            |ui, fg| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(format!(
+                                                                "📝 {}",
+                                                                label
+                                                            ))
+                                                            .color(fg),
+                                                        )
+                                                        .frame(false),
+                                                    )
+                                                    .on_hover_text(path.display().to_string())
+                                                    .clicked()
+                                                {
+                                                    select_tab = Some(*idx);
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("×").color(fg),
+                                                        )
+                                                        .frame(false),
+                                                    )
+                                                    .on_hover_text("Close tab")
+                                                    .clicked()
+                                                {
+                                                    close_tab = Some(*idx);
+                                                }
+                                            },
+                                        );
+                                    }
+                                    TabHeaderKind::Editor => {
+                                        match render_file_tab_chip(
+                                            ui,
+                                            &palette,
+                                            wd,
+                                            path,
+                                            *is_dirty,
+                                            *ext_state,
+                                            is_active,
+                                            "Save & close tab",
+                                        ) {
+                                            TabChipAction::Select => select_tab = Some(*idx),
+                                            TabChipAction::Close => close_tab = Some(*idx),
+                                            TabChipAction::None => {}
+                                        }
                                     }
                                 }
                             }
 
-                            // `[+]` dropdown to add Markdown or Editor tabs from the workspace hierarchy.
+                            // `[+]` dropdown to add PDF, Markdown, or Editor tabs.
                             ui.menu_button("+", |ui| {
                                 ui.set_min_width(180.0);
+                                ui.menu_button("📄 PDF", |ui| {
+                                    pdf_menu_open = true;
+                                    ui.set_min_width(190.0);
+                                    if let Some(ref built_path) = built_pdf_opt {
+                                        let built_label = built_path
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| "main.pdf".to_string());
+                                        if ui
+                                            .button(format!("★ {} (built)", built_label))
+                                            .on_hover_text(
+                                                "Open configured built PDF (SyncTeX & build reload enabled).",
+                                            )
+                                            .clicked()
+                                        {
+                                            open_pdf_req = Some(built_path.clone());
+                                            ui.close_menu();
+                                        }
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new("(no built PDF configured)")
+                                                .weak(),
+                                        );
+                                    }
+                                    ui.separator();
+                                    let built_for_filter = built_pdf_opt.as_deref();
+                                    let filter = |p: &Path| {
+                                        is_pdf_file(p)
+                                            && built_for_filter
+                                                .is_none_or(|b| !paths_match_tab(p, b))
+                                    };
+                                    if let Some(p) = render_file_picker_menu(
+                                        ui,
+                                        wd,
+                                        "pdf",
+                                        &mut picker_pdf_cache,
+                                        &filter,
+                                        "📄",
+                                        "No other .pdf files in workspace",
+                                    ) {
+                                        open_pdf_req = Some(p);
+                                        ui.close_menu();
+                                    }
+                                });
                                 ui.menu_button("📝 Markdown", |ui| {
                                     md_menu_open = true;
                                     if let Some(p) = render_file_picker_menu(
@@ -921,7 +1076,7 @@ impl CCslipsApp {
                                 });
                             })
                             .response
-                            .on_hover_text("Open Markdown or Editor tab");
+                            .on_hover_text("Open PDF, Markdown, or Editor tab");
                         });
                     });
             },
@@ -1041,7 +1196,17 @@ impl CCslipsApp {
                     Some(GeneralTabItem::Editor(_)) => {
                         self.render_general_editor_tab_body(ui, ctx, active_idx);
                     }
-                    None => {}
+                    None => {
+                        let palette = UiPalette::from_app(self);
+                        ui.centered_and_justified(|ui| {
+                            ui.label(
+                                egui::RichText::new(
+                                    "No tab open — click + to open PDF, Markdown, or Editor.",
+                                )
+                                .color(palette.muted),
+                            );
+                        });
+                    }
                 }
             },
         );
@@ -1049,6 +1214,7 @@ impl CCslipsApp {
         // Retain picker tree caches only while their submenu stays open (0 bytes when idle).
         self.general_panel.picker_md_cache = md_menu_open.then_some(picker_md_cache).flatten();
         self.general_panel.picker_ed_cache = ed_menu_open.then_some(picker_ed_cache).flatten();
+        self.general_panel.picker_pdf_cache = pdf_menu_open.then_some(picker_pdf_cache).flatten();
 
         if res.toggled {
             toggled_open = true;
@@ -1067,7 +1233,10 @@ impl CCslipsApp {
             self.close_general_tab(idx);
         }
         if reload_pdf {
-            self.reload_built_pdf(ctx);
+            self.reload_active_pdf(ctx);
+        }
+        if let Some(p) = open_pdf_req {
+            self.open_pdf_in_general(ctx, p);
         }
         if let Some(p) = open_md_req {
             self.open_markdown_in_general(p);
@@ -1438,5 +1607,39 @@ mod tests {
         assert_eq!(md_tree.dirs[0].dirs[0].name, "sub");
         assert_eq!(md_tree.files.len(), 1);
         assert!(md_tree.files[0].ends_with("README.md"));
+    }
+
+    #[test]
+    fn optional_pdf_tab_can_be_empty_and_displays_loaded_pdf_name() {
+        let mut gp = GeneralPanelState::new();
+        assert_eq!(gp.find_pdf_tab(), Some(0));
+        gp.tabs.clear();
+        gp.clamp_indices();
+        assert!(gp.tabs.is_empty());
+        assert_eq!(gp.find_pdf_tab(), None);
+        assert!(!gp.is_pdf_active());
+
+        assert_eq!(
+            pdf_tab_display_name(Some(Path::new("refs/survey.pdf")), Some("main.pdf")),
+            "survey.pdf"
+        );
+        assert_eq!(pdf_tab_display_name(None, Some("paper.pdf")), "paper.pdf");
+        assert!(is_pdf_file(Path::new("a/b/Doc.PDF")));
+        assert!(!is_pdf_file(Path::new("a/b/notes.md")));
+    }
+
+    #[test]
+    fn build_picker_dir_excludes_built_pdf_when_filtered() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let built = root.join("main.pdf");
+        fs::write(&built, b"%PDF").unwrap();
+        fs::write(root.join("other.pdf"), b"%PDF").unwrap();
+        fs::write(root.join("notes.md"), "# md").unwrap();
+
+        let filter = |p: &Path| is_pdf_file(p) && !paths_match_tab(p, &built);
+        let tree = build_picker_dir(root, &filter).unwrap();
+        assert_eq!(tree.files.len(), 1);
+        assert!(tree.files[0].ends_with("other.pdf"));
     }
 }
