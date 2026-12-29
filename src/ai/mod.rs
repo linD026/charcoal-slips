@@ -410,6 +410,8 @@ pub enum AiEvent {
     Finished {
         job_id: u64,
         status: AiStatus,
+        /// True when terminated via user Stop rather than an endpoint/tool error.
+        stopped: bool,
         response_text: String,
         usage: Box<TokenUsage>,
     },

@@ -147,6 +147,7 @@ pub fn resolve_retry_wait(err: &AttemptError, policy: &RetryPolicy) -> (Duration
 pub fn retry_with_policy<T, F, R>(
     policy: &RetryPolicy,
     cooldown: Option<(&EndpointCooldown, &CooldownKey)>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
     op: F,
     on_retry: R,
 ) -> Result<T, OllamaError>
@@ -154,13 +155,47 @@ where
     F: FnMut() -> Result<T, AttemptError>,
     R: FnMut(usize, usize, Duration, bool, &OllamaError),
 {
-    retry_with_sleep(policy, cooldown, op, thread::sleep, on_retry)
+    retry_with_sleep(policy, cooldown, cancel, op, thread::sleep, on_retry)
 }
 
-/// Testable core of [`retry_with_policy`] with an injectable sleep function.
+/// Poll interval used when splitting retry/cooldown waits so cancellation reacts promptly.
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Returns `true` when an optional cooperative cancellation flag has been raised.
+pub(crate) fn is_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Sleeps for up to `total` in [`CANCEL_POLL_INTERVAL`] chunks, stopping early if `cancel` is set.
+/// Returns `true` when cancelled before the wait finished.
+pub(crate) fn sleep_with_cancel<S>(
+    total: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    sleep_fn: &mut S,
+) -> bool
+where
+    S: FnMut(Duration),
+{
+    if is_cancelled(cancel) {
+        return true;
+    }
+    let mut remaining = total;
+    while !remaining.is_zero() {
+        let slice = remaining.min(CANCEL_POLL_INTERVAL);
+        sleep_fn(slice);
+        if is_cancelled(cancel) {
+            return true;
+        }
+        remaining = remaining.saturating_sub(slice);
+    }
+    false
+}
+
+/// Testable core of [`retry_with_policy`] with an injectable sleep function and optional cancel flag.
 pub(crate) fn retry_with_sleep<T, F, S, R>(
     policy: &RetryPolicy,
     cooldown: Option<(&EndpointCooldown, &CooldownKey)>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
     mut op: F,
     mut sleep_fn: S,
     mut on_retry: R,
@@ -172,9 +207,15 @@ where
 {
     let max_attempts = policy.max_attempts.max(1);
     for attempt in 1..=max_attempts {
+        if is_cancelled(cancel) {
+            return Err(OllamaError::Cancelled);
+        }
         // Respect any active shared cooldown set by a sibling agent before sending.
         if let Some((gate, key)) = cooldown {
             while let Some((rem, indicated)) = gate.remaining(key) {
+                if is_cancelled(cancel) {
+                    return Err(OllamaError::Cancelled);
+                }
                 on_retry(
                     attempt.saturating_sub(1),
                     max_attempts,
@@ -182,12 +223,25 @@ where
                     indicated,
                     &OllamaError::RateLimitExceeded("Waiting for shared endpoint cooldown.".into()),
                 );
-                sleep_fn(rem);
+                if sleep_with_cancel(rem, cancel, &mut sleep_fn) {
+                    return Err(OllamaError::Cancelled);
+                }
             }
         }
+        if is_cancelled(cancel) {
+            return Err(OllamaError::Cancelled);
+        }
         match op() {
-            Ok(val) => return Ok(val),
+            Ok(val) => {
+                if is_cancelled(cancel) {
+                    return Err(OllamaError::Cancelled);
+                }
+                return Ok(val);
+            }
             Err(attempt_err) => {
+                if is_cancelled(cancel) || matches!(attempt_err.error, OllamaError::Cancelled) {
+                    return Err(OllamaError::Cancelled);
+                }
                 let can_retry = attempt < max_attempts && attempt_err.error.is_retryable();
                 if !can_retry {
                     return Err(attempt_err.error);
@@ -205,8 +259,8 @@ where
                     server_indicated,
                     &attempt_err.error,
                 );
-                if !wait.is_zero() {
-                    sleep_fn(wait);
+                if !wait.is_zero() && sleep_with_cancel(wait, cancel, &mut sleep_fn) {
+                    return Err(OllamaError::Cancelled);
                 }
             }
         }
@@ -338,7 +392,7 @@ impl ActiveClient {
     where
         F: FnMut(&str, &str),
     {
-        self.chat_stream_attempt(messages, tools, on_delta)
+        self.chat_stream_attempt(messages, tools, None, on_delta)
             .map_err(|e| e.error)
     }
 
@@ -346,14 +400,15 @@ impl ActiveClient {
         &self,
         messages: &[OllamaMessage],
         tools: Option<&[Value]>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
         on_delta: F,
     ) -> Result<OllamaResponse, AttemptError>
     where
         F: FnMut(&str, &str),
     {
         match self {
-            Self::Ollama(c) => c.chat_stream_attempt(messages, tools, on_delta),
-            Self::OpenAi(c) => c.chat_stream_attempt(messages, tools, on_delta),
+            Self::Ollama(c) => c.chat_stream_attempt(messages, tools, cancel, on_delta),
+            Self::OpenAi(c) => c.chat_stream_attempt(messages, tools, cancel, on_delta),
         }
     }
 
@@ -364,12 +419,14 @@ impl ActiveClient {
         }
     }
 
-    /// Executes a streaming chat turn wrapped in the standardized [`retry_with_policy`],
-    /// optionally coordinated through a shared [`EndpointCooldown`].
+    /// Executes a streaming chat turn wrapped in the standardized [`retry_with_sleep`],
+    /// optionally coordinated through a shared [`EndpointCooldown`] and cooperative `cancel` flag.
+    #[allow(clippy::too_many_arguments)]
     pub fn chat_stream_with_retry<F, R>(
         &self,
         policy: &RetryPolicy,
         cooldown: Option<&EndpointCooldown>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
         messages: &[OllamaMessage],
         tools: Option<&[Value]>,
         mut on_delta: F,
@@ -384,7 +441,8 @@ impl ActiveClient {
         retry_with_policy(
             policy,
             gate,
-            || self.chat_stream_attempt(messages, tools, &mut on_delta),
+            cancel,
+            || self.chat_stream_attempt(messages, tools, cancel, &mut on_delta),
             on_retry,
         )
     }
@@ -674,6 +732,7 @@ mod tests {
         let res = retry_with_sleep(
             &policy,
             None,
+            None,
             || {
                 calls += 1;
                 match calls {
@@ -695,9 +754,10 @@ mod tests {
         assert_eq!(res.unwrap(), "ok");
         assert_eq!(calls, 3);
         assert_eq!(
-            sleeps,
-            vec![Duration::from_secs(15), Duration::from_secs(60)]
+            sleeps.iter().copied().sum::<Duration>(),
+            Duration::from_secs(75)
         );
+        assert!(sleeps.iter().all(|d| *d <= CANCEL_POLL_INTERVAL));
         assert_eq!(
             events,
             vec![
@@ -705,6 +765,40 @@ mod tests {
                 (2, 3, Duration::from_secs(60), false),
             ]
         );
+    }
+
+    #[test]
+    fn retry_with_sleep_aborts_promptly_when_cancelled_during_wait() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let policy = RetryPolicy {
+            max_attempts: 3,
+            default_wait: Duration::from_secs(60),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut calls = 0usize;
+        let mut slices = 0usize;
+
+        let err = retry_with_sleep::<(), _, _, _>(
+            &policy,
+            None,
+            Some(&cancel),
+            || {
+                calls += 1;
+                Err(AttemptError::from(OllamaError::ServerError("500".into())))
+            },
+            |_| {
+                slices += 1;
+                if slices == 2 {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, OllamaError::Cancelled));
+        assert_eq!(calls, 1);
+        assert_eq!(slices, 2);
     }
 
     #[test]
@@ -718,6 +812,7 @@ mod tests {
 
         let err = retry_with_sleep::<(), _, _, _>(
             &policy,
+            None,
             None,
             || {
                 calls += 1;
@@ -744,6 +839,7 @@ mod tests {
         let mut calls = 0;
         let err = retry_with_sleep::<(), _, _, _>(
             &policy,
+            None,
             None,
             || {
                 calls += 1;

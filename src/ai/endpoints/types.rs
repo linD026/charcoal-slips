@@ -194,6 +194,7 @@ pub enum OllamaError {
     RateLimitExceeded(String),
     Decode(String),
     Transport(String),
+    Cancelled,
     ApiError(StatusCode, String),
 }
 
@@ -234,9 +235,11 @@ impl OllamaError {
             | Self::BadGateway(_)
             | Self::Transport(_) => true,
             Self::ApiError(code, _) => matches!(code.as_u16(), 408 | 503 | 504 | 529),
-            Self::BadRequest(_) | Self::Authentication(_) | Self::NotFound(_) | Self::Decode(_) => {
-                false
-            }
+            Self::BadRequest(_)
+            | Self::Authentication(_)
+            | Self::NotFound(_)
+            | Self::Decode(_)
+            | Self::Cancelled => false,
         }
     }
 
@@ -248,9 +251,11 @@ impl OllamaError {
             | Self::BadGateway(s)
             | Self::Transport(s)
             | Self::ApiError(_, s) => Some(s.as_str()),
-            Self::BadRequest(_) | Self::Authentication(_) | Self::NotFound(_) | Self::Decode(_) => {
-                None
-            }
+            Self::BadRequest(_)
+            | Self::Authentication(_)
+            | Self::NotFound(_)
+            | Self::Decode(_)
+            | Self::Cancelled => None,
         }
     }
 }
@@ -266,6 +271,7 @@ impl fmt::Display for OllamaError {
             Self::RateLimitExceeded(msg) => write!(f, "Rate limit exceeded (429): {}", msg),
             Self::Decode(msg) => write!(f, "Response decode error: {}", msg),
             Self::Transport(msg) => write!(f, "Transport error: {}", msg),
+            Self::Cancelled => write!(f, "Stopped by user"),
             Self::ApiError(code, msg) => write!(f, "API error {}: {}", code, msg),
         }
     }

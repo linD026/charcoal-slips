@@ -9,8 +9,9 @@ use super::types::{
     OllamaError, OllamaMessage, OllamaResponse, OllamaToolCall, OllamaToolCallFunction, ThinkMode,
 };
 use super::{
-    AttemptError, apply_auth, build_http_client, ensure_success, get_text_checked, map_send_error,
-    origin_from_endpoint, parse_retry_after_header, preview_snippet, resolve_api_key,
+    AttemptError, apply_auth, build_http_client, ensure_success, get_text_checked, is_cancelled,
+    map_send_error, origin_from_endpoint, parse_retry_after_header, preview_snippet,
+    resolve_api_key,
 };
 use crate::config::AiConfig;
 use reqwest::StatusCode;
@@ -741,6 +742,7 @@ impl OpenAiClient {
         &self,
         messages: &[OllamaMessage],
         tools: Option<&[Value]>,
+        cancel: Option<&AtomicBool>,
         mut on_delta: F,
     ) -> Result<OllamaResponse, AttemptError>
     where
@@ -749,6 +751,9 @@ impl OpenAiClient {
         let mut req = self.build_chat_body(messages, tools, true);
         // At most one immediate retry per optional parameter (`temperature`, `stream_options`).
         for _ in 0..3 {
+            if is_cancelled(cancel) {
+                return Err(OllamaError::Cancelled.into());
+            }
             let res = apply_auth(
                 self.client.post(&self.endpoint).json(&req),
                 self.api_key.as_deref(),
@@ -757,7 +762,7 @@ impl OpenAiClient {
             .map_err(|e| map_send_error(e, &self.endpoint, &self.model, self.timeout_secs, ""))?;
 
             if res.status().is_success() {
-                return self.read_chat_response(res, &mut on_delta);
+                return self.read_chat_response(res, cancel, &mut on_delta);
             }
             let status = res.status();
             let retry_after = parse_retry_after_header(res.headers());
@@ -785,6 +790,7 @@ impl OpenAiClient {
     fn read_chat_response<F>(
         &self,
         res: reqwest::blocking::Response,
+        cancel: Option<&AtomicBool>,
         on_delta: &mut F,
     ) -> Result<OllamaResponse, AttemptError>
     where
@@ -800,19 +806,25 @@ impl OpenAiClient {
 
         let mut reader = BufReader::new(res);
         if is_sse {
-            return Ok(consume_sse_reader(&mut reader, None, on_delta)?);
+            return Ok(consume_sse_reader(&mut reader, None, cancel, on_delta)?);
         }
 
         // Peek the first non-empty line without buffering the full stream so gateways that emit
         // SSE without `Content-Type: text/event-stream` still deliver live deltas.
         let mut first_line = String::new();
         loop {
+            if is_cancelled(cancel) {
+                return Err(OllamaError::Cancelled.into());
+            }
             first_line.clear();
             let n = crate::ai::endpoints::read_line_bounded(
                 &mut reader,
                 &mut first_line,
                 crate::ai::endpoints::MAX_STREAM_LINE_BYTES,
             )?;
+            if is_cancelled(cancel) {
+                return Err(OllamaError::Cancelled.into());
+            }
             if n == 0 {
                 return Err(OllamaError::Decode(
                     "OpenAI endpoint returned an empty response body".to_string(),
@@ -831,6 +843,7 @@ impl OpenAiClient {
             return Ok(consume_sse_reader(
                 &mut reader,
                 Some(&first_line),
+                cancel,
                 on_delta,
             )?);
         }
@@ -841,6 +854,9 @@ impl OpenAiClient {
             &mut body,
             crate::ai::endpoints::MAX_HTTP_BODY_BYTES,
         )?;
+        if is_cancelled(cancel) {
+            return Err(OllamaError::Cancelled.into());
+        }
         let parsed = decode_plain_json_response(&body)?;
         let ollama_resp = to_ollama_response(parsed)?;
         let think = ollama_resp.message.thinking.as_deref().unwrap_or("");
@@ -857,6 +873,7 @@ impl OpenAiClient {
 fn consume_sse_reader<R: BufRead, F: FnMut(&str, &str)>(
     reader: &mut R,
     first_line: Option<&str>,
+    cancel: Option<&AtomicBool>,
     on_delta: &mut F,
 ) -> Result<OllamaResponse, OllamaError> {
     let mut assembler = SseStreamAssembler::default();
@@ -872,17 +889,26 @@ fn consume_sse_reader<R: BufRead, F: FnMut(&str, &str)>(
     };
 
     let mut done = false;
+    if is_cancelled(cancel) {
+        return Err(OllamaError::Cancelled);
+    }
     if let Some(line) = first_line {
         done = process(line)?;
     }
     let mut line = String::new();
     while !done {
+        if is_cancelled(cancel) {
+            return Err(OllamaError::Cancelled);
+        }
         line.clear();
         let bytes_read = crate::ai::endpoints::read_line_bounded(
             reader,
             &mut line,
             crate::ai::endpoints::MAX_STREAM_LINE_BYTES,
         )?;
+        if is_cancelled(cancel) {
+            return Err(OllamaError::Cancelled);
+        }
         if bytes_read == 0 {
             break;
         }
@@ -1093,7 +1119,7 @@ mod tests {
         let mut reader = BufReader::new(raw.as_bytes());
         let mut think_seen = String::new();
         let mut cb = |t: &str, _c: &str| think_seen.push_str(t);
-        let resp = consume_sse_reader(&mut reader, None, &mut cb).unwrap();
+        let resp = consume_sse_reader(&mut reader, None, None, &mut cb).unwrap();
         assert_eq!(think_seen, "step 1");
         assert_eq!(resp.message.thinking.as_deref(), Some("step 1"));
 
@@ -1101,7 +1127,7 @@ mod tests {
                      data: [DONE]\n";
         let mut reader2 = BufReader::new(weird.as_bytes());
         let mut cb2 = |_t: &str, _c: &str| {};
-        let resp2 = consume_sse_reader(&mut reader2, None, &mut cb2).unwrap();
+        let resp2 = consume_sse_reader(&mut reader2, None, None, &mut cb2).unwrap();
         assert!(
             resp2
                 .message
@@ -1119,7 +1145,7 @@ mod tests {
         let first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello \"}}]}\n";
         let mut seen = String::new();
         let mut cb = |_t: &str, c: &str| seen.push_str(c);
-        let resp = consume_sse_reader(&mut reader, Some(first), &mut cb).unwrap();
+        let resp = consume_sse_reader(&mut reader, Some(first), None, &mut cb).unwrap();
         assert_eq!(seen, "hello world");
         assert_eq!(resp.message.content.as_deref(), Some("hello world"));
         assert_eq!(resp.done_reason.as_deref(), Some("stop"));

@@ -6,14 +6,15 @@
 
 use super::types::{OllamaError, OllamaMessage, OllamaResponse, OllamaToolCall, ThinkMode};
 use super::{
-    AttemptError, apply_auth, build_http_client, ensure_success, get_text_checked, map_send_error,
-    origin_from_endpoint, preview_snippet, resolve_api_key,
+    AttemptError, apply_auth, build_http_client, ensure_success, get_text_checked, is_cancelled,
+    map_send_error, origin_from_endpoint, preview_snippet, resolve_api_key,
 };
 use crate::config::AiConfig;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::BufReader;
+use std::sync::atomic::AtomicBool;
 
 /// Borrowed wire payload for zero-clone serialization inside `OllamaClient::chat_stream_attempt`.
 #[derive(Serialize)]
@@ -163,11 +164,15 @@ impl OllamaClient {
         &self,
         messages: &[OllamaMessage],
         tools: Option<&[Value]>,
+        cancel: Option<&AtomicBool>,
         mut on_delta: F,
     ) -> Result<OllamaResponse, AttemptError>
     where
         F: FnMut(&str, &str),
     {
+        if is_cancelled(cancel) {
+            return Err(OllamaError::Cancelled.into());
+        }
         let req = self.build_chat_body(messages, tools, true);
         let res = apply_auth(
             self.client.post(&self.endpoint).json(&req),
@@ -194,12 +199,18 @@ impl OllamaClient {
 
         let mut saw_done = false;
         loop {
+            if is_cancelled(cancel) {
+                return Err(OllamaError::Cancelled.into());
+            }
             line.clear();
             let bytes_read = crate::ai::endpoints::read_line_bounded(
                 &mut reader,
                 &mut line,
                 crate::ai::endpoints::MAX_STREAM_LINE_BYTES,
             )?;
+            if is_cancelled(cancel) {
+                return Err(OllamaError::Cancelled.into());
+            }
             if bytes_read == 0 {
                 break;
             }

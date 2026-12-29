@@ -21,6 +21,7 @@ use crate::utils::format_duration_ms;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// Lazily computes and shares the read-only paragraph index across main and all sub-agents.
@@ -140,6 +141,12 @@ pub(crate) struct TurnOutcome {
     pub failed: bool,
 }
 
+/// Failure cause returned by [`run_inference_turn`], keeping user cancellation distinct from errors.
+pub(crate) enum TurnError {
+    Failed(String),
+    Cancelled,
+}
+
 /// Shared single-turn streaming + retry + reasoning/truncation handler reused by both the
 /// main agent (`src/ai/agent.rs`) and worker sub-agents (`src/ai/subagent.rs`).
 #[allow(clippy::too_many_arguments)]
@@ -147,6 +154,7 @@ pub(crate) fn run_inference_turn<FD, FR, FS>(
     client: &ActiveClient,
     retry_policy: &RetryPolicy,
     cooldown: Option<&EndpointCooldown>,
+    cancel: &AtomicBool,
     max_tokens: u32,
     messages: &[OllamaMessage],
     tools: Option<&[serde_json::Value]>,
@@ -156,17 +164,21 @@ pub(crate) fn run_inference_turn<FD, FR, FS>(
     mut on_delta: FD,
     mut on_retry: FR,
     mut on_step: FS,
-) -> Result<TurnOutcome, String>
+) -> Result<TurnOutcome, TurnError>
 where
     FD: FnMut(&str, &str),
     FR: FnMut(RetryNotice),
     FS: FnMut(AgentStep, &TokenUsage),
 {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TurnError::Cancelled);
+    }
     let turn_start = Instant::now();
     let mut retry_wait_ms = 0u64;
     let resp = match client.chat_stream_with_retry(
         retry_policy,
         cooldown,
+        Some(cancel),
         messages,
         tools,
         |thinking_delta, content_delta| on_delta(thinking_delta, content_delta),
@@ -208,7 +220,15 @@ where
             );
         },
     ) {
-        Ok(r) => r,
+        Ok(r) => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(TurnError::Cancelled);
+            }
+            r
+        }
+        Err(crate::ai::endpoints::types::OllamaError::Cancelled) => {
+            return Err(TurnError::Cancelled);
+        }
         Err(err) => {
             let elapsed_ms =
                 (turn_start.elapsed().as_millis() as u64).saturating_sub(retry_wait_ms);
@@ -223,7 +243,7 @@ where
                 .with_metrics(elapsed_ms, 0, 0),
                 usage,
             );
-            return Err(msg);
+            return Err(TurnError::Failed(msg));
         }
     };
 

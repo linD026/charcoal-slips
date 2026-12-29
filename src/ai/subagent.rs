@@ -9,8 +9,8 @@ use crate::ai::endpoints::{ActiveClient, EndpointCooldown, RetryPolicy};
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{final_turn_nudge, subagent_system_prompt};
 use crate::ai::runtime::{
-    SharedDocIndex, SharedWorkspace, WorkspaceToolLimits, agent_char_budget, assign_tool_call_ids,
-    execute_common_tool, format_tool_detail, run_inference_turn,
+    SharedDocIndex, SharedWorkspace, TurnError, WorkspaceToolLimits, agent_char_budget,
+    assign_tool_call_ids, execute_common_tool, format_tool_detail, run_inference_turn,
 };
 use crate::ai::tools::fork_subagents::ParsedSubagentTask;
 use crate::ai::tools::report_status::parse_status_arg;
@@ -20,7 +20,7 @@ use crate::ai::{
 };
 use crate::config::{AiApiFormat, AiConfig};
 use eframe::egui;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -43,6 +43,7 @@ pub struct SubagentForkCtx<'a> {
     pub doc_index: &'a SharedDocIndex,
     pub workspace: &'a SharedWorkspace,
     pub cooldown: &'a Arc<EndpointCooldown>,
+    pub cancel: &'a Arc<AtomicBool>,
     pub tx: &'a Sender<AiEvent>,
     pub egui_ctx: &'a egui::Context,
 }
@@ -100,6 +101,33 @@ pub fn run_subagents_fork(
                     let id = next_idx.fetch_add(1, Ordering::Relaxed);
                     if id >= total {
                         break;
+                    }
+                    if ctx_ref.cancel.load(Ordering::Relaxed) {
+                        let msg = "Stopped by user".to_string();
+                        let _ = ctx_ref.tx.send(AiEvent::SubagentStatus {
+                            job_id: ctx_ref.job_id,
+                            sub_id: id,
+                            status_text: "Stopped".to_string(),
+                            retry: None,
+                        });
+                        let _ = ctx_ref.tx.send(AiEvent::SubagentFinished {
+                            job_id: ctx_ref.job_id,
+                            sub_id: id,
+                            status: AiStatus::Failed,
+                            output: msg.clone(),
+                            usage: Box::new(TokenUsage::from_config(ctx_ref.config)),
+                            raw_messages: Vec::new(),
+                        });
+                        ctx_ref.egui_ctx.request_repaint();
+                        if let Ok(mut guard) = results.lock() {
+                            guard[id] = Some(SubagentOutcome {
+                                name: tasks_ref[id].name.clone(),
+                                status: AiStatus::Failed,
+                                output: msg,
+                                usage: TokenUsage::from_config(ctx_ref.config),
+                            });
+                        }
+                        continue;
                     }
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         run_single_subagent(id, &tasks_ref[id], ctx_ref, shared_client_ref)
@@ -317,6 +345,26 @@ fn run_single_subagent(
 
     set_status("Starting...".to_string(), None);
 
+    if ctx.cancel.load(Ordering::Relaxed) {
+        let msg = "Stopped by user".to_string();
+        set_status("Stopped".to_string(), None);
+        let _ = tx.send(AiEvent::SubagentFinished {
+            job_id,
+            sub_id,
+            status: AiStatus::Failed,
+            output: msg.clone(),
+            usage: Box::new(usage.clone()),
+            raw_messages: Vec::new(),
+        });
+        egui_ctx.request_repaint();
+        return SubagentOutcome {
+            name: task.name.clone(),
+            status: AiStatus::Failed,
+            output: msg,
+            usage,
+        };
+    }
+
     let client = match shared_client {
         Ok(c) => c,
         Err(err) => {
@@ -365,8 +413,15 @@ fn run_single_subagent(
 
     let mut final_text = String::new();
     let mut status = AiStatus::Done;
+    let mut stopped = false;
 
     for turn_idx in 0..max_turns {
+        if ctx.cancel.load(Ordering::Relaxed) {
+            final_text = "Stopped by user".to_string();
+            status = AiStatus::Failed;
+            stopped = true;
+            break;
+        }
         let turn_num = turn_idx + 1;
         let is_last_turn = turn_idx + 1 == max_turns;
         let tools = if is_last_turn {
@@ -383,6 +438,7 @@ fn run_single_subagent(
             client,
             &retry_policy,
             Some(ctx.cooldown.as_ref()),
+            ctx.cancel.as_ref(),
             config.max_tokens,
             &agent_ctx.messages,
             tools,
@@ -425,6 +481,12 @@ fn run_single_subagent(
                 agent_ctx.push_assistant(assistant_msg);
 
                 for (call, call_id) in calls.into_iter().zip(call_ids.into_iter()) {
+                    if ctx.cancel.load(Ordering::Relaxed) {
+                        final_text = "Stopped by user".to_string();
+                        status = AiStatus::Failed;
+                        stopped = true;
+                        break;
+                    }
                     let name = call.function.name.trim();
                     let args_str = call.function.arguments.to_string();
                     let tool_start = Instant::now();
@@ -483,9 +545,18 @@ fn run_single_subagent(
                         followup_prompt,
                     );
                 }
+                if stopped {
+                    break;
+                }
                 agent_ctx.trim_to_budget();
             }
-            Err(err_msg) => {
+            Err(TurnError::Cancelled) => {
+                final_text = "Stopped by user".to_string();
+                status = AiStatus::Failed;
+                stopped = true;
+                break;
+            }
+            Err(TurnError::Failed(err_msg)) => {
                 final_text = err_msg;
                 status = AiStatus::Failed;
                 break;
@@ -493,10 +564,14 @@ fn run_single_subagent(
         }
     }
 
-    let final_status_text = match status {
-        AiStatus::Done => "Done".to_string(),
-        AiStatus::Failed => "Failed".to_string(),
-        AiStatus::Running => "Done".to_string(),
+    let final_status_text = if stopped {
+        "Stopped".to_string()
+    } else {
+        match status {
+            AiStatus::Done => "Done".to_string(),
+            AiStatus::Failed => "Failed".to_string(),
+            AiStatus::Running => "Done".to_string(),
+        }
     };
     set_status(final_status_text, None);
     let mut raw_messages = agent_ctx.messages;

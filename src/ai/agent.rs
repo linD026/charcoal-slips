@@ -11,8 +11,9 @@ use crate::ai::endpoints::{ActiveClient, EndpointCooldown, RetryPolicy};
 use crate::ai::pmm::context::AgentContext;
 use crate::ai::pmm::prompts::{final_turn_nudge, join_phase_prompt, plan_phase_prompt};
 use crate::ai::runtime::{
-    SharedDocIndex, SharedWorkspace, WorkspaceContext, WorkspaceToolLimits, agent_char_budget,
-    assign_tool_call_ids, execute_common_tool, format_tool_detail, run_inference_turn,
+    SharedDocIndex, SharedWorkspace, TurnError, WorkspaceContext, WorkspaceToolLimits,
+    agent_char_budget, assign_tool_call_ids, execute_common_tool, format_tool_detail,
+    run_inference_turn,
 };
 use crate::ai::subagent::{SubagentForkCtx, format_joined_results_manifest, run_subagents_fork};
 use crate::ai::tools::fork_subagents::{FORK_SUBAGENTS_TOOL, parse_fork_subagents_arg};
@@ -21,6 +22,7 @@ use crate::ai::{AgentStep, AgentStepKind, AiEvent, AiStatus, TokenUsage};
 use crate::config::{AiApiFormat, AiConfig};
 use eframe::egui;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -53,8 +55,38 @@ pub struct AgentRequest {
     pub force_subagent_notes: bool,
     /// Shared per-`(endpoint, model)` cooldown gate across concurrent jobs and sub-agents.
     pub cooldown: Arc<EndpointCooldown>,
+    /// Cooperative cancellation flag shared with all sub-agents spawned by this job.
+    pub cancel: Arc<AtomicBool>,
     pub tx: Sender<AiEvent>,
     pub egui_ctx: egui::Context,
+}
+
+/// Persists a sub-agent wave unless cancelled; when cancelled, skips writing and removes any
+/// existing note files for `task_id` so cancelled waves leave zero host artifacts behind.
+fn finalize_wave_notes(
+    root: Option<&std::path::Path>,
+    task_id: &str,
+    req_snippet: &str,
+    outcomes: &[crate::ai::subagent::SubagentOutcome],
+    task_roles: &[Option<String>],
+    max_tasks: usize,
+    cancelled: bool,
+) -> Vec<crate::ai::subagent_notes::PersistedSubagentNote> {
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    if cancelled {
+        let _ = crate::ai::subagent_notes::remove_task(root, task_id);
+        return Vec::new();
+    }
+    let clean_req = req_snippet
+        .split_once("\n\n")
+        .filter(|(h, _)| h.starts_with("[Subagent Notes Index]"))
+        .map_or(req_snippet, |(_, rest)| rest);
+    crate::ai::subagent_notes::persist_wave_notes(
+        root, task_id, clean_req, outcomes, task_roles, max_tasks,
+    )
+    .unwrap_or_default()
 }
 
 /// Executes a bounded multi-turn streaming agent request on the current thread.
@@ -69,6 +101,7 @@ pub fn run_agent_request(req: AgentRequest) {
         direct_tool_name,
         force_subagent_notes,
         cooldown,
+        cancel,
         tx,
         egui_ctx,
     } = req;
@@ -85,6 +118,8 @@ pub fn run_agent_request(req: AgentRequest) {
     };
     let retry_policy = RetryPolicy::from_config(&config);
     let mut usage = TokenUsage::from_config(&config);
+    let mut wave_task_id: Option<String> = None;
+    let is_cancelled = || cancel.load(Ordering::Relaxed);
 
     let emit_step = |step: AgentStep, usage_snap: &TokenUsage| {
         let _ = tx.send(AiEvent::Step {
@@ -94,6 +129,24 @@ pub fn run_agent_request(req: AgentRequest) {
         });
         egui_ctx.request_repaint();
     };
+    let finish_cancelled = |usage: TokenUsage, final_text: String, tid: Option<&str>| {
+        if let (Some(root), Some(task_id)) = (workspace.canon_root(), tid) {
+            let _ = crate::ai::subagent_notes::remove_task(root, task_id);
+        }
+        let _ = tx.send(AiEvent::Finished {
+            job_id,
+            status: AiStatus::Failed,
+            stopped: true,
+            response_text: final_text,
+            usage: Box::new(usage),
+        });
+        egui_ctx.request_repaint();
+    };
+
+    if is_cancelled() {
+        finish_cancelled(usage, String::new(), None);
+        return;
+    }
 
     let client = match ActiveClient::from_config(&config) {
         Ok(c) => c,
@@ -106,6 +159,7 @@ pub fn run_agent_request(req: AgentRequest) {
             let _ = tx.send(AiEvent::Finished {
                 job_id,
                 status: AiStatus::Failed,
+                stopped: false,
                 response_text: msg,
                 usage: Box::new(usage),
             });
@@ -153,9 +207,15 @@ pub fn run_agent_request(req: AgentRequest) {
     let mut tool_list = has_any_tool.then(|| tool_schemas_for(ToolCaller::Main, None, &plan_excl));
     let mut final_text = String::new();
     let mut status = AiStatus::Done;
+    let mut stopped = false;
 
     let mut turn_idx = 0usize;
     while turn_idx < max_turns {
+        if is_cancelled() {
+            stopped = true;
+            status = AiStatus::Failed;
+            break;
+        }
         let turn_num = turn_idx + 1;
         let is_last_turn = turn_num == max_turns;
         let tools = if is_last_turn {
@@ -176,6 +236,7 @@ pub fn run_agent_request(req: AgentRequest) {
             &client,
             &retry_policy,
             Some(cooldown.as_ref()),
+            cancel.as_ref(),
             config.max_tokens,
             &agent_ctx.messages,
             tools,
@@ -204,7 +265,12 @@ pub fn run_agent_request(req: AgentRequest) {
 
         let step_res = match turn_res {
             Ok(res) => res,
-            Err(err_msg) => {
+            Err(TurnError::Cancelled) => {
+                stopped = true;
+                status = AiStatus::Failed;
+                break;
+            }
+            Err(TurnError::Failed(err_msg)) => {
                 final_text = err_msg;
                 status = AiStatus::Failed;
                 break;
@@ -234,6 +300,11 @@ pub fn run_agent_request(req: AgentRequest) {
 
         let mut transitioned_to_join = false;
         for (call, call_id) in tool_calls.into_iter().zip(call_ids.into_iter()) {
+            if is_cancelled() {
+                stopped = true;
+                status = AiStatus::Failed;
+                break;
+            }
             let name = call.function.name.trim();
             let args_str = call.function.arguments.to_string();
             let tool_start = Instant::now();
@@ -260,6 +331,7 @@ pub fn run_agent_request(req: AgentRequest) {
                                     doc_index: &doc_index,
                                     workspace: &workspace,
                                     cooldown: &cooldown,
+                                    cancel: &cancel,
                                     tx: &tx,
                                     egui_ctx: &egui_ctx,
                                 },
@@ -274,45 +346,42 @@ pub fn run_agent_request(req: AgentRequest) {
                                     .saturating_add(out.usage.completion_tokens);
                             }
                             let task_id = crate::ai::subagent_notes::generate_task_id(job_id);
-                            let persisted = if let Some(root) = workspace.canon_root() {
-                                let clean_req = req_snippet
-                                    .split_once("\n\n")
-                                    .filter(|(h, _)| h.starts_with("[Subagent Notes Index]"))
-                                    .map_or(req_snippet.as_str(), |(_, rest)| rest);
-                                match crate::ai::subagent_notes::persist_wave_notes(
-                                    root,
-                                    &task_id,
-                                    clean_req,
-                                    &outcomes,
-                                    &task_roles,
-                                    config.subagent_notes_max_tasks,
-                                ) {
-                                    Ok(notes) => {
-                                        let event_notes = notes
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(i, n)| {
-                                                (
-                                                    i,
-                                                    n.subagent_id.clone(),
-                                                    n.file_path.clone(),
-                                                    n.lines,
-                                                    n.bytes,
-                                                )
-                                            })
-                                            .collect();
-                                        let _ = tx.send(AiEvent::SubagentNotesSaved {
-                                            job_id,
-                                            task_id: task_id.clone(),
-                                            notes: event_notes,
-                                        });
-                                        notes
-                                    }
-                                    Err(_) => Vec::new(),
-                                }
-                            } else {
-                                Vec::new()
-                            };
+                            let wave_cancelled = is_cancelled();
+                            let persisted = finalize_wave_notes(
+                                workspace.canon_root(),
+                                &task_id,
+                                &req_snippet,
+                                &outcomes,
+                                &task_roles,
+                                config.subagent_notes_max_tasks,
+                                wave_cancelled,
+                            );
+                            if wave_cancelled {
+                                stopped = true;
+                                status = AiStatus::Failed;
+                                break;
+                            }
+                            wave_task_id = Some(task_id.clone());
+                            if !persisted.is_empty() {
+                                let event_notes = persisted
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, n)| {
+                                        (
+                                            i,
+                                            n.subagent_id.clone(),
+                                            n.file_path.clone(),
+                                            n.lines,
+                                            n.bytes,
+                                        )
+                                    })
+                                    .collect();
+                                let _ = tx.send(AiEvent::SubagentNotesSaved {
+                                    job_id,
+                                    task_id: task_id.clone(),
+                                    notes: event_notes,
+                                });
+                            }
                             let joined = format_joined_results_manifest(
                                 &task_id,
                                 &persisted,
@@ -362,6 +431,9 @@ pub fn run_agent_request(req: AgentRequest) {
                 followup_prompt,
             );
         }
+        if stopped {
+            break;
+        }
         agent_ctx.trim_to_budget();
 
         if transitioned_to_join {
@@ -385,9 +457,15 @@ pub fn run_agent_request(req: AgentRequest) {
         turn_idx += 1;
     }
 
+    if stopped || is_cancelled() {
+        finish_cancelled(usage, final_text, wave_task_id.as_deref());
+        return;
+    }
+
     let _ = tx.send(AiEvent::Finished {
         job_id,
         status,
+        stopped: false,
         response_text: final_text,
         usage: Box::new(usage),
     });
@@ -524,5 +602,65 @@ mod tests {
         );
         assert!(gram_msg.contains("no executor"));
         assert!(gram_guide.unwrap().contains("Improved Text:"));
+    }
+
+    #[test]
+    fn finalize_wave_notes_skips_writes_and_removes_existing_task_when_cancelled() {
+        let dir =
+            std::env::temp_dir().join(format!("localleaf_cancel_wave_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let canon = std::fs::canonicalize(&dir).unwrap();
+
+        let outcomes = vec![crate::ai::subagent::SubagentOutcome {
+            name: "Worker A".into(),
+            status: AiStatus::Done,
+            output: "Some detailed note.".into(),
+            usage: TokenUsage::default(),
+        }];
+        let roles = vec![Some("reviewer".to_string())];
+        let task_id = "task_cancel_1";
+
+        // First persist normally so an existing note file and META_AGENT_NOTE.md entry exist.
+        let saved = finalize_wave_notes(
+            Some(canon.as_path()),
+            task_id,
+            "req",
+            &outcomes,
+            &roles,
+            5,
+            false,
+        );
+        assert_eq!(saved.len(), 1);
+        assert!(canon.join(&saved[0].file_path).exists());
+
+        // Cancelling removes the existing task note and skips creating new files.
+        let cancelled_res = finalize_wave_notes(
+            Some(canon.as_path()),
+            task_id,
+            "req",
+            &outcomes,
+            &roles,
+            5,
+            true,
+        );
+        assert!(cancelled_res.is_empty());
+        assert!(!canon.join(&saved[0].file_path).exists());
+        assert!(
+            finalize_wave_notes(
+                Some(canon.as_path()),
+                "task_cancel_2",
+                "req",
+                &outcomes,
+                &roles,
+                5,
+                true,
+            )
+            .is_empty()
+        );
+        let idx = crate::ai::subagent_notes::load_meta_index(&canon);
+        assert!(idx.session.is_empty() && idx.persistent.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

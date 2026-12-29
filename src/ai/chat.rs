@@ -16,12 +16,13 @@ use crate::ai::{
 use crate::config::AiConfig;
 use eframe::egui;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -47,6 +48,12 @@ pub struct ChatEntry {
     /// Final assistant response text stored in PMM memory.
     pub response_text: String,
     pub status: AiStatus,
+    /// True while queued in `ChatState::pending_queue` waiting for the active run to finish.
+    pub pending: bool,
+    /// True after the user clicked Stop on this active run while the worker unwinds.
+    pub stop_requested: bool,
+    /// True after the run terminated via user Stop (pairs with `status == AiStatus::Failed`).
+    pub stopped: bool,
     /// Active retry countdown shown inline while waiting to retry a failed turn attempt.
     pub active_retry: Option<RetryNotice>,
     /// Forked sub-agents executed during this run (viewable in-card; never merged into PMM).
@@ -81,6 +88,9 @@ impl ChatEntry {
             turns: Vec::new(),
             response_text: String::new(),
             status: AiStatus::Running,
+            pending: false,
+            stop_requested: false,
+            stopped: false,
             active_retry: None,
             subagents: Vec::new(),
             in_memory,
@@ -149,6 +159,40 @@ impl ChatEntry {
     }
 }
 
+/// Deferred job waiting in `ChatState::pending_queue` until the active worker finishes.
+#[derive(Clone, Debug)]
+struct QueuedJob {
+    job_id: u64,
+    config: AiConfig,
+    user_prompt: String,
+    document_context: Option<(String, usize, usize, bool)>,
+    workspace_context: Option<WorkspaceContext>,
+    direct_tool_name: Option<String>,
+    force_subagent_notes: bool,
+    tx: Sender<AiEvent>,
+    egui_ctx: egui::Context,
+}
+
+impl QueuedJob {
+    fn approx_bytes(&self) -> usize {
+        let doc_bytes = self
+            .document_context
+            .as_ref()
+            .map_or(0, |(s, _, _, _)| s.capacity());
+        let ws_bytes = self.workspace_context.as_ref().map_or(0, |ws| {
+            ws.root.capacity()
+                + ws.open_buffers
+                    .iter()
+                    .map(|(k, v)| k.capacity() + v.capacity())
+                    .sum::<usize>()
+        });
+        self.user_prompt.capacity()
+            + self.direct_tool_name.as_ref().map_or(0, String::capacity)
+            + doc_bytes
+            + ws_bytes
+    }
+}
+
 /// Complete runtime state for the right-panel Chat tab and its PMM history.
 #[derive(Clone, Debug, Default)]
 pub struct ChatState {
@@ -161,6 +205,10 @@ pub struct ChatState {
     pub models_loading: bool,
     pub models_error: Option<String>,
     pub is_generating: bool,
+    /// Cooperative cancel token for the single active background job `(job_id, cancel)`.
+    active_cancel: Option<(u64, Arc<AtomicBool>)>,
+    /// FIFO queue of pending requests dispatched one at a time after the active run finishes.
+    pending_queue: VecDeque<QueuedJob>,
     pub is_compressing: bool,
     pub compression_error: Option<String>,
     /// Generation snapshot captured when starting a compression job (prevents stale apply).
@@ -245,6 +293,9 @@ impl ChatState {
                 turns,
                 response_text,
                 status: AiStatus::Done,
+                pending: false,
+                stop_requested: false,
+                stopped: false,
                 active_retry: None,
                 subagents: Vec::new(),
                 in_memory: true,
@@ -408,14 +459,28 @@ impl ChatState {
             AiEvent::Finished {
                 job_id,
                 status,
+                stopped,
                 response_text,
                 usage,
             } => {
                 let mut log_msg = None;
                 if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
                     entry.status = status;
+                    entry.pending = false;
+                    entry.stop_requested = false;
+                    entry.stopped = stopped;
                     entry.active_retry = None;
                     entry.usage = *usage;
+                    // Safety net: ensure no sub-agent stays visually stuck on `Running` after Stop.
+                    if stopped {
+                        for sub in &mut entry.subagents {
+                            if sub.status == AiStatus::Running {
+                                sub.status = AiStatus::Failed;
+                                sub.status_text = "Stopped".to_string();
+                                sub.active_retry = None;
+                            }
+                        }
+                    }
                     // Ensure non-streamed error/final text is still visible as a turn section.
                     let resp_trimmed = response_text.trim();
                     let needs_turn = !resp_trimmed.is_empty()
@@ -433,10 +498,12 @@ impl ChatState {
                     entry.response_text = response_text;
                     // Rebuild PMM in entry order so in-place reruns preserve chronology.
                     let needs_rebuild = entry.in_memory;
-                    if status != AiStatus::Done {
+                    if status != AiStatus::Done || stopped {
                         entry.in_memory = false;
                     }
-                    log_msg = Some(if status == AiStatus::Failed {
+                    log_msg = Some(if stopped {
+                        (false, "[AI] Stopped by user".to_string())
+                    } else if status == AiStatus::Failed {
                         (true, format!("[AI] ❌ Failed: {}", entry.response_text))
                     } else {
                         (false, format!("[AI] ✅ Completed ({} chars)", resp_len))
@@ -445,7 +512,15 @@ impl ChatState {
                         self.rebuild_memory();
                     }
                 }
-                self.is_generating = self.entries.iter().any(|e| e.status == AiStatus::Running);
+                if self
+                    .active_cancel
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == job_id)
+                {
+                    self.active_cancel = None;
+                }
+                self.start_next_pending_if_idle();
+                self.is_generating = self.active_cancel.is_some();
                 log_msg
             }
             AiEvent::ModelsLoaded { models } => {
@@ -523,7 +598,7 @@ impl ChatState {
         let active_tool_bytes: usize = self
             .entries
             .iter()
-            .filter(|e| e.status == AiStatus::Running)
+            .filter(|e| e.status == AiStatus::Running && !e.pending)
             .flat_map(|e| e.steps.iter())
             .filter(|s| s.kind == crate::ai::AgentStepKind::Tool)
             .map(|s| s.detail.len())
@@ -564,7 +639,7 @@ impl ChatState {
         let tool_tokens: usize = self
             .entries
             .iter()
-            .filter(|e| e.status == AiStatus::Running)
+            .filter(|e| e.status == AiStatus::Running && !e.pending)
             .flat_map(|e| e.steps.iter())
             .filter(|s| s.kind == crate::ai::AgentStepKind::Tool)
             .map(|s| estimate_tokens(&s.detail))
@@ -580,12 +655,121 @@ impl ChatState {
         computed
     }
 
+    /// Number of queued requests waiting behind the active run.
+    pub fn pending_count(&self) -> usize {
+        self.pending_queue.len()
+    }
+
+    /// Cancels either a queued pending card (immediately, without hitting the LLM) or the
+    /// active running job (setting its cooperative cancel token and marking `stop_requested`).
+    /// Returns `Some(true)` if a pending job was cancelled, `Some(false)` if an active job was
+    /// signalled to stop, or `None` if `job_id` is neither active nor pending.
+    pub fn cancel_job(&mut self, job_id: u64) -> Option<bool> {
+        if let Some(pos) = self.pending_queue.iter().position(|j| j.job_id == job_id) {
+            self.pending_queue.remove(pos);
+            if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
+                entry.pending = false;
+                entry.stop_requested = false;
+                entry.stopped = true;
+                entry.status = AiStatus::Failed;
+                entry.in_memory = false;
+            }
+            return Some(true);
+        }
+        if let Some((active_id, ref cancel)) = self.active_cancel
+            && active_id == job_id
+        {
+            cancel.store(true, Ordering::Relaxed);
+            if let Some(entry) = self.entries.iter_mut().rev().find(|e| e.job_id == job_id) {
+                entry.stop_requested = true;
+            }
+            return Some(false);
+        }
+        None
+    }
+
+    /// Immediately signals any active background job to stop and drops all pending jobs.
+    /// Safe to call on `Clear` and app exit so detached threads stop promptly without writing
+    /// sub-agent notes or `AGENT_MEMORY.md`.
+    pub fn cancel_all(&mut self) {
+        if let Some((_, cancel)) = self.active_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.pending_queue.clear();
+        self.is_generating = false;
+    }
+
+    /// Dequeues and spawns the next FIFO pending job when no background job is active.
+    /// Builds PMM history fresh at dispatch time so queued turns see prior completed replies.
+    fn start_next_pending_if_idle(&mut self) {
+        while self.active_cancel.is_none() {
+            let Some(job) = self.pending_queue.pop_front() else {
+                self.is_generating = false;
+                return;
+            };
+            let Some(idx) = self.entries.iter().position(|e| e.job_id == job.job_id) else {
+                continue;
+            };
+            let entry_in_memory = self.entries[idx].in_memory;
+            self.memory
+                .update_limits(job.config.pmm_max_messages, job.config.pmm_max_chars);
+            let history = if entry_in_memory {
+                let comp = self.snapshot_compression();
+                let skip_leading = if comp.is_some() {
+                    self.memory.dropped_leading_count
+                } else {
+                    0
+                };
+                let (prior_mem, _dropped_prefix) = build_memory_from_entries_with_compression(
+                    &self.entries[..idx],
+                    job.config.pmm_max_messages,
+                    job.config.pmm_max_chars,
+                    comp,
+                    skip_leading,
+                );
+                prior_mem.effective_history()
+            } else {
+                Vec::new()
+            };
+
+            let cancel = Arc::new(AtomicBool::new(false));
+            self.entries[idx].pending = false;
+            self.entries[idx].stop_requested = false;
+            self.entries[idx].stopped = false;
+            self.entries[idx].status = AiStatus::Running;
+            self.entries[idx].usage = TokenUsage::from_config(&job.config);
+            self.active_cancel = Some((job.job_id, Arc::clone(&cancel)));
+            self.is_generating = true;
+            job.egui_ctx.request_repaint();
+
+            spawn_agent_job(
+                job.job_id,
+                job.config,
+                history,
+                job.user_prompt,
+                job.document_context,
+                job.workspace_context,
+                job.direct_tool_name,
+                job.force_subagent_notes,
+                Arc::clone(&self.shared_cooldown),
+                cancel,
+                job.tx,
+                job.egui_ctx,
+            );
+            return;
+        }
+    }
+
     /// Manually inserts a completed stateless entry's prompt and response into PMM history.
     pub fn add_entry_to_memory(&mut self, job_id: u64) -> bool {
         let Some(idx) = self.entries.iter().position(|e| e.job_id == job_id) else {
             return false;
         };
-        if self.entries[idx].in_memory || self.entries[idx].status != AiStatus::Done {
+        if self.entries[idx].in_memory
+            || self.entries[idx].status != AiStatus::Done
+            || self.entries[idx].stopped
+            || self.entries[idx].pending
+        {
             return false;
         }
         let prior_msgs = count_memory_messages(&self.entries[..idx]);
@@ -622,12 +806,12 @@ impl ChatState {
         ids
     }
 
-    /// Clears both UI entries and PMM conversation memory.
+    /// Clears both UI entries and PMM conversation memory, cancelling active/pending jobs.
     pub fn clear_all(&mut self) {
+        self.cancel_all();
         self.entries.clear();
         self.entries.shrink_to(0);
         self.memory.clear();
-        self.is_generating = false;
         self.is_compressing = false;
         self.compression_gen = self.memory.generation();
         self.compression_error = None;
@@ -705,12 +889,16 @@ impl ChatState {
                 .as_ref()
                 .map_or(0, |(p, _, _)| p.capacity())
             + self.entries.capacity() * size_of::<ChatEntry>()
+            + self.pending_queue.capacity() * size_of::<QueuedJob>()
             + self.available_models.capacity() * size_of::<String>();
         for model in &self.available_models {
             bytes += model.capacity();
         }
         for entry in &self.entries {
             bytes += entry.approx_bytes();
+        }
+        for job in &self.pending_queue {
+            bytes += job.approx_bytes();
         }
         bytes
     }
@@ -720,7 +908,7 @@ impl ChatState {
 fn count_memory_messages(entries: &[ChatEntry]) -> usize {
     let mut count = 0usize;
     for entry in entries {
-        if entry.in_memory && entry.status == AiStatus::Done {
+        if entry.in_memory && entry.status == AiStatus::Done && !entry.stopped {
             if !entry.memory_user_prompt.trim().is_empty() {
                 count += 1;
             }
@@ -744,7 +932,7 @@ fn build_memory_from_entries_with_compression(
 ) -> (ConversationMemory, usize) {
     let mut messages = Vec::new();
     for entry in entries {
-        if entry.in_memory && entry.status == AiStatus::Done {
+        if entry.in_memory && entry.status == AiStatus::Done && !entry.stopped {
             if !entry.memory_user_prompt.trim().is_empty() {
                 messages.push(OllamaMessage::with_role_and_content(
                     "user",
@@ -784,6 +972,7 @@ fn spawn_agent_job(
     direct_tool_name: Option<String>,
     force_subagent_notes: bool,
     cooldown: Arc<EndpointCooldown>,
+    cancel: Arc<AtomicBool>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
@@ -798,13 +987,14 @@ fn spawn_agent_job(
             direct_tool_name,
             force_subagent_notes,
             cooldown,
+            cancel,
             tx,
             egui_ctx,
         });
     });
 }
 
-/// Dispatches a stateful Chat request (General Chat, Cursor-aware Chat, or Contextual Chat).
+/// Dispatches (or FIFO-queues as Pending) a stateful Chat request.
 #[allow(clippy::too_many_arguments)]
 pub fn send_chat_message(
     chat: &mut ChatState,
@@ -818,26 +1008,21 @@ pub fn send_chat_message(
 ) {
     chat.memory
         .update_limits(config.pmm_max_messages, config.pmm_max_chars);
-    let history = chat.memory.effective_history();
-    chat.is_generating = true;
     dispatch_request(
+        chat,
         config,
-        history,
         true,
         None,
         user_message,
         selection,
         document_context,
         workspace_context,
-        chat.force_subagent_notes,
-        Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
     );
 }
 
-/// Dispatches a unified prompt-only tool (e.g., `Grammar`) using the agentic prompt
-/// plus `tool.followup_prompt`.
+/// Dispatches (or FIFO-queues as Pending) a unified prompt-only tool (e.g., `Grammar`).
 ///
 /// Respects `tool.stateless_by_default`: when `true`, PMM history is bypassed and the
 /// resulting card exposes a manual `+ Add to Memory` button.
@@ -856,30 +1041,22 @@ pub fn run_tool(
     chat.memory
         .update_limits(config.pmm_max_messages, config.pmm_max_chars);
     let stateful = !tool.stateless_by_default;
-    let history = if stateful {
-        chat.memory.effective_history()
-    } else {
-        Vec::new()
-    };
-    chat.is_generating = true;
     dispatch_request(
+        chat,
         config,
-        history,
         stateful,
         Some(tool),
         user_note,
         selection,
         document_context,
         workspace_context,
-        chat.force_subagent_notes,
-        Arc::clone(&chat.shared_cooldown),
         tx,
         egui_ctx,
     );
 }
 
-/// Drops an existing entry's output from both Chat and PMM and reruns it in-place
-/// using the current `config` (model & Think settings).
+/// Drops an existing entry's output from both Chat and PMM and reruns (or FIFO-queues) it
+/// in-place using the current `config` (model & Think settings).
 #[allow(clippy::too_many_arguments)]
 pub fn rerun_entry(
     chat: &mut ChatState,
@@ -906,26 +1083,7 @@ pub fn rerun_entry(
         chat.memory.reset_compression();
     }
 
-    let history = if old.in_memory {
-        let comp = chat.snapshot_compression();
-        let skip_leading = if comp.is_some() {
-            chat.memory.dropped_leading_count
-        } else {
-            0
-        };
-        let (prior_mem, _dropped_prefix) = build_memory_from_entries_with_compression(
-            &chat.entries[..idx],
-            config.pmm_max_messages,
-            config.pmm_max_chars,
-            comp,
-            skip_leading,
-        );
-        prior_mem.effective_history()
-    } else {
-        Vec::new()
-    };
-
-    chat.entries[idx] = ChatEntry::new_running(
+    let mut replacement = ChatEntry::new_running(
         new_job_id,
         old.user_message,
         old.action_label,
@@ -935,38 +1093,35 @@ pub fn rerun_entry(
         old.in_memory,
         &config,
     );
+    replacement.pending = true;
+    chat.entries[idx] = replacement;
     chat.rebuild_memory();
-    chat.is_generating = true;
-    egui_ctx.request_repaint();
 
-    spawn_agent_job(
-        new_job_id,
+    chat.pending_queue.push_back(QueuedJob {
+        job_id: new_job_id,
         config,
-        history,
-        old.memory_user_prompt,
+        user_prompt: old.memory_user_prompt,
         document_context,
         workspace_context,
-        old.tool_name,
-        chat.force_subagent_notes,
-        Arc::clone(&chat.shared_cooldown),
+        direct_tool_name: old.tool_name,
+        force_subagent_notes: chat.force_subagent_notes,
         tx,
         egui_ctx,
-    );
+    });
+    chat.start_next_pending_if_idle();
     true
 }
 
 #[allow(clippy::too_many_arguments)]
 fn dispatch_request(
+    chat: &mut ChatState,
     config: AiConfig,
-    history: Vec<OllamaMessage>,
     in_memory: bool,
     tool: Option<&ToolSpec>,
     user_message: String,
     selection: Option<SelectionContext>,
     document_context: Option<(String, usize, usize, bool)>,
     workspace_context: Option<WorkspaceContext>,
-    force_subagent_notes: bool,
-    cooldown: Arc<EndpointCooldown>,
     tx: Sender<AiEvent>,
     egui_ctx: egui::Context,
 ) {
@@ -976,7 +1131,7 @@ fn dispatch_request(
     let memory_user_prompt = build_user_prompt(sel_text, &user_message, tool_prompt);
 
     let tool_name = tool.map(|t| t.name.to_string());
-    let initial = ChatEntry::new_running(
+    let mut initial = ChatEntry::new_running(
         job_id,
         user_message,
         tool.map(|t| t.label.to_string()),
@@ -986,22 +1141,20 @@ fn dispatch_request(
         in_memory,
         &config,
     );
-    let _ = tx.send(AiEvent::Started(Box::new(initial)));
-    egui_ctx.request_repaint();
-
-    spawn_agent_job(
+    initial.pending = true;
+    chat.entries.push(initial);
+    chat.pending_queue.push_back(QueuedJob {
         job_id,
         config,
-        history,
-        memory_user_prompt,
+        user_prompt: memory_user_prompt,
         document_context,
         workspace_context,
-        tool_name,
-        force_subagent_notes,
-        cooldown,
+        direct_tool_name: tool_name,
+        force_subagent_notes: chat.force_subagent_notes,
         tx,
         egui_ctx,
-    );
+    });
+    chat.start_next_pending_if_idle();
 }
 
 /// Runs hybrid two-stage compression over all current PMM messages (leaving original Chat
@@ -1128,5 +1281,115 @@ mod tests {
         chat.rebuild_memory();
         assert_eq!(chat.memory.len(), 5);
         assert!(chat.memory.generation() > gen_before);
+    }
+
+    #[test]
+    fn fifo_pending_queue_cancel_and_stopped_entries_stay_out_of_pmm() {
+        let mut chat = ChatState::new();
+        let mut cfg = crate::config::CCslipsConfig::default().ai;
+        cfg.url = "http://127.0.0.1:1/api/chat".into();
+        cfg.timeout_secs = 1;
+        cfg.retry_max_attempts = 1;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let ctx = egui::Context::default();
+
+        // Simulate an active running entry holding `active_cancel`.
+        let active_flag = Arc::new(AtomicBool::new(false));
+        let mut active_entry = ChatEntry::new_running(
+            101,
+            "active q".into(),
+            None,
+            None,
+            None,
+            "active q".into(),
+            true,
+            &cfg,
+        );
+        active_entry.subagents.push(SubagentState {
+            id: 0,
+            name: "sub".into(),
+            role: None,
+            task_prompt: "task".into(),
+            after_turn: 1,
+            status: AiStatus::Running,
+            status_text: "Running".into(),
+            active_retry: None,
+            output: String::new(),
+            steps: Vec::new(),
+            usage: TokenUsage::default(),
+            raw_messages: Vec::new(),
+            task_id: None,
+            subagent_note_id: None,
+            note_file: None,
+            note_lines: 0,
+            note_bytes: 0,
+        });
+        chat.entries.push(active_entry);
+        chat.active_cancel = Some((101, Arc::clone(&active_flag)));
+        chat.is_generating = true;
+
+        // Sending while active queues as Pending instead of spawning concurrently.
+        send_chat_message(
+            &mut chat,
+            cfg.clone(),
+            "queued q1".into(),
+            None,
+            None,
+            None,
+            tx.clone(),
+            ctx.clone(),
+        );
+        send_chat_message(
+            &mut chat,
+            cfg.clone(),
+            "queued q2".into(),
+            None,
+            None,
+            None,
+            tx,
+            ctx,
+        );
+        assert_eq!(chat.pending_count(), 2);
+        let q1_id = chat.entries[1].job_id;
+        let q2_id = chat.entries[2].job_id;
+        assert!(chat.entries[1].pending && chat.entries[2].pending);
+
+        // Cancelling a pending entry removes it from the queue immediately without touching active.
+        assert_eq!(chat.cancel_job(q1_id), Some(true));
+        assert_eq!(chat.pending_count(), 1);
+        assert!(!active_flag.load(Ordering::Relaxed));
+        assert_eq!(chat.entries[1].status, AiStatus::Failed);
+        assert!(chat.entries[1].stopped);
+        assert!(!chat.entries[1].in_memory);
+        assert!(!chat.add_entry_to_memory(q1_id));
+
+        // Stopping the active entry sets its cancel flag and marks `stop_requested`.
+        assert_eq!(chat.cancel_job(101), Some(false));
+        assert!(active_flag.load(Ordering::Relaxed));
+        assert!(chat.entries[0].stop_requested);
+
+        // When the stopped active entry finishes, its sub-agent is marked Stopped, it stays out of
+        // PMM, and queued q2 is dequeued immediately (no longer pending).
+        let log = chat.handle_event(AiEvent::Finished {
+            job_id: 101,
+            status: AiStatus::Failed,
+            stopped: true,
+            response_text: "partial".into(),
+            usage: Box::new(TokenUsage::default()),
+        });
+        assert_eq!(log, Some((false, "[AI] Stopped by user".to_string())));
+        assert!(chat.entries[0].stopped);
+        assert!(!chat.entries[0].stop_requested);
+        assert!(!chat.entries[0].in_memory);
+        assert_eq!(chat.entries[0].subagents[0].status, AiStatus::Failed);
+        assert_eq!(chat.entries[0].subagents[0].status_text, "Stopped");
+        assert!(!chat.add_entry_to_memory(101));
+        assert!(chat.memory.is_empty());
+
+        assert_eq!(chat.pending_count(), 0);
+        assert!(!chat.entries[2].pending);
+        assert_eq!(chat.active_cancel.as_ref().map(|(id, _)| *id), Some(q2_id));
+        chat.cancel_all();
+        assert!(!chat.is_generating);
     }
 }

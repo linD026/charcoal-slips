@@ -23,6 +23,7 @@ pub(super) struct CardActions {
     pub trigger_jump: Option<(std::path::PathBuf, usize, usize)>,
     pub add_to_memory_id: Option<u64>,
     pub rerun_id: Option<u64>,
+    pub stop_id: Option<u64>,
 }
 
 impl CCslipsApp {
@@ -195,7 +196,8 @@ impl CCslipsApp {
                 }
                 let enter_send = self.render_chat_composer(ui, attached_sel.as_ref(), &palette);
                 ui.add_space(6.0);
-                let can_send = !self.chat.input.trim().is_empty() && !self.chat.is_generating;
+                // Keep both Enter and Send enabled while busy so new prompts FIFO-queue as Pending.
+                let can_send = !self.chat.input.trim().is_empty();
                 let btn_send = self.render_chat_controls(ui, &palette, can_send);
                 if (enter_send || btn_send) && !self.chat.input.trim().is_empty() {
                     let user_msg = std::mem::take(&mut self.chat.input).trim().to_string();
@@ -274,6 +276,13 @@ impl CCslipsApp {
             });
 
         // --- 3. Deferred Card Actions ---
+        if let Some(job_id) = actions.stop_id {
+            match self.chat.cancel_job(job_id) {
+                Some(true) => self.append_log("[AI] Cancelled pending request"),
+                Some(false) => self.append_log("[AI] Stopping active request..."),
+                None => {}
+            }
+        }
         if let Some(job_id) = actions.rerun_id {
             let doc_ctx = self.active_document_context(attached_sel.as_ref());
             let ws_ctx = self.ai_workspace_context();
@@ -750,8 +759,16 @@ impl CCslipsApp {
     ) -> bool {
         ui.add_space(4.0);
 
+        let pending_count = self.chat.pending_count();
+        let pending_label = if pending_count > 0 {
+            format!("PENDING ({})", pending_count)
+        } else {
+            String::new()
+        };
         let badge = palette.citadel.map(|c| {
-            if self.chat.is_generating {
+            if pending_count > 0 {
+                (pending_label.as_str(), c.accent_warm)
+            } else if self.chat.is_generating {
                 ("STREAMING...", c.decor_blue_accent)
             } else if attached_sel.is_some() {
                 (

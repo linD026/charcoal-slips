@@ -822,16 +822,27 @@ impl CCslipsApp {
                             started_at,
                             palette,
                         );
+                    } else if entry.pending {
+                        ui.label(
+                            egui::RichText::new("Waiting in queue...")
+                                .size(msg_font_size)
+                                .color(palette.muted)
+                                .italics(),
+                        );
                     } else if rendered_subagents
                         && live_thinking.is_none()
                         && entry.status == AiStatus::Running
                         && entry.active_retry.is_none()
                     {
                         ui.label(
-                            egui::RichText::new("Generating response...")
-                                .size(msg_font_size)
-                                .color(palette.muted)
-                                .italics(),
+                            egui::RichText::new(if entry.stop_requested {
+                                "Stopping..."
+                            } else {
+                                "Generating response..."
+                            })
+                            .size(msg_font_size)
+                            .color(palette.muted)
+                            .italics(),
                         );
                     }
                 } else {
@@ -926,6 +937,7 @@ impl CCslipsApp {
 
                 // Inline live retry countdown (visible even when Steps & Debug Details is collapsed).
                 if entry.status == AiStatus::Running
+                    && !entry.pending
                     && let Some(ref retry) = entry.active_retry
                 {
                     if visible_count > 0 {
@@ -975,6 +987,27 @@ impl CCslipsApp {
                                     .wrap(true),
                                 );
                             }
+                        });
+                }
+
+                if entry.stopped {
+                    if visible_count > 0 || !entry.subagents.is_empty() {
+                        ui.add_space(6.0);
+                    }
+                    egui::Frame::none()
+                        .fill(palette.subtle_bg)
+                        .stroke(egui::Stroke::new(1.0, palette.warn))
+                        .rounding(6.0)
+                        .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                egui::RichText::new(
+                                    "Stopped by user — not recorded in PMM memory or database.",
+                                )
+                                .color(palette.warn)
+                                .strong(),
+                            );
                         });
                 }
 
@@ -1047,28 +1080,63 @@ impl CCslipsApp {
             ui.label(egui::RichText::new(header).strong().color(palette.succ));
             match entry.status {
                 AiStatus::Running => {
-                    ui.spinner();
-                    if let Some(ref retry) = entry.active_retry {
-                        let badge = format_retry_badge(ui.ctx(), retry);
+                    if entry.pending {
                         pill_badge_tip(
                             ui,
-                            &badge,
+                            "Pending",
                             palette.warn,
                             false,
-                            &format!(
-                                "Waiting before next attempt ({}).\n{}",
-                                retry.wait_source_label(),
-                                retry.reason
-                            ),
+                            "Queued behind the active request; starts automatically when it finishes.",
                         );
-                    } else {
+                        if ui
+                            .small_button("Stop")
+                            .on_hover_text("Cancel this queued request before it starts")
+                            .clicked()
+                        {
+                            actions.stop_id = Some(entry.job_id);
+                        }
+                    } else if entry.stop_requested {
+                        ui.spinner();
                         pill_badge_tip(
                             ui,
-                            "Streaming...",
-                            palette.info,
+                            "Stopping...",
+                            palette.warn,
                             false,
-                            "Receiving live tokens from endpoint.",
+                            "Waiting for the active request and any sub-agents to finish cancelling.",
                         );
+                    } else {
+                        ui.spinner();
+                        if let Some(ref retry) = entry.active_retry {
+                            let badge = format_retry_badge(ui.ctx(), retry);
+                            pill_badge_tip(
+                                ui,
+                                &badge,
+                                palette.warn,
+                                false,
+                                &format!(
+                                    "Waiting before next attempt ({}).\n{}",
+                                    retry.wait_source_label(),
+                                    retry.reason
+                                ),
+                            );
+                        } else {
+                            pill_badge_tip(
+                                ui,
+                                "Streaming...",
+                                palette.info,
+                                false,
+                                "Receiving live tokens from endpoint.",
+                            );
+                        }
+                        if ui
+                            .small_button("Stop")
+                            .on_hover_text(
+                                "Stop this request and exclude it from PMM memory and database",
+                            )
+                            .clicked()
+                        {
+                            actions.stop_id = Some(entry.job_id);
+                        }
                     }
                 }
                 AiStatus::Done => {
@@ -1098,13 +1166,23 @@ impl CCslipsApp {
                     }
                 }
                 AiStatus::Failed => {
-                    pill_badge_tip(
-                        ui,
-                        "Failed",
-                        palette.err,
-                        false,
-                        "The request encountered an error. Check Steps & Debug Details.",
-                    );
+                    if entry.stopped {
+                        pill_badge_tip(
+                            ui,
+                            "Stopped",
+                            palette.warn,
+                            false,
+                            "Stopped by user. Not recorded in PMM memory or database.",
+                        );
+                    } else {
+                        pill_badge_tip(
+                            ui,
+                            "Failed",
+                            palette.err,
+                            false,
+                            "The request encountered an error. Check Steps & Debug Details.",
+                        );
+                    }
                 }
             }
             if !entry.in_memory {
@@ -1116,6 +1194,7 @@ impl CCslipsApp {
                     "Not stored in PMM chat memory.",
                 );
                 if entry.status == AiStatus::Done
+                    && !entry.stopped
                     && ui
                         .small_button("+ Add to Memory")
                         .on_hover_text(
@@ -1188,7 +1267,7 @@ impl CCslipsApp {
             egui::RichText::new("Steps & Debug Details").color(palette.muted),
         )
         .id_source(("ai_chat_steps", entry.job_id))
-        .default_open(entry.status == AiStatus::Failed)
+        .default_open(entry.status == AiStatus::Failed && !entry.stopped)
         .show(ui, |ui| {
             self.render_run_metadata_card(ui, entry, palette);
 

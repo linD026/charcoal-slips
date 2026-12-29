@@ -297,6 +297,8 @@ impl eframe::App for CCslipsApp {
                 // Always capture session positions and save config (preserving external disk edits)
                 self.capture_editor_session();
                 self.save_config();
+                // Stop any active/pending AI workers immediately before saving PMM and pruning notes.
+                self.chat.cancel_all();
                 if let Err(err) =
                     ai::pmm::db::save_pmm_if_non_empty(Path::new(DB_PATH), &self.chat.memory)
                 {
