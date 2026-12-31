@@ -348,11 +348,12 @@ pub fn paint_panel_backdrop(
 ) {
     if concentric_frame {
         paint_vertical_gradient(painter, rect, c.citadel_grad[0], c.citadel_grad[1]);
-        ThemeAssets::get_for(ctx, false).draw_decor(
+        ThemeAssets::get_for(ctx, false).draw_pane_backdrop(
             painter,
             rect,
-            DecorSlot::PaneBg,
-            // Match Central Editor's visible interlocking square weight (~0.44 at default 0.18).
+            // Match Central Editor's sparse-left to dense-right interlocking square weights
+            // (~0.30 left / ~0.44 right at default 0.18).
+            c.constellation_opacity * (0.30 / 0.18),
             c.constellation_opacity * (0.44 / 0.18),
         );
     } else {
@@ -416,7 +417,8 @@ pub fn paint_central_backdrop(
     paint_vertical_gradient(painter, rect, c.citadel_grad[0], c.citadel_grad[1]);
 }
 
-/// Paints the recessed blush-white editor interior with faint `PaneBg` linework layered above.
+/// Paints the recessed blush-white editor interior with faint `PaneBgLeft` / `PaneBgRight`
+/// linework layered above.
 pub fn paint_editor_surface_backdrop(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -424,12 +426,12 @@ pub fn paint_editor_surface_backdrop(
     c: &ResolvedCitadel,
 ) {
     painter.rect_filled(rect, 0.0, EDITOR_BG);
-    ThemeAssets::get_for(ctx, false).draw_decor(
+    ThemeAssets::get_for(ctx, false).draw_pane_backdrop(
         painter,
         rect,
-        DecorSlot::PaneBg,
-        // Keep Alabaster's editor square linework clearly visible (~0.44 at default 0.18)
-        // while staying crisp behind LaTeX syntax colors.
+        // Keep Alabaster's editor square linework balanced (~0.30 left / ~0.44 right at default
+        // 0.18) while staying crisp behind LaTeX syntax colors.
+        c.constellation_opacity * (0.30 / 0.18),
         c.constellation_opacity * (0.44 / 0.18),
     );
 }

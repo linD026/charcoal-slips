@@ -1438,7 +1438,7 @@ impl CCslipsApp {
 
         if let Some(c) = citadel {
             // Paint the darker recessed editor interior (`input_bg`) behind split Editor tabs
-            // with `PaneBg` subtly layered above it, leaving the top tab bar, PDF, and Markdown tabs unchanged.
+            // with `PaneBgLeft` / `PaneBgRight` subtly layered above it, leaving the top tab bar, PDF, and Markdown tabs unchanged.
             crate::ui::theme::panels::paint_editor_surface_backdrop(
                 ctx,
                 ui.painter(),

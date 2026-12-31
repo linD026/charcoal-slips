@@ -476,10 +476,10 @@ pub fn paint_panel_backdrop(
 ) {
     if concentric_frame {
         paint_vertical_gradient(painter, rect, c.citadel_grad[0], c.citadel_grad[1]);
-        ThemeAssets::get_for(ctx, c.is_dark).draw_decor(
+        ThemeAssets::get_for(ctx, c.is_dark).draw_pane_backdrop(
             painter,
             rect,
-            DecorSlot::PaneBg,
+            c.constellation_opacity * 0.25,
             c.constellation_opacity * 0.35,
         );
         paint_concentric_moat_frame(painter, rect, c, c.chamfer_pane_px);
@@ -551,7 +551,7 @@ pub fn paint_central_backdrop(
 }
 
 /// Paints the recessed editor section below the tab baseline with the ultra-faint
-/// `PaneBg` decorative overlay layered subtly above it.
+/// `PaneBgLeft` / `PaneBgRight` decorative overlays layered subtly above it.
 pub fn paint_editor_surface_backdrop(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -559,10 +559,10 @@ pub fn paint_editor_surface_backdrop(
     c: &ResolvedCitadel,
 ) {
     painter.rect_filled(rect, 0.0, editor_surface_bg(c));
-    ThemeAssets::get_for(ctx, c.is_dark).draw_decor(
+    ThemeAssets::get_for(ctx, c.is_dark).draw_pane_backdrop(
         painter,
         rect,
-        DecorSlot::PaneBg,
+        c.constellation_opacity * 0.22,
         c.constellation_opacity * 0.30,
     );
 }

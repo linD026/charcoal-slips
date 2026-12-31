@@ -11,7 +11,8 @@ const TOOLBAR_PNG: &[u8] = include_bytes!("bastion/figs/toolbar.png");
 const CHAT_LEFT_PNG: &[u8] = include_bytes!("bastion/figs/chat_left.png");
 const CHAT_RIGHT_PNG: &[u8] = include_bytes!("bastion/figs/chat_right.png");
 const SIDEBAR_PNG: &[u8] = include_bytes!("bastion/figs/sidebar.png");
-const PANE_BG_PNG: &[u8] = include_bytes!("bastion/figs/pane_bg.png");
+const PANE_BG_LEFT_PNG: &[u8] = include_bytes!("bastion/figs/pane_bg_left.png");
+const PANE_BG_RIGHT_PNG: &[u8] = include_bytes!("bastion/figs/pane_bg_right.png");
 const POPUP_LIST_PNG: &[u8] = include_bytes!("bastion/figs/popup_list.png");
 const POPUP_DETAIL_PNG: &[u8] = include_bytes!("bastion/figs/popup_detail.png");
 const MODAL_BG_PNG: &[u8] = include_bytes!("bastion/figs/modal_bg.png");
@@ -21,7 +22,8 @@ const ALABASTER_TOOLBAR_PNG: &[u8] = include_bytes!("alabaster/figs/toolbar.png"
 const ALABASTER_CHAT_LEFT_PNG: &[u8] = include_bytes!("alabaster/figs/chat_left.png");
 const ALABASTER_CHAT_RIGHT_PNG: &[u8] = include_bytes!("alabaster/figs/chat_right.png");
 const ALABASTER_SIDEBAR_PNG: &[u8] = include_bytes!("alabaster/figs/sidebar.png");
-const ALABASTER_PANE_BG_PNG: &[u8] = include_bytes!("alabaster/figs/pane_bg.png");
+const ALABASTER_PANE_BG_LEFT_PNG: &[u8] = include_bytes!("alabaster/figs/pane_bg_left.png");
+const ALABASTER_PANE_BG_RIGHT_PNG: &[u8] = include_bytes!("alabaster/figs/pane_bg_right.png");
 const ALABASTER_POPUP_LIST_PNG: &[u8] = include_bytes!("alabaster/figs/popup_list.png");
 const ALABASTER_POPUP_DETAIL_PNG: &[u8] = include_bytes!("alabaster/figs/popup_detail.png");
 const ALABASTER_MODAL_BG_PNG: &[u8] = include_bytes!("alabaster/figs/modal_bg.png");
@@ -48,8 +50,10 @@ pub enum DecorSlot {
     ChatRight,
     /// Vertical overlay for flanking sidebars (`figs/sidebar.png`).
     Sidebar,
-    /// Aspect-preserved editor/preview background (`figs/pane_bg.png`).
-    PaneBg,
+    /// Top-left sparse-to-dense editor/preview background (`figs/pane_bg_left.png`).
+    PaneBgLeft,
+    /// Bottom-right sparse-to-dense editor/preview background (`figs/pane_bg_right.png`).
+    PaneBgRight,
     /// Full-size overlay inside floating modals (`figs/modal_bg.png`).
     Modal,
     /// Compact overlay inside the autocomplete list popup (`figs/popup_list.png`).
@@ -74,7 +78,8 @@ pub struct ThemeAssets {
     pub chat_left: egui::TextureHandle,
     pub chat_right: egui::TextureHandle,
     pub sidebar: egui::TextureHandle,
-    pub pane_bg: egui::TextureHandle,
+    pub pane_bg_left: egui::TextureHandle,
+    pub pane_bg_right: egui::TextureHandle,
     pub popup_list: egui::TextureHandle,
     pub popup_detail: egui::TextureHandle,
     /// Full-size modal backdrop (`figs/modal_bg.png`) rendered with aspect-preserving cover.
@@ -164,8 +169,14 @@ fn slot_placement(slot: DecorSlot) -> DecorPlacement {
             inset: egui::vec2(4.0, 4.0),
             base_opacity: FULL_ALPHA_PNG_BASE_OPACITY,
         },
-        DecorSlot::PaneBg => DecorPlacement {
-            base_size: egui::vec2(720.0, 720.0),
+        DecorSlot::PaneBgLeft => DecorPlacement {
+            base_size: egui::vec2(2048.0, 2048.0),
+            anchor: egui::Align2::LEFT_TOP,
+            inset: egui::vec2(10.0, 10.0),
+            base_opacity: FULL_ALPHA_PNG_BASE_OPACITY,
+        },
+        DecorSlot::PaneBgRight => DecorPlacement {
+            base_size: egui::vec2(2048.0, 2048.0),
             anchor: egui::Align2::RIGHT_BOTTOM,
             inset: egui::vec2(10.0, 10.0),
             base_opacity: FULL_ALPHA_PNG_BASE_OPACITY,
@@ -191,6 +202,31 @@ fn slot_placement(slot: DecorSlot) -> DecorPlacement {
     }
 }
 
+/// Fits a texture cleanly inside `clip_rect` (shrunk by `inset`) while preserving aspect ratio
+/// and capping drawn dimensions to `max_size`. Used for slots whose full sparse-to-dense or
+/// popup artwork should remain visible across narrow and wide panes alike.
+fn fit_slot_rect(
+    tex_size: egui::Vec2,
+    clip_rect: egui::Rect,
+    max_size: egui::Vec2,
+    anchor: egui::Align2,
+    inset: egui::Vec2,
+) -> egui::Rect {
+    let inner = clip_rect.shrink2(inset);
+    let bounds = if inner.is_positive() {
+        inner
+    } else {
+        clip_rect
+    };
+    let tw = tex_size.x.max(1.0);
+    let th = tex_size.y.max(1.0);
+    let cap_w = max_size.x.min(bounds.width());
+    let cap_h = max_size.y.min(bounds.height());
+    let scale = (cap_w / tw).min(cap_h / th);
+    let size = egui::vec2((tw * scale).max(16.0), (th * scale).max(16.0));
+    anchor.align_size_within_rect(size, bounds)
+}
+
 /// Anchors and bounds a decorative texture within `clip_rect`, preserving aspect ratio
 /// regardless of source PNG pixel dimensions.
 fn slot_draw_rect(
@@ -210,22 +246,14 @@ fn slot_draw_rect(
         );
     }
     let p = slot_placement(slot);
-    if slot == DecorSlot::PopupList {
-        // Fit the entire constellation inside the popup box so short suggestion lists
-        // never clip off the upper stars leaving only the bottom cluster visible.
-        let inner = clip_rect.shrink2(p.inset);
-        let bounds = if inner.is_positive() {
-            inner
-        } else {
-            clip_rect
-        };
-        let tw = tex_size.x.max(1.0);
-        let th = tex_size.y.max(1.0);
-        let cap_w = (p.base_size.x * s).min(bounds.width());
-        let cap_h = (p.base_size.y * s).min(bounds.height());
-        let scale = (cap_w / tw).min(cap_h / th);
-        let size = egui::vec2((tw * scale).max(16.0), (th * scale).max(16.0));
-        return p.anchor.align_size_within_rect(size, bounds);
+    if matches!(
+        slot,
+        DecorSlot::PopupList | DecorSlot::PaneBgLeft | DecorSlot::PaneBgRight
+    ) {
+        // Fit PopupList so short autocomplete boxes never crop upper stars, and fit
+        // PaneBgLeft / PaneBgRight to the live panel bounds (capped at 2048px) so
+        // left-to-right sparse-to-dense framing scales smoothly on narrow and wide screens.
+        return fit_slot_rect(tex_size, clip_rect, p.base_size * s, p.anchor, p.inset);
     }
     reveal_slot_rect(tex_size, clip_rect, p.base_size * s, p.anchor, p.inset)
 }
@@ -259,7 +287,8 @@ impl ThemeAssets {
                 chat_left: load_texture(ctx, "gb_decor_chat_left", CHAT_LEFT_PNG),
                 chat_right: load_texture(ctx, "gb_decor_chat_right", CHAT_RIGHT_PNG),
                 sidebar: load_texture(ctx, "gb_decor_sidebar", SIDEBAR_PNG),
-                pane_bg: load_texture(ctx, "gb_decor_pane_bg", PANE_BG_PNG),
+                pane_bg_left: load_texture(ctx, "gb_decor_pane_bg_left", PANE_BG_LEFT_PNG),
+                pane_bg_right: load_texture(ctx, "gb_decor_pane_bg_right", PANE_BG_RIGHT_PNG),
                 popup_list: load_texture(ctx, "gb_decor_popup_list", POPUP_LIST_PNG),
                 popup_detail: load_texture(ctx, "gb_decor_popup_detail", POPUP_DETAIL_PNG),
                 modal_bg: load_texture(ctx, "gb_decor_modal_bg", MODAL_BG_PNG),
@@ -271,7 +300,16 @@ impl ThemeAssets {
                 chat_left: load_texture(ctx, "ac_decor_chat_left", ALABASTER_CHAT_LEFT_PNG),
                 chat_right: load_texture(ctx, "ac_decor_chat_right", ALABASTER_CHAT_RIGHT_PNG),
                 sidebar: load_texture(ctx, "ac_decor_sidebar", ALABASTER_SIDEBAR_PNG),
-                pane_bg: load_texture(ctx, "ac_decor_pane_bg", ALABASTER_PANE_BG_PNG),
+                pane_bg_left: load_texture(
+                    ctx,
+                    "ac_decor_pane_bg_left",
+                    ALABASTER_PANE_BG_LEFT_PNG,
+                ),
+                pane_bg_right: load_texture(
+                    ctx,
+                    "ac_decor_pane_bg_right",
+                    ALABASTER_PANE_BG_RIGHT_PNG,
+                ),
                 popup_list: load_texture(ctx, "ac_decor_popup_list", ALABASTER_POPUP_LIST_PNG),
                 popup_detail: load_texture(
                     ctx,
@@ -334,7 +372,8 @@ impl ThemeAssets {
             DecorSlot::ChatLeft => &self.chat_left,
             DecorSlot::ChatRight => &self.chat_right,
             DecorSlot::Sidebar => &self.sidebar,
-            DecorSlot::PaneBg => &self.pane_bg,
+            DecorSlot::PaneBgLeft => &self.pane_bg_left,
+            DecorSlot::PaneBgRight => &self.pane_bg_right,
             DecorSlot::PopupList => &self.popup_list,
             DecorSlot::Modal | DecorSlot::PopupDetail => &self.popup_detail,
         };
@@ -378,6 +417,18 @@ impl ThemeAssets {
     ) {
         self.draw_decor(painter, rect, DecorSlot::ChatLeft, left_opacity);
         self.draw_decor(painter, rect, DecorSlot::ChatRight, right_opacity);
+    }
+
+    /// Paints both split editor/general pane backdrop layers (`PaneBgLeft` + `PaneBgRight`).
+    pub fn draw_pane_backdrop(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        left_opacity: f32,
+        right_opacity: f32,
+    ) {
+        self.draw_decor(painter, rect, DecorSlot::PaneBgLeft, left_opacity);
+        self.draw_decor(painter, rect, DecorSlot::PaneBgRight, right_opacity);
     }
 
     /// Populates a pre-allocated background `ShapeIdx` slot with a clipped decorative PNG.
@@ -443,7 +494,8 @@ mod tests {
             ("bastion/figs/chat_left.png", CHAT_LEFT_PNG),
             ("bastion/figs/chat_right.png", CHAT_RIGHT_PNG),
             ("bastion/figs/sidebar.png", SIDEBAR_PNG),
-            ("bastion/figs/pane_bg.png", PANE_BG_PNG),
+            ("bastion/figs/pane_bg_left.png", PANE_BG_LEFT_PNG),
+            ("bastion/figs/pane_bg_right.png", PANE_BG_RIGHT_PNG),
             ("bastion/figs/popup_list.png", POPUP_LIST_PNG),
             ("bastion/figs/popup_detail.png", POPUP_DETAIL_PNG),
             ("bastion/figs/modal_bg.png", MODAL_BG_PNG),
@@ -452,7 +504,14 @@ mod tests {
             ("alabaster/figs/chat_left.png", ALABASTER_CHAT_LEFT_PNG),
             ("alabaster/figs/chat_right.png", ALABASTER_CHAT_RIGHT_PNG),
             ("alabaster/figs/sidebar.png", ALABASTER_SIDEBAR_PNG),
-            ("alabaster/figs/pane_bg.png", ALABASTER_PANE_BG_PNG),
+            (
+                "alabaster/figs/pane_bg_left.png",
+                ALABASTER_PANE_BG_LEFT_PNG,
+            ),
+            (
+                "alabaster/figs/pane_bg_right.png",
+                ALABASTER_PANE_BG_RIGHT_PNG,
+            ),
             ("alabaster/figs/popup_list.png", ALABASTER_POPUP_LIST_PNG),
             (
                 "alabaster/figs/popup_detail.png",
@@ -512,13 +571,34 @@ mod tests {
     fn slot_draw_rect_preserves_aspect_ratio_and_caps_size() {
         let large_pane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0));
         let pane_tex = egui::vec2(896.0, 1152.0);
-        let draw = slot_draw_rect(pane_tex, large_pane, DecorSlot::PaneBg, 1.0);
+        let huge_pane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2400.0, 2200.0));
+        let draw_left = slot_draw_rect(pane_tex, huge_pane, DecorSlot::PaneBgLeft, 1.0);
+        let draw_right = slot_draw_rect(pane_tex, huge_pane, DecorSlot::PaneBgRight, 1.0);
 
-        assert!(large_pane.contains_rect(draw));
-        assert!(draw.width() <= 720.01 && draw.height() <= 720.01);
+        assert!(huge_pane.contains_rect(draw_left));
+        assert!(huge_pane.contains_rect(draw_right));
+        assert!(draw_left.width() <= 2048.01 && draw_left.height() <= 2048.01);
+        assert!(draw_right.width() <= 2048.01 && draw_right.height() <= 2048.01);
+        assert_eq!(draw_left.left_top(), egui::pos2(10.0, 10.0));
+        assert_eq!(draw_right.right_bottom(), egui::pos2(2390.0, 2190.0));
         let expected_aspect = pane_tex.x / pane_tex.y;
-        let actual_aspect = draw.width() / draw.height();
+        let actual_aspect = draw_right.width() / draw_right.height();
         assert!((expected_aspect - actual_aspect).abs() < 1e-3);
+
+        let sq_tex = egui::vec2(2048.0, 2048.0);
+        let narrow_pane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 700.0));
+        let narrow_left = slot_draw_rect(sq_tex, narrow_pane, DecorSlot::PaneBgLeft, 1.0);
+        assert!(narrow_pane.contains_rect(narrow_left));
+        assert!((narrow_left.width() - 400.0).abs() < 0.01);
+        assert_eq!(narrow_left.left_top(), egui::pos2(10.0, 10.0));
+
+        let wide_pane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
+        let wide_left = slot_draw_rect(sq_tex, wide_pane, DecorSlot::PaneBgLeft, 1.0);
+        let wide_right = slot_draw_rect(sq_tex, wide_pane, DecorSlot::PaneBgRight, 1.0);
+        assert!((wide_left.width() - 880.0).abs() < 0.01);
+        assert!((wide_right.width() - 880.0).abs() < 0.01);
+        assert_eq!(wide_left.left_top(), egui::pos2(10.0, 10.0));
+        assert_eq!(wide_right.right_bottom(), egui::pos2(1590.0, 890.0));
 
         let chat_left = slot_draw_rect(
             egui::vec2(896.0, 1344.0),
