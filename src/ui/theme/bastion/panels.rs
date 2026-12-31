@@ -166,16 +166,7 @@ fn push_star4(
     inner_r: f32,
     color: egui::Color32,
 ) {
-    let mut pts = Vec::with_capacity(8);
-    for k in 0..8 {
-        let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
-        let r = if k % 2 == 0 { outer_r } else { inner_r };
-        pts.push(egui::pos2(
-            center.x + ang.cos() * r,
-            center.y + ang.sin() * r,
-        ));
-    }
-    shapes.push(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+    shapes.push(super::star4_shape(center, outer_r, inner_r, color));
 }
 
 /// Appends a diamond lozenge polygon with optional fill and stroke.
@@ -187,13 +178,7 @@ fn push_diamond(
     fill: egui::Color32,
     stroke: egui::Stroke,
 ) {
-    let pts = vec![
-        egui::pos2(center.x, center.y - ry),
-        egui::pos2(center.x + rx, center.y),
-        egui::pos2(center.x, center.y + ry),
-        egui::pos2(center.x - rx, center.y),
-    ];
-    shapes.push(egui::Shape::convex_polygon(pts, fill, stroke));
+    shapes.push(super::diamond_shape(center, rx, ry, fill, stroke));
 }
 
 /// Appends compact mid-left, mid-right, and mid-bottom Gothic lancet buds hugging the outer

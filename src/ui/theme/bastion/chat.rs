@@ -73,18 +73,7 @@ fn paint_diamond_pip(
     color: egui::Color32,
 ) {
     let r = radius.max(1.5);
-    let inner = r * 0.36;
-    let pts = vec![
-        egui::pos2(center.x, center.y - r),
-        egui::pos2(center.x + inner, center.y - inner),
-        egui::pos2(center.x + r, center.y),
-        egui::pos2(center.x + inner, center.y + inner),
-        egui::pos2(center.x, center.y + r),
-        egui::pos2(center.x - inner, center.y + inner),
-        egui::pos2(center.x - r, center.y),
-        egui::pos2(center.x - inner, center.y - inner),
-    ];
-    painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+    painter.add(super::star4_shape(center, r, r * 0.36, color));
 }
 
 /// Appends a vector 4-point star diamond (`✦`) into a deferred `Shape::Vec`.
@@ -95,18 +84,7 @@ fn push_diamond_pip(
     color: egui::Color32,
 ) {
     let r = radius.max(1.5);
-    let inner = r * 0.36;
-    let pts = vec![
-        egui::pos2(center.x, center.y - r),
-        egui::pos2(center.x + inner, center.y - inner),
-        egui::pos2(center.x + r, center.y),
-        egui::pos2(center.x + inner, center.y + inner),
-        egui::pos2(center.x, center.y + r),
-        egui::pos2(center.x - inner, center.y + inner),
-        egui::pos2(center.x - r, center.y),
-        egui::pos2(center.x - inner, center.y - inner),
-    ];
-    shapes.push(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+    shapes.push(super::star4_shape(center, r, r * 0.36, color));
 }
 
 /// Builds a solid 45-degree chamfered card with double-line gold frame and corner brackets

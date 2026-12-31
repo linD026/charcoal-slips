@@ -38,6 +38,36 @@ pub use geometry::{
 pub use load_theme::{DecorSlot, ThemeAssets};
 pub use palette::{ResolvedCitadel, apply_visuals};
 
+/// Shared sizing, hit-testing, and label rendering for the top-right `Sessions` button.
+pub(crate) fn session_button_shell(
+    ui: &mut egui::Ui,
+    pad_w: f32,
+    min_w: f32,
+    text_offset_x: f32,
+    fg: egui::Color32,
+    paint_chrome: impl FnOnce(&egui::Painter, egui::Rect, bool),
+) -> egui::Response {
+    const LABEL: &str = "Sessions";
+    let font_id = egui::FontId::proportional(11.5);
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(LABEL.to_string(), font_id.clone(), fg)
+            .size()
+            .x
+    });
+    let w = (text_w + pad_w).max(min_w);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 22.0), egui::Sense::click());
+    let painter = ui.painter();
+    paint_chrome(painter, rect, resp.hovered());
+    painter.text(
+        egui::pos2(rect.left() + text_offset_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        LABEL,
+        font_id,
+        fg,
+    );
+    resp
+}
+
 /// Unified panel boundary, interlocking tab, and editor surface interface.
 ///
 /// Dispatches cleanly between **Gilded Bastion Dark** (`bastion::panels`) and
@@ -323,6 +353,152 @@ pub mod chat {
         } else {
             alabaster::chat::paint_right_tab_flourish(painter, rect, c);
         }
+    }
+
+    /// Unified Session Ledger button and window-body chrome facade (the outer window uses
+    /// the common `floating_window` + `with_window_backdrop` title bar and modal frame).
+    pub fn session_button(
+        ui: &mut egui::Ui,
+        active_open: bool,
+        c: &ResolvedCitadel,
+    ) -> egui::Response {
+        if c.is_dark {
+            bastion::sessions::session_button(ui, active_open, c)
+        } else {
+            alabaster::sessions::session_button(ui, active_open, c)
+        }
+    }
+
+    pub fn paint_session_row_bg(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        idx: usize,
+        is_active: bool,
+        is_selected: bool,
+        is_pinned: bool,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::sessions::paint_ribbon_row_bg(painter, rect, is_active, is_selected, idx, c);
+        } else {
+            alabaster::sessions::paint_indexed_row_bg(
+                painter,
+                rect,
+                idx,
+                is_active,
+                is_selected,
+                is_pinned,
+                c,
+            );
+        }
+    }
+
+    /// Paints the session dossier card chrome (hero bevel on Dark; white card + slate header on Light).
+    pub fn paint_session_dossier_shell(
+        painter: &egui::Painter,
+        card_rect: egui::Rect,
+        header_rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::sessions::paint_dossier_hero_frame(painter, card_rect, c);
+        } else {
+            alabaster::sessions::paint_dossier_card_frame(painter, card_rect);
+            alabaster::sessions::paint_dossier_header_strip(painter, header_rect);
+        }
+    }
+
+    /// Paints theme-specific Session Ledger micro-ornaments (row icon, title astra, divider pip,
+    /// search accent, and optional Light-mode token meter bar).
+    pub fn paint_session_ornament(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        is_active: bool,
+        is_pinned: bool,
+        kind: SessionOrnament,
+        c: &ResolvedCitadel,
+    ) {
+        match (c.is_dark, kind) {
+            (true, SessionOrnament::RowIcon) => {
+                bastion::sessions::paint_row_icon(painter, rect.center(), is_active, is_pinned, c);
+            }
+            (true, SessionOrnament::HeroAstra) => {
+                bastion::sessions::paint_hero_astra(painter, rect.center(), c);
+            }
+            (true, SessionOrnament::DividerDiamond) => {
+                bastion::sessions::paint_divider_diamond(painter, rect.center(), c);
+            }
+            (false, SessionOrnament::SearchAccent) => {
+                alabaster::sessions::paint_search_accent(painter, rect);
+            }
+            (false, SessionOrnament::TokenMeter(ratio)) => {
+                alabaster::sessions::paint_token_meter_bar(painter, rect, ratio);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn paint_session_tag_chip(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        label: &str,
+        font: egui::FontId,
+        is_gold: bool,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::sessions::paint_tag_chip(painter, rect, label, font, is_gold, c);
+        } else {
+            alabaster::sessions::paint_tag_chip(painter, rect, label, font, is_gold, c);
+        }
+    }
+
+    pub fn paint_session_add_tag_outline(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::sessions::paint_add_tag_outline(painter, rect, c);
+        } else {
+            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, c.line_inner_wall));
+        }
+    }
+
+    pub fn paint_session_stat_tile(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        slot_idx: usize,
+        value: &str,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::sessions::paint_stat_tile(painter, rect, slot_idx, value, c);
+        } else {
+            alabaster::sessions::paint_stat_tile(painter, rect, slot_idx, value, c);
+        }
+    }
+
+    pub fn paint_session_preview_card_bg(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        c: &ResolvedCitadel,
+    ) {
+        if c.is_dark {
+            bastion::sessions::paint_preview_box_bg(painter, rect, c);
+        } else {
+            alabaster::sessions::paint_preview_card_bg(painter, rect);
+        }
+    }
+
+    /// Theme-specific Session Ledger accent primitive selector.
+    #[derive(Clone, Copy)]
+    pub enum SessionOrnament {
+        RowIcon,
+        HeroAstra,
+        DividerDiamond,
+        SearchAccent,
+        TokenMeter(f32),
     }
 
     pub fn paint_assistant_slate_header(

@@ -6,6 +6,7 @@
 
 pub mod chat;
 pub mod panels;
+pub mod sessions;
 
 use eframe::egui;
 
