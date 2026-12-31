@@ -1,11 +1,11 @@
 //! Host-managed per-subagent note files and fixed-location `META_AGENT_NOTE.md` index.
 //!
-//! Layout under `<workspace>/.ccslips/` (kept strictly private from model tool schemas,
-//! prompts, outputs, `read_file`/`list_dir`, PMM, and `AGENT_MEMORY.md`):
-//! - `.ccslips/META_AGENT_NOTE.md` — structured registry split into `## Persistent Tasks`
+//! Layout under `<workspace>/.ccslips/sessions/<session-id>/` (kept strictly private from model
+//! tool schemas, prompts, outputs, `read_file`/`list_dir`, PMM, and `AGENT_MEMORY.md`):
+//! - `META_AGENT_NOTE.md` — structured registry split into `## Persistent Tasks`
 //!   (preserved across `clear_all()` and app exit) and `## Session Tasks` (capped at
 //!   `ai.subagent_notes_max_tasks` and automatically deleted on `clear_all()` / app exit).
-//! - `.ccslips/subagents/<task_id>_SUBAGENT_<id>_NOTE.md` — atomic Markdown note containing
+//! - `subagents/<task_id>_SUBAGENT_<id>_NOTE.md` — atomic Markdown note containing
 //!   metadata header, compact summary, and full worker output.
 
 use crate::ai::AiStatus;
@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PRIVATE_DIR_NAME: &str = ".ccslips";
+const SESSIONS_DIR_NAME: &str = "sessions";
 const SUBAGENTS_DIR_NAME: &str = "subagents";
 const META_FILE_NAME: &str = "META_AGENT_NOTE.md";
 const META_HEADER: &str =
@@ -37,7 +38,7 @@ pub struct SubagentNoteRecord {
     pub status: String,
     pub lines: usize,
     pub bytes: usize,
-    /// Relative path inside `.ccslips/` (e.g., `subagents/<task>_SUBAGENT_S1_NOTE.md`).
+    /// Relative path inside `.ccslips/sessions/<session-id>/` (e.g., `subagents/<task>_SUBAGENT_S1_NOTE.md`).
     pub file_rel: String,
     pub summary: String,
 }
@@ -72,7 +73,7 @@ impl TaskNoteEntry {
     }
 }
 
-/// Parsed contents of `.ccslips/META_AGENT_NOTE.md`.
+/// Parsed contents of `.ccslips/sessions/<session-id>/META_AGENT_NOTE.md`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MetaNotesIndex {
     pub persistent: Vec<TaskNoteEntry>,
@@ -233,32 +234,273 @@ pub fn extract_compact_summary(output: &str, max_chars: usize) -> String {
     sanitize_single_line(&chosen, max_chars)
 }
 
-fn ensure_private_dirs(canon_root: &Path, create: bool) -> Result<(PathBuf, PathBuf), String> {
-    let priv_dir = canon_root.join(PRIVATE_DIR_NAME);
-    let sub_dir = priv_dir.join(SUBAGENTS_DIR_NAME);
+/// Deduplicated disk usage summary across all `.ccslips/sessions/*/subagents/*` note files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CowDiskStats {
+    pub sessions_with_notes: usize,
+    pub total_links: usize,
+    pub unique_files: usize,
+    pub shared_files: usize,
+    pub logical_bytes: u64,
+    pub unique_bytes: u64,
+    pub saved_bytes: u64,
+    pub cow_supported: bool,
+}
 
-    for dir in [&priv_dir, &sub_dir] {
-        match fs::symlink_metadata(dir) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_dir() {
-                    return Err("Internal note storage directory is invalid.".to_string());
-                }
-                let canon_d = fs::canonicalize(dir)
-                    .map_err(|_| "Failed to resolve internal note storage.".to_string())?;
-                if !canon_d.starts_with(canon_root) {
-                    return Err("Internal note storage escapes workspace.".to_string());
-                }
+/// Validates that `dir` is a real (non-symlink) directory resolving strictly inside `canon_root`.
+fn validate_dir_in_workspace(canon_root: &Path, dir: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("Internal note storage directory is invalid.".to_string());
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if create {
-                    fs::create_dir(dir)
-                        .map_err(|_| "Failed to initialize internal note storage.".to_string())?;
-                }
+            let canon_d = fs::canonicalize(dir)
+                .map_err(|_| "Failed to resolve internal note storage.".to_string())?;
+            if !canon_d.starts_with(canon_root) {
+                return Err("Internal note storage escapes workspace.".to_string());
             }
-            Err(_) => return Err("Failed to inspect internal note storage.".to_string()),
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("Failed to inspect internal note storage.".to_string()),
+    }
+}
+
+fn ensure_session_dirs(
+    canon_root: &Path,
+    session_id: &str,
+    create: bool,
+) -> Result<(PathBuf, PathBuf), String> {
+    if !safe_id_component(session_id) {
+        return Err("Invalid session identifier.".to_string());
+    }
+    let priv_dir = canon_root.join(PRIVATE_DIR_NAME);
+    let sessions_dir = priv_dir.join(SESSIONS_DIR_NAME);
+    let sess_dir = sessions_dir.join(session_id);
+    let sub_dir = sess_dir.join(SUBAGENTS_DIR_NAME);
+
+    for dir in [&priv_dir, &sessions_dir, &sess_dir, &sub_dir] {
+        if !validate_dir_in_workspace(canon_root, dir)? {
+            if create {
+                fs::create_dir(dir)
+                    .map_err(|_| "Failed to initialize internal note storage.".to_string())?;
+            } else {
+                // Short-circuit on the first missing parent when read-only.
+                break;
+            }
         }
     }
-    Ok((priv_dir, sub_dir))
+    Ok((sess_dir, sub_dir))
+}
+
+/// Resolves `.ccslips/sessions/<session_id>/` safely without creating an unused `subagents/`
+/// directory (used by Markdown export).
+pub fn session_dir_only(
+    canon_root: &Path,
+    session_id: &str,
+    create: bool,
+) -> Result<PathBuf, String> {
+    if !safe_id_component(session_id) {
+        return Err("Invalid session identifier.".to_string());
+    }
+    let priv_dir = canon_root.join(PRIVATE_DIR_NAME);
+    let sessions_dir = priv_dir.join(SESSIONS_DIR_NAME);
+    let sess_dir = sessions_dir.join(session_id);
+    for dir in [&priv_dir, &sessions_dir, &sess_dir] {
+        if !validate_dir_in_workspace(canon_root, dir)? {
+            if create {
+                fs::create_dir(dir)
+                    .map_err(|_| "Failed to initialize internal session storage.".to_string())?;
+            } else {
+                break;
+            }
+        }
+    }
+    Ok(sess_dir)
+}
+
+/// COW-forks all sub-agent notes from `src_session_id` into `dst_session_id`.
+///
+/// Uses POSIX `fs::hard_link` (falling back to `fs::copy` on cross-device/unsupported
+/// filesystems) for `subagents/*.md` and copies `META_AGENT_NOTE.md` independently.
+/// Subsequent note writes always use atomic temp-file write + rename, guaranteeing true
+/// copy-on-write isolation with zero refcount table and zero dangling links on delete.
+pub fn cow_fork_notes_dir(
+    canon_root: &Path,
+    src_session_id: &str,
+    dst_session_id: &str,
+) -> Result<usize, String> {
+    if !safe_id_component(src_session_id) || !safe_id_component(dst_session_id) {
+        return Err("Invalid session identifier.".to_string());
+    }
+    if src_session_id == dst_session_id {
+        return Err("Cannot fork a session's notes directory onto itself.".to_string());
+    }
+    let (src_dir, src_sub) = ensure_session_dirs(canon_root, src_session_id, false)?;
+    let src_meta = src_dir.join(META_FILE_NAME);
+    let has_meta = check_regular_non_symlink(canon_root, &src_meta)?;
+    let note_paths: Vec<PathBuf> = if src_sub.is_dir() {
+        fs::read_dir(&src_sub)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| check_regular_non_symlink(canon_root, p).unwrap_or(false))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !has_meta && note_paths.is_empty() {
+        return Ok(0);
+    }
+
+    let dst_candidate = canon_root
+        .join(PRIVATE_DIR_NAME)
+        .join(SESSIONS_DIR_NAME)
+        .join(dst_session_id);
+    let dst_existed = validate_dir_in_workspace(canon_root, &dst_candidate).unwrap_or(false);
+    let dst_dir = session_dir_only(canon_root, dst_session_id, true)?;
+    let copy_result = (|| -> Result<usize, String> {
+        if has_meta {
+            let content = fs::read_to_string(&src_meta)
+                .map_err(|_| "Failed to read source session note index.".to_string())?;
+            atomic_write_file(&dst_dir.join(META_FILE_NAME), &content)
+                .map_err(|_| "Failed to write forked session note index.".to_string())?;
+        }
+        let mut linked = 0usize;
+        if !note_paths.is_empty() {
+            let (_, dst_sub) = ensure_session_dirs(canon_root, dst_session_id, true)?;
+            for src_path in &note_paths {
+                let Some(name) = src_path.file_name() else {
+                    continue;
+                };
+                let dst_path = dst_sub.join(name);
+                let _ = fs::remove_file(&dst_path);
+                if fs::hard_link(src_path, &dst_path).is_err() {
+                    fs::copy(src_path, &dst_path)
+                        .map_err(|_| "Failed to copy sub-agent note during fork.".to_string())?;
+                }
+                linked += 1;
+            }
+        }
+        Ok(linked)
+    })();
+    if copy_result.is_err() && !dst_existed {
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+    copy_result
+}
+
+/// Removes `.ccslips/sessions/<session_id>/` safely (surviving hardlinks in forked sessions remain intact).
+pub fn delete_session_notes_dir(canon_root: &Path, session_id: &str) -> Result<bool, String> {
+    if !safe_id_component(session_id) {
+        return Err("Invalid session identifier.".to_string());
+    }
+    let priv_dir = canon_root.join(PRIVATE_DIR_NAME);
+    let sessions_dir = priv_dir.join(SESSIONS_DIR_NAME);
+    let dir = sessions_dir.join(session_id);
+    if !validate_dir_in_workspace(canon_root, &priv_dir)?
+        || !validate_dir_in_workspace(canon_root, &sessions_dir)?
+        || !validate_dir_in_workspace(canon_root, &dir)?
+    {
+        return Ok(false);
+    }
+    fs::remove_dir_all(&dir).map_err(|e| format!("Failed to remove session note dir: {}", e))?;
+    Ok(true)
+}
+
+/// Walks `.ccslips/sessions/*/subagents/*` and computes COW-deduplicated disk stats.
+pub fn measure_cow_notes_stats(canon_root: &Path) -> CowDiskStats {
+    let priv_dir = canon_root.join(PRIVATE_DIR_NAME);
+    let sessions_dir = priv_dir.join(SESSIONS_DIR_NAME);
+    if !validate_dir_in_workspace(canon_root, &priv_dir).unwrap_or(false)
+        || !validate_dir_in_workspace(canon_root, &sessions_dir).unwrap_or(false)
+    {
+        return CowDiskStats {
+            cow_supported: cfg!(unix),
+            ..Default::default()
+        };
+    }
+    let Ok(entries) = fs::read_dir(&sessions_dir) else {
+        return CowDiskStats {
+            cow_supported: cfg!(unix),
+            ..Default::default()
+        };
+    };
+
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(unix)]
+    let mut seen: std::collections::HashMap<(u64, u64), (u64, usize)> =
+        std::collections::HashMap::new();
+
+    let mut stats = CowDiskStats {
+        cow_supported: cfg!(unix),
+        ..Default::default()
+    };
+
+    for sess_entry in entries.flatten() {
+        let sess_path = sess_entry.path();
+        let Ok(sess_meta) = fs::symlink_metadata(&sess_path) else {
+            continue;
+        };
+        if sess_meta.file_type().is_symlink() || !sess_meta.is_dir() {
+            continue;
+        }
+        let sub_dir = sess_path.join(SUBAGENTS_DIR_NAME);
+        let Ok(sub_meta) = fs::symlink_metadata(&sub_dir) else {
+            continue;
+        };
+        if sub_meta.file_type().is_symlink() || !sub_meta.is_dir() {
+            continue;
+        }
+        let Ok(sub_entries) = fs::read_dir(&sub_dir) else {
+            continue;
+        };
+        let mut session_has_note = false;
+        for file_entry in sub_entries.flatten() {
+            let path = file_entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            session_has_note = true;
+            let len = meta.len();
+            stats.total_links += 1;
+            stats.logical_bytes += len;
+            #[cfg(unix)]
+            {
+                let key = (meta.dev(), meta.ino());
+                let entry = seen.entry(key).or_insert((len, 0));
+                entry.1 += 1;
+            }
+            #[cfg(not(unix))]
+            {
+                stats.unique_files += 1;
+                stats.unique_bytes += len;
+            }
+        }
+        if session_has_note {
+            stats.sessions_with_notes += 1;
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        stats.unique_files = seen.len();
+        for (len, count) in seen.values() {
+            stats.unique_bytes += *len;
+            if *count > 1 {
+                stats.shared_files += 1;
+            }
+        }
+        stats.saved_bytes = stats.logical_bytes.saturating_sub(stats.unique_bytes);
+    }
+
+    stats
 }
 
 fn check_regular_non_symlink(canon_root: &Path, path: &Path) -> Result<bool, String> {
@@ -287,7 +529,11 @@ fn safe_id_component(s: &str) -> bool {
 }
 
 /// Validates and resolves a note's `file_rel` (stored inside `META_AGENT_NOTE.md`) for UI opening.
-pub fn resolve_note_path(canon_root: &Path, file_rel: &str) -> Result<PathBuf, String> {
+pub fn resolve_note_path(
+    canon_root: &Path,
+    session_id: &str,
+    file_rel: &str,
+) -> Result<PathBuf, String> {
     let rel = Path::new(file_rel.trim());
     if rel.is_absolute()
         || rel.components().any(|c| {
@@ -301,8 +547,8 @@ pub fn resolve_note_path(canon_root: &Path, file_rel: &str) -> Result<PathBuf, S
     {
         return Err("Invalid note reference.".to_string());
     }
-    let (priv_dir, sub_dir) = ensure_private_dirs(canon_root, false)?;
-    let full = priv_dir.join(rel);
+    let (sess_dir, sub_dir) = ensure_session_dirs(canon_root, session_id, false)?;
+    let full = sess_dir.join(rel);
     if !full.starts_with(&sub_dir) {
         return Err("Note reference outside internal storage.".to_string());
     }
@@ -352,7 +598,7 @@ fn extract_backticked_after<'a>(line: &'a str, marker: &str) -> Option<&'a str> 
     Some(&rest[start..end])
 }
 
-/// Parses `.ccslips/META_AGENT_NOTE.md` into structured `Persistent` and `Session` sections.
+/// Parses `.ccslips/sessions/<session-id>/META_AGENT_NOTE.md` into structured `Persistent` and `Session` sections.
 pub fn parse_meta_markdown(text: &str) -> MetaNotesIndex {
     let mut index = MetaNotesIndex::default();
     let mut in_persistent: Option<bool> = None;
@@ -455,12 +701,41 @@ pub fn parse_meta_markdown(text: &str) -> MetaNotesIndex {
     index
 }
 
-/// Loads `META_AGENT_NOTE.md` safely (returns empty index when absent).
-pub fn load_meta_index(canon_root: &Path) -> MetaNotesIndex {
-    let Ok((priv_dir, _)) = ensure_private_dirs(canon_root, false) else {
+/// Counts sub-agent note records listed in `META_AGENT_NOTE.md` without allocating task/summary structs.
+pub fn count_meta_note_files(canon_root: &Path, session_id: &str) -> usize {
+    let Ok(sess_dir) = session_dir_only(canon_root, session_id, false) else {
+        return 0;
+    };
+    let meta_path = sess_dir.join(META_FILE_NAME);
+    if !check_regular_non_symlink(canon_root, &meta_path).unwrap_or(false) {
+        return 0;
+    }
+    let Ok(file) = fs::File::open(&meta_path) else {
+        return 0;
+    };
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    let mut count = 0usize;
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if line.starts_with("  - `") && line.contains("| Status:") {
+                    count += 1;
+                }
+            }
+        }
+    }
+    count
+}
+
+/// Loads `META_AGENT_NOTE.md` for `session_id` safely (returns empty index when absent).
+pub fn load_meta_index(canon_root: &Path, session_id: &str) -> MetaNotesIndex {
+    let Ok((sess_dir, _)) = ensure_session_dirs(canon_root, session_id, false) else {
         return MetaNotesIndex::default();
     };
-    let meta_path = priv_dir.join(META_FILE_NAME);
+    let meta_path = sess_dir.join(META_FILE_NAME);
     match check_regular_non_symlink(canon_root, &meta_path) {
         Ok(true) => fs::read_to_string(&meta_path)
             .map(|t| parse_meta_markdown(&t))
@@ -469,18 +744,22 @@ pub fn load_meta_index(canon_root: &Path) -> MetaNotesIndex {
     }
 }
 
-fn save_meta_index(canon_root: &Path, index: &MetaNotesIndex) -> Result<(), String> {
-    let (priv_dir, _) = ensure_private_dirs(canon_root, true)?;
-    let meta_path = priv_dir.join(META_FILE_NAME);
+fn save_meta_index(
+    canon_root: &Path,
+    session_id: &str,
+    index: &MetaNotesIndex,
+) -> Result<(), String> {
+    let (sess_dir, _) = ensure_session_dirs(canon_root, session_id, true)?;
+    let meta_path = sess_dir.join(META_FILE_NAME);
     let _ = check_regular_non_symlink(canon_root, &meta_path)?;
     let content = render_meta_markdown(index);
     atomic_write_file(&meta_path, &content)
         .map_err(|_| "Failed to update internal note index.".to_string())
 }
 
-fn delete_task_files(canon_root: &Path, task: &TaskNoteEntry) {
+fn delete_task_files(canon_root: &Path, session_id: &str, task: &TaskNoteEntry) {
     for sub in &task.subagents {
-        if let Ok(full) = resolve_note_path(canon_root, &sub.file_rel) {
+        if let Ok(full) = resolve_note_path(canon_root, session_id, &sub.file_rel) {
             let _ = fs::remove_file(full);
         }
     }
@@ -498,6 +777,7 @@ fn status_label(status: AiStatus) -> &'static str {
 /// `## Session Tasks` in `META_AGENT_NOTE.md`, and prunes oldest session tasks past `max_tasks`.
 pub fn persist_wave_notes(
     canon_root: &Path,
+    session_id: &str,
     task_id: &str,
     request_snippet: &str,
     outcomes: &[SubagentOutcome],
@@ -507,7 +787,7 @@ pub fn persist_wave_notes(
     if !safe_id_component(task_id) {
         return Err("Invalid task identifier.".to_string());
     }
-    let (_, sub_dir) = ensure_private_dirs(canon_root, true)?;
+    let (_, sub_dir) = ensure_session_dirs(canon_root, session_id, true)?;
     let mut persisted = Vec::with_capacity(outcomes.len());
     let mut records = Vec::with_capacity(outcomes.len());
 
@@ -578,7 +858,7 @@ duration_ms: {}\n\
         });
     }
 
-    let mut index = load_meta_index(canon_root);
+    let mut index = load_meta_index(canon_root, session_id);
     index.session.push(TaskNoteEntry {
         task_id: task_id.to_string(),
         timestamp: format_utc_now(),
@@ -589,25 +869,26 @@ duration_ms: {}\n\
     let cap = max_session_tasks.max(1);
     while index.session.len() > cap {
         let evicted = index.session.remove(0);
-        delete_task_files(canon_root, &evicted);
+        delete_task_files(canon_root, session_id, &evicted);
     }
-    save_meta_index(canon_root, &index)?;
+    save_meta_index(canon_root, session_id, &index)?;
     Ok(persisted)
 }
 
 /// Moves `task_id` between `## Session Tasks` and `## Persistent Tasks`.
 pub fn set_task_persistent(
     canon_root: &Path,
+    session_id: &str,
     task_id: &str,
     persistent: bool,
     max_session_tasks: usize,
 ) -> Result<(), String> {
-    let mut index = load_meta_index(canon_root);
+    let mut index = load_meta_index(canon_root, session_id);
     if persistent {
         if let Some(pos) = index.session.iter().position(|t| t.task_id == task_id) {
             let task = index.session.remove(pos);
             index.persistent.push(task);
-            save_meta_index(canon_root, &index)?;
+            save_meta_index(canon_root, session_id, &index)?;
         }
     } else if let Some(pos) = index.persistent.iter().position(|t| t.task_id == task_id) {
         let task = index.persistent.remove(pos);
@@ -615,16 +896,16 @@ pub fn set_task_persistent(
         let cap = max_session_tasks.max(1);
         while index.session.len() > cap {
             let evicted = index.session.remove(0);
-            delete_task_files(canon_root, &evicted);
+            delete_task_files(canon_root, session_id, &evicted);
         }
-        save_meta_index(canon_root, &index)?;
+        save_meta_index(canon_root, session_id, &index)?;
     }
     Ok(())
 }
 
 /// Removes a single task (from either section) and deletes its note files.
-pub fn remove_task(canon_root: &Path, task_id: &str) -> Result<bool, String> {
-    let mut index = load_meta_index(canon_root);
+pub fn remove_task(canon_root: &Path, session_id: &str, task_id: &str) -> Result<bool, String> {
+    let mut index = load_meta_index(canon_root, session_id);
     let mut removed = None;
     if let Some(pos) = index.session.iter().position(|t| t.task_id == task_id) {
         removed = Some(index.session.remove(pos));
@@ -632,8 +913,8 @@ pub fn remove_task(canon_root: &Path, task_id: &str) -> Result<bool, String> {
         removed = Some(index.persistent.remove(pos));
     }
     if let Some(task) = removed {
-        delete_task_files(canon_root, &task);
-        save_meta_index(canon_root, &index)?;
+        delete_task_files(canon_root, session_id, &task);
+        save_meta_index(canon_root, session_id, &index)?;
         Ok(true)
     } else {
         Ok(false)
@@ -642,27 +923,28 @@ pub fn remove_task(canon_root: &Path, task_id: &str) -> Result<bool, String> {
 
 /// Deletes all ephemeral `## Session Tasks` note files while preserving `## Persistent Tasks`.
 /// Returns the number of session tasks removed.
-pub fn prune_session_tasks(canon_root: &Path) -> Result<usize, String> {
-    let mut index = load_meta_index(canon_root);
+pub fn prune_session_tasks(canon_root: &Path, session_id: &str) -> Result<usize, String> {
+    let mut index = load_meta_index(canon_root, session_id);
     if index.session.is_empty() {
         return Ok(0);
     }
     let count = index.session.len();
     let evicted = std::mem::take(&mut index.session);
     for task in &evicted {
-        delete_task_files(canon_root, task);
+        delete_task_files(canon_root, session_id, task);
     }
-    save_meta_index(canon_root, &index)?;
+    save_meta_index(canon_root, session_id, &index)?;
     Ok(count)
 }
 
 /// Renders a bounded, path-free `[Subagent Notes Index]` block for auto-fetching into prompts.
 pub fn render_meta_index_compact(
     canon_root: &Path,
+    session_id: &str,
     max_bytes: usize,
     limit_tasks: usize,
 ) -> Option<String> {
-    let index = load_meta_index(canon_root);
+    let index = load_meta_index(canon_root, session_id);
     let all = index.all_newest_first();
     if all.is_empty() || max_bytes == 0 {
         return None;
@@ -694,10 +976,11 @@ pub fn render_meta_index_compact(
 /// Formats model-facing output for `list_subagent_notes` (strictly path-free).
 pub fn list_notes_for_tool(
     canon_root: &Path,
+    session_id: &str,
     task_id_filter: Option<&str>,
     limit: usize,
 ) -> String {
-    let index = load_meta_index(canon_root);
+    let index = load_meta_index(canon_root, session_id);
     let filter = task_id_filter.map(str::trim).filter(|s| !s.is_empty());
     let entries: Vec<(bool, &TaskNoteEntry)> = index
         .all_newest_first()
@@ -733,8 +1016,10 @@ pub fn list_notes_for_tool(
 
 /// Streams a bounded line/byte slice from one sub-agent note by opaque `(task_id, subagent_id)`.
 /// Never reveals backing filesystem paths in outputs or errors.
+#[allow(clippy::too_many_arguments)]
 pub fn read_note_slice(
     canon_root: &Path,
+    session_id: &str,
     task_id_opt: Option<&str>,
     subagent_id: &str,
     start_line: usize,
@@ -746,7 +1031,7 @@ pub fn read_note_slice(
     if target_sub.is_empty() {
         return Err("Missing required `subagent_id` (e.g., \"S1\").".to_string());
     }
-    let index = load_meta_index(canon_root);
+    let index = load_meta_index(canon_root, session_id);
     let all = index.all_newest_first();
     if all.is_empty() {
         return Err("No saved sub-agent notes are available.".to_string());
@@ -773,7 +1058,7 @@ pub fn read_note_slice(
             )
         })?;
 
-    let full_path = resolve_note_path(canon_root, &sub.file_rel)?;
+    let full_path = resolve_note_path(canon_root, session_id, &sub.file_rel)?;
     let file = fs::File::open(&full_path)
         .map_err(|_| "Failed to read requested sub-agent note.".to_string())?;
     let mut reader = BufReader::new(file);
@@ -881,6 +1166,7 @@ mod tests {
     fn persist_pin_prune_and_read_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(tmp.path()).unwrap();
+        let sid_key = "main";
         let outcomes = vec![
             sample_outcome(
                 "intro",
@@ -891,6 +1177,7 @@ mod tests {
         ];
         persist_wave_notes(
             &root,
+            sid_key,
             "20261228_180000_J1",
             "Check P1-P4",
             &outcomes,
@@ -898,25 +1185,33 @@ mod tests {
             5,
         )
         .unwrap();
-        persist_wave_notes(&root, "20261228_180100_J2", "Check P5", &outcomes, &[], 5).unwrap();
+        persist_wave_notes(
+            &root,
+            sid_key,
+            "20261228_180100_J2",
+            "Check P5",
+            &outcomes,
+            &[],
+            5,
+        )
+        .unwrap();
 
-        let idx = load_meta_index(&root);
+        let idx = load_meta_index(&root, sid_key);
         assert_eq!(idx.session.len(), 2);
         assert!(idx.persistent.is_empty());
 
-        // Pin J1 into Persistent Tasks, then prune session tasks (J2 should disappear, J1 stays).
-        set_task_persistent(&root, "20261228_180000_J1", true, 5).unwrap();
-        let pruned = prune_session_tasks(&root).unwrap();
+        set_task_persistent(&root, sid_key, "20261228_180000_J1", true, 5).unwrap();
+        let pruned = prune_session_tasks(&root, sid_key).unwrap();
         assert_eq!(pruned, 1);
 
-        let after = load_meta_index(&root);
+        let after = load_meta_index(&root, sid_key);
         assert_eq!(after.persistent.len(), 1);
         assert!(after.session.is_empty());
         assert_eq!(after.persistent[0].task_id, "20261228_180000_J1");
 
-        // Read slice verifies opaque output with zero `.ccslips` / `META_AGENT_NOTE` leaks.
         let (text, tid, sid, _) = read_note_slice(
             &root,
+            sid_key,
             Some("20261228_180000_J1"),
             "S1",
             1,
@@ -930,12 +1225,12 @@ mod tests {
         assert!(!text.contains(".ccslips"));
         assert!(!text.contains("META_AGENT_NOTE"));
 
-        let listed = list_notes_for_tool(&root, None, 10);
+        let listed = list_notes_for_tool(&root, sid_key, None, 10);
         assert!(listed.contains("20261228_180000_J1"));
         assert!(!listed.contains(".ccslips"));
         assert!(!listed.contains("subagents/"));
         assert!(
-            render_meta_index_compact(&root, 4096, 5)
+            render_meta_index_compact(&root, sid_key, 4096, 5)
                 .unwrap()
                 .contains("Found 2 tense issues.")
         );
@@ -948,15 +1243,72 @@ mod tests {
         let out = vec![sample_outcome("w", "hello", AiStatus::Done)];
         for i in 1..=7 {
             let tid = format!("20261228_18000{}_J{}", i, i);
-            persist_wave_notes(&root, &tid, "req", &out, &[], 5).unwrap();
+            persist_wave_notes(&root, "main", &tid, "req", &out, &[], 5).unwrap();
         }
-        let idx = load_meta_index(&root);
+        let idx = load_meta_index(&root, "main");
         assert_eq!(idx.session.len(), 5);
         assert_eq!(idx.session[0].task_id, "20261228_180003_J3");
         assert!(
             !root
-                .join(".ccslips/subagents/20261228_180001_J1_SUBAGENT_S1_NOTE.md")
+                .join(".ccslips/sessions/main/subagents/20261228_180001_J1_SUBAGENT_S1_NOTE.md")
                 .exists()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cow_fork_shares_inodes_isolates_edits_and_measures_savings() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let out = vec![sample_outcome("w", "Shared body content", AiStatus::Done)];
+        persist_wave_notes(&root, "main", "T1", "req", &out, &[], 5).unwrap();
+
+        let linked = cow_fork_notes_dir(&root, "main", "fork1").unwrap();
+        assert_eq!(linked, 1);
+
+        let p_main = root.join(".ccslips/sessions/main/subagents/T1_SUBAGENT_S1_NOTE.md");
+        let p_fork = root.join(".ccslips/sessions/fork1/subagents/T1_SUBAGENT_S1_NOTE.md");
+        assert_eq!(
+            fs::metadata(&p_main).unwrap().ino(),
+            fs::metadata(&p_fork).unwrap().ino()
+        );
+
+        let shared_stats = measure_cow_notes_stats(&root);
+        assert_eq!(shared_stats.sessions_with_notes, 2);
+        assert_eq!(shared_stats.total_links, 2);
+        assert_eq!(shared_stats.unique_files, 1);
+        assert_eq!(shared_stats.shared_files, 1);
+        assert!(shared_stats.saved_bytes > 0);
+        assert_eq!(
+            shared_stats.logical_bytes,
+            shared_stats.unique_bytes + shared_stats.saved_bytes
+        );
+
+        // Overwriting via persist_wave_notes (atomic temp+rename) breaks hardlink without mutating sibling.
+        let new_out = vec![sample_outcome("w", "Fork modified body", AiStatus::Done)];
+        persist_wave_notes(&root, "fork1", "T1", "req", &new_out, &[], 5).unwrap();
+        assert_ne!(
+            fs::metadata(&p_main).unwrap().ino(),
+            fs::metadata(&p_fork).unwrap().ino()
+        );
+        assert!(fs::read_to_string(&p_main).unwrap().contains("Shared body"));
+        assert!(
+            fs::read_to_string(&p_fork)
+                .unwrap()
+                .contains("Fork modified")
+        );
+
+        // Reject self-forking so source files are never unlinked before hard_link fails.
+        assert!(cow_fork_notes_dir(&root, "fork1", "fork1").is_err());
+
+        // Deleting main leaves fork1's note intact.
+        assert!(delete_session_notes_dir(&root, "main").unwrap());
+        assert!(!p_main.exists());
+        assert!(p_fork.exists());
+        assert_eq!(
+            count_meta_note_files(&root, "fork1"),
+            load_meta_index(&root, "fork1").total_files()
         );
     }
 
@@ -967,9 +1319,10 @@ mod tests {
         let ext = tmp.path().join("outside.md");
         fs::write(&ext, "secret").unwrap();
         let root = fs::canonicalize(tmp.path()).unwrap();
-        fs::create_dir_all(root.join(".ccslips")).unwrap();
-        std::os::unix::fs::symlink(&ext, root.join(".ccslips/META_AGENT_NOTE.md")).unwrap();
-        let res = save_meta_index(&root, &MetaNotesIndex::default());
+        fs::create_dir_all(root.join(".ccslips/sessions/main")).unwrap();
+        std::os::unix::fs::symlink(&ext, root.join(".ccslips/sessions/main/META_AGENT_NOTE.md"))
+            .unwrap();
+        let res = save_meta_index(&root, "main", &MetaNotesIndex::default());
         assert!(res.is_err());
     }
 }

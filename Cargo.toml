@@ -20,6 +20,7 @@ lru = "0.19"
 open = "5.4"
 ropey = "1"
 rusqlite = "0.32"
+sha2 = "0.10"
 tempfile = "3"
 
 [build-dependencies]

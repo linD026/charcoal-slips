@@ -103,6 +103,7 @@ fn read_subagent_note_schema() -> Value {
 pub fn execute_list_subagent_notes(
     args: &Value,
     canon_root: Option<&Path>,
+    session_id: &str,
     agent_ctx: &mut AgentContext,
 ) -> String {
     let Some(root) = canon_root else {
@@ -118,13 +119,14 @@ pub fn execute_list_subagent_notes(
         return "[Subagent Notes]\n(already listed above; call `read_subagent_note` for specific details)"
             .to_string();
     }
-    list_notes_for_tool(root, task_id, limit)
+    list_notes_for_tool(root, session_id, task_id, limit)
 }
 
 /// Executes `read_subagent_note` with line/byte caps and per-run slice deduplication.
 pub fn execute_read_subagent_note(
     args: &Value,
     canon_root: Option<&Path>,
+    session_id: &str,
     max_lines: usize,
     max_bytes: usize,
     agent_ctx: &mut AgentContext,
@@ -147,6 +149,7 @@ pub fn execute_read_subagent_note(
 
     match read_note_slice(
         root,
+        session_id,
         task_id,
         subagent_id,
         start_line,

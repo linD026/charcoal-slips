@@ -111,6 +111,8 @@ pub struct ConversationMemory {
     /// so `ChatState` keeps compression checkpoints aligned against `ChatState::entries`.
     pub(crate) dropped_leading_count: usize,
     generation: u64,
+    /// Monotonic counter bumped only when conversation messages change (not compression state).
+    content_generation: u64,
     pub max_messages: usize,
     pub max_chars: usize,
 }
@@ -130,6 +132,7 @@ impl ConversationMemory {
             compression_strategy: None,
             dropped_leading_count: 0,
             generation: 0,
+            content_generation: 0,
             max_messages: max_messages.max(2),
             max_chars: max_chars.max(1024),
         }
@@ -137,6 +140,20 @@ impl ConversationMemory {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Monotonic counter incremented only when stored messages are added, cleared, or trimmed.
+    pub fn content_generation(&self) -> u64 {
+        self.content_generation
+    }
+
+    /// Estimated token count covering PMM messages and compressed summary only (excluding
+    /// system prompts, tool schemas, and active run tool outputs).
+    pub fn content_tokens(&self) -> usize {
+        if self.messages.is_empty() {
+            return 0;
+        }
+        ContextUsageBreakdown::compute(self, "", "", 0, 1).used_tokens
     }
 
     pub fn update_limits(&mut self, max_messages: usize, max_chars: usize) {
@@ -189,6 +206,7 @@ impl ConversationMemory {
     ) {
         self.dropped_leading_count = 0;
         self.messages = messages;
+        self.content_generation = self.content_generation.wrapping_add(1);
         if let Some((summary, covered, strategy)) = compression {
             self.set_compression(summary, covered, &strategy);
         } else {
@@ -199,20 +217,29 @@ impl ConversationMemory {
 
     pub fn push_message(&mut self, msg: OllamaMessage) {
         self.messages.push(msg);
+        self.generation = self.generation.wrapping_add(1);
+        self.content_generation = self.content_generation.wrapping_add(1);
         self.trim();
     }
 
     /// Appends one completed user/assistant turn into PMM history.
     pub fn push_turn(&mut self, user_content: String, assistant_content: String) {
+        let mut pushed = false;
         if !user_content.trim().is_empty() {
             self.messages
                 .push(OllamaMessage::with_role_and_content("user", user_content));
+            pushed = true;
         }
         if !assistant_content.trim().is_empty() {
             self.messages.push(OllamaMessage::with_role_and_content(
                 "assistant",
                 assistant_content,
             ));
+            pushed = true;
+        }
+        if pushed {
+            self.generation = self.generation.wrapping_add(1);
+            self.content_generation = self.content_generation.wrapping_add(1);
         }
         self.trim();
     }
@@ -259,10 +286,13 @@ impl ConversationMemory {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Ensures `self.generation` is at least `min_gen` (monotonic across full rebuilds).
-    pub(crate) fn set_min_generation(&mut self, min_gen: u64) {
+    /// Ensures `self.generation` and `self.content_generation` stay monotonic across rebuilds.
+    pub(crate) fn set_min_generations(&mut self, min_gen: u64, min_content_gen: u64) {
         if self.generation < min_gen {
             self.generation = min_gen;
+        }
+        if self.content_generation < min_content_gen {
+            self.content_generation = min_content_gen;
         }
     }
 
@@ -276,9 +306,13 @@ impl ConversationMemory {
 
     /// Clears all stored PMM history and compression state, shrinking backing storage.
     pub fn clear(&mut self) {
+        let had_msgs = !self.messages.is_empty();
         self.messages.clear();
         self.messages.shrink_to(0);
         self.dropped_leading_count = 0;
+        if had_msgs {
+            self.content_generation = self.content_generation.wrapping_add(1);
+        }
         self.reset_compression();
     }
 
@@ -312,6 +346,7 @@ impl ConversationMemory {
     /// Drops the oldest message(s) until both `max_messages` and `max_chars` are satisfied.
     fn trim(&mut self) {
         let mut trimmed = false;
+        let mut dropped_msg = false;
         while self.messages.len() > self.max_messages {
             self.messages.remove(0);
             self.dropped_leading_count = self.dropped_leading_count.saturating_add(1);
@@ -321,6 +356,7 @@ impl ConversationMemory {
                 self.compression_strategy = None;
             }
             trimmed = true;
+            dropped_msg = true;
         }
         // If `max_chars` was lowered below the stored summary, drop the summary before
         // evicting every new uncompressed turn.
@@ -346,12 +382,16 @@ impl ConversationMemory {
                     + removed.thinking.as_deref().map_or(0, |t| t.chars().count());
                 total = total.saturating_sub(removed_chars);
                 trimmed = true;
+                dropped_msg = true;
             } else {
                 break;
             }
         }
         if trimmed {
             self.generation = self.generation.wrapping_add(1);
+        }
+        if dropped_msg {
+            self.content_generation = self.content_generation.wrapping_add(1);
         }
     }
 }
