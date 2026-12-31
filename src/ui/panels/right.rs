@@ -1,7 +1,7 @@
 use crate::config::{TerminalTheme, parse_hex};
 use crate::monitor::{
-    AiChatResource, EmbeddedPdfiumResource, MonitoredResource, TerminalLogResource,
-    render_monitor_view,
+    AiChatResource, EmbeddedPdfiumResource, MonitoredResource, SessionsResource,
+    TerminalLogResource, render_monitor_view,
 };
 use crate::ui::panels::{FoldStripButton, PanelSide, render_collapsible_side_panel};
 use crate::{CCslipsApp, RightTab};
@@ -84,6 +84,8 @@ impl CCslipsApp {
         ];
 
         let palette = crate::ui::theme::UiPalette::from_app(self);
+        let session_open = self.chat.show_sessions_window;
+        let session_btn_clicked = std::cell::Cell::new(false);
         let res = render_collapsible_side_panel(
             ctx,
             "right_panel",
@@ -146,7 +148,40 @@ impl CCslipsApp {
                         active_tab.set(tab);
                     }
                 }
-                if let Some(c) = palette.citadel {
+                if active_tab.get() == RightTab::Chat {
+                    // Place the "Sessions" button on the far right, then fill the gap between
+                    // `Perf` and the button with `toolbar.png`.
+                    let mut gap_rect = egui::Rect::NOTHING;
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let resp = if let Some(c) = palette.citadel {
+                            crate::ui::theme::chat::session_button(ui, session_open, &c)
+                        } else {
+                            ui.add(egui::Button::new("Sessions").selected(session_open))
+                        };
+                        if resp
+                            .on_hover_text("Open Session Ledger (switch, fork, tag, export chats)")
+                            .clicked()
+                        {
+                            session_btn_clicked.set(true);
+                        }
+                        gap_rect = ui.available_rect_before_wrap();
+                    });
+                    if let Some(c) = palette.citadel
+                        && gap_rect.width() > 24.0
+                    {
+                        let opacity = if c.is_dark {
+                            c.constellation_opacity
+                        } else {
+                            c.constellation_opacity * (0.50 / 0.18)
+                        };
+                        crate::ui::theme::ThemeAssets::get_for(ui.ctx(), c.is_dark).draw_decor(
+                            ui.painter(),
+                            gap_rect,
+                            crate::ui::theme::DecorSlot::Toolbar,
+                            opacity,
+                        );
+                    }
+                } else if let Some(c) = palette.citadel {
                     let rem = ui.available_rect_before_wrap();
                     crate::ui::theme::chat::paint_right_tab_flourish(ui.painter(), rem, &c);
                 }
@@ -205,8 +240,19 @@ impl CCslipsApp {
                 }
                 RightTab::Monitor => {
                     let ctx = ui.ctx().clone();
+                    let fallback_sessions = self.chat.sessions_list.len();
                     let mut log_res = TerminalLogResource(&mut self.terminal_log);
                     let mut ai_res = AiChatResource(&mut self.chat);
+                    let (session_count, detail) = cached_sessions_metrics(
+                        &ctx,
+                        std::path::Path::new(crate::DB_PATH),
+                        self.config.build.working_directory.trim(),
+                        fallback_sessions,
+                    );
+                    let mut sessions_res = SessionsResource {
+                        session_count,
+                        detail,
+                    };
                     let mut pdfium_res = EmbeddedPdfiumResource;
                     let mut perf_res = crate::perf::PerfResource;
 
@@ -221,6 +267,7 @@ impl CCslipsApp {
                         &mut self.pdf_state.synctex,
                         &mut self.search_state,
                         &mut ai_res,
+                        &mut sessions_res,
                         &mut pdfium_res,
                         &mut perf_res,
                     ];
@@ -255,5 +302,63 @@ impl CCslipsApp {
             self.editor.center_on_cursor();
             self.save_config();
         }
+        if session_btn_clicked.get() {
+            self.chat.show_sessions_window = !self.chat.show_sessions_window;
+            if self.chat.show_sessions_window {
+                self.sync_active_session_pmm(false);
+                self.refresh_sessions_list();
+                self.chat.selected_session_id = self.chat.active_session.id.clone();
+                self.chat.session_confirm_delete = None;
+            }
+        }
     }
+}
+
+/// Samples DB session count, DB file bytes, and hardlink COW disk stats at most once per second
+/// inside `egui::Context` temp data so `RightTab::Monitor` stays lightweight during 60 Hz redraws.
+fn cached_sessions_metrics(
+    ctx: &egui::Context,
+    db_path: &std::path::Path,
+    working_dir: &str,
+    fallback_count: usize,
+) -> (usize, std::sync::Arc<str>) {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    type Sample = (usize, Arc<str>);
+    type Cache = (Instant, PathBuf, String, Sample);
+    let key = egui::Id::new("ccslips_monitor_sessions_metrics");
+    let now = Instant::now();
+    if let Some((ts, cached_db, cached_wd, sample)) = ctx.data(|d| d.get_temp::<Cache>(key))
+        && cached_db.as_path() == db_path
+        && cached_wd == working_dir
+        && now.duration_since(ts) < Duration::from_secs(1)
+    {
+        return sample;
+    }
+
+    let count = crate::ai::sessions::count_sessions_db(db_path).unwrap_or(fallback_count);
+    let db_bytes = crate::ai::sessions::sessions_db_bytes(db_path);
+    let cow_stats = crate::ui::windows::sessions::cached_canon_root(
+        ctx,
+        crate::ui::windows::sessions::ledger_win_id(),
+        working_dir,
+    )
+    .as_deref()
+    .map(crate::ai::subagent_notes::measure_cow_notes_stats)
+    .unwrap_or_default();
+    let sample = (count, SessionsResource::format_detail(db_bytes, &cow_stats));
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            key,
+            (
+                now,
+                db_path.to_path_buf(),
+                working_dir.to_string(),
+                sample.clone(),
+            ),
+        );
+    });
+    sample
 }

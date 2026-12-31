@@ -19,7 +19,9 @@
 
 use crate::ai::chat::ChatState;
 use crate::pdf::worker::embedded_pdfium_size_bytes;
+pub use crate::utils::format_bytes;
 use eframe::egui;
+use std::sync::Arc;
 
 /// Logical subsystem grouping shown as cards in the Monitor tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -142,6 +144,74 @@ impl MonitoredResource for AiChatResource<'_> {
     }
 }
 
+/// Monitors persisted AI sessions (`.ccslips/ccslips.db`) and COW-shared sub-agent notes
+/// under `.ccslips/sessions/<session-id>/`.
+pub struct SessionsResource {
+    pub session_count: usize,
+    /// Pre-formatted 1 Hz disk summary so `RightTab::Monitor` avoids per-frame string formatting.
+    pub detail: Arc<str>,
+}
+
+impl SessionsResource {
+    /// Formats the disk/COW summary once per sample interval (1 Hz).
+    pub fn format_detail(
+        db_bytes: u64,
+        cow_stats: &crate::ai::subagent_notes::CowDiskStats,
+    ) -> Arc<str> {
+        let db_bytes = usize::try_from(db_bytes).unwrap_or(usize::MAX);
+        let unique_bytes = usize::try_from(cow_stats.unique_bytes).unwrap_or(usize::MAX);
+        let logical_bytes = usize::try_from(cow_stats.logical_bytes).unwrap_or(usize::MAX);
+        let saved_bytes = usize::try_from(cow_stats.saved_bytes).unwrap_or(usize::MAX);
+        let s = if cow_stats.cow_supported {
+            format!(
+                "Disk: DB {} · {} link(s) across {} session(s) · {} unique ({} shared, {}) · logical {} · saved {}",
+                format_bytes(db_bytes),
+                cow_stats.total_links,
+                cow_stats.sessions_with_notes,
+                cow_stats.unique_files,
+                cow_stats.shared_files,
+                format_bytes(unique_bytes),
+                format_bytes(logical_bytes),
+                format_bytes(saved_bytes),
+            )
+        } else {
+            format!(
+                "Disk: DB {} · {} note(s) · logical {} (COW dedup unavailable)",
+                format_bytes(db_bytes),
+                cow_stats.total_links,
+                format_bytes(logical_bytes),
+            )
+        };
+        Arc::from(s)
+    }
+}
+
+impl MonitoredResource for SessionsResource {
+    fn resource_name(&self) -> &str {
+        "AI Sessions & COW Notes"
+    }
+
+    fn resource_category(&self) -> ResourceCategory {
+        ResourceCategory::Subsystems
+    }
+
+    fn is_clearable(&self) -> bool {
+        false
+    }
+
+    fn metrics(&self) -> ResourceMetrics {
+        // Disk bytes stay in `detail` so Monitor's `total_tracked` reflects RAM only.
+        ResourceMetrics {
+            item_count: self.session_count,
+            item_label: "sessions",
+            bytes: 0,
+            detail: Some(self.detail.to_string()),
+        }
+    }
+
+    fn clear_resource(&mut self) {}
+}
+
 /// Monitors the compile-time embedded PDFium binary (`src/pdf/worker.rs`, `build.rs`).
 /// Read-only static `.rodata` asset baked into the standalone executable.
 pub struct EmbeddedPdfiumResource;
@@ -174,8 +244,6 @@ impl MonitoredResource for EmbeddedPdfiumResource {
 // ==========================================
 // SYSTEM METRICS & UNIFIED MONITOR RENDERER
 // ==========================================
-
-pub use crate::utils::format_bytes;
 
 /// Returns resident set size (RSS) in bytes from `/proc/self/status` on Linux, throttled to 1 Hz
 /// so per-frame `RightTab::Monitor` rendering never reads procfs 60 times a second.

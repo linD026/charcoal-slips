@@ -1113,7 +1113,7 @@ fn render_ai_tab(
                         .speed(256.0),
                 )
                 .on_hover_text(
-                    "Maximum UTF-8 bytes auto-fetched from .ccslips/META_AGENT_NOTE.md into main-agent prompts.",
+                    "Maximum UTF-8 bytes auto-fetched from .ccslips/sessions/<session-id>/META_AGENT_NOTE.md into main-agent prompts.",
                 );
             });
             ui.end_row();

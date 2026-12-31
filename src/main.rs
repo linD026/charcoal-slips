@@ -219,12 +219,25 @@ impl CCslipsApp {
         app.chat
             .memory
             .update_limits(app.config.ai.pmm_max_messages, app.config.ai.pmm_max_chars);
-        match ai::pmm::db::load_pmm(Path::new(DB_PATH), &mut app.chat.memory) {
+        match ai::sessions::load_or_init_sessions(Path::new(DB_PATH)) {
+            Ok((active, list)) => {
+                app.chat.selected_session_id = active.id.clone();
+                app.chat.active_session = active;
+                app.chat.sessions_list = list;
+            }
+            Err(err) => app.append_log(&format!("[AI] Failed to load sessions DB: {}", err)),
+        }
+        let startup_sid = app.chat.active_session.id.clone();
+        match ai::pmm::db::load_pmm_for_session(
+            Path::new(DB_PATH),
+            &startup_sid,
+            &mut app.chat.memory,
+        ) {
             Ok(n) if n > 0 => {
                 app.chat.restore_entries_from_memory();
                 app.append_log(&format!(
-                    "[AI] Loaded {} PMM message(s) from {}",
-                    n, DB_PATH
+                    "[AI] Loaded {} PMM message(s) for session '{}' from {}",
+                    n, app.chat.active_session.title, DB_PATH
                 ));
             }
             Ok(_) => {}
@@ -303,13 +316,18 @@ impl eframe::App for CCslipsApp {
                 // Always capture session positions and save config (preserving external disk edits)
                 self.capture_editor_session();
                 self.save_config();
-                // Stop any active/pending AI workers immediately before saving PMM and pruning notes.
+                // Stop any active/pending AI workers immediately before saving active session and pruning notes.
+                self.flush_pending_session_meta_edits(ctx);
                 self.chat.cancel_all();
-                if let Err(err) =
-                    ai::pmm::db::save_pmm_if_non_empty(Path::new(DB_PATH), &self.chat.memory)
-                {
-                    eprintln!("[AI] Failed to save PMM DB: {}", err);
-                    self.append_log(&format!("[AI] Failed to save PMM DB: {}", err));
+                self.sync_active_session_pmm(false);
+                if let Err(err) = ai::sessions::save_active_session(
+                    Path::new(DB_PATH),
+                    &self.chat.active_session,
+                    &self.chat.memory,
+                    true,
+                ) {
+                    eprintln!("[AI] Failed to save active session: {}", err);
+                    self.append_log(&format!("[AI] Failed to save active session: {}", err));
                 }
                 if let Err(err) = self
                     .workspace_intel
@@ -319,8 +337,11 @@ impl eframe::App for CCslipsApp {
                     eprintln!("[AUTO] Failed to save autocomplete DB: {}", err);
                     self.append_log(&format!("[AUTO] Failed to save autocomplete DB: {}", err));
                 }
-                if let Ok(canon_root) = fs::canonicalize(&self.config.build.working_directory)
-                    && let Err(err) = ai::subagent_notes::prune_session_tasks(&canon_root)
+                if let Some(canon_root) = self.canonical_workspace_root()
+                    && let Err(err) = ai::subagent_notes::prune_session_tasks(
+                        &canon_root,
+                        self.chat.active_session_id(),
+                    )
                 {
                     eprintln!("[AI] Failed to prune session sub-agent notes: {}", err);
                 }
@@ -410,6 +431,9 @@ impl eframe::App for CCslipsApp {
         }
 
         while let Ok(ai_evt) = self.rx_ai.try_recv() {
+            if matches!(ai_evt, ai::AiEvent::SubagentNotesSaved { .. }) {
+                ui::windows::sessions::invalidate_notes_count_cache(ctx);
+            }
             let is_done = matches!(
                 ai_evt,
                 ai::AiEvent::Finished {
@@ -417,12 +441,39 @@ impl eframe::App for CCslipsApp {
                     ..
                 }
             );
+            let summary_saved_id = match &ai_evt {
+                ai::AiEvent::SessionSummaryFinished {
+                    session_id,
+                    request_id,
+                    cancelled,
+                    result: Ok(_),
+                } if self
+                    .chat
+                    .should_accept_summary(session_id, *request_id, *cancelled) =>
+                {
+                    Some(session_id.clone())
+                }
+                _ => None,
+            };
             if let Some((is_err, msg)) = self.chat.handle_event(ai_evt) {
                 self.append_log(&msg);
                 if is_err && msg.contains("Failed:") {
                     self.config.ui.show_right_panel = true;
                     self.active_right_tab = RightTab::Chat;
                 }
+            }
+            if let Some(sid) = summary_saved_id
+                && let Some(meta) = self
+                    .chat
+                    .sessions_list
+                    .iter()
+                    .find(|s| s.id == sid)
+                    .or_else(|| {
+                        (self.chat.active_session.id == sid).then_some(&self.chat.active_session)
+                    })
+                && let Err(err) = ai::sessions::update_session_meta(Path::new(DB_PATH), meta)
+            {
+                self.append_log(&format!("[AI] Failed to persist summarized session: {err}"));
             }
             if is_done && !self.chat.is_compressing {
                 let has_doc = self.focused_editor_refs().0.is_some();
@@ -552,6 +603,7 @@ impl eframe::App for CCslipsApp {
         self.render_help_window(ctx);
         self.render_tools_window(ctx);
         self.render_subagent_notes_window(ctx);
+        self.render_sessions_window(ctx);
         self.render_context_window(ctx);
         self.render_settings_window(ctx);
         self.render_search_window(ctx);

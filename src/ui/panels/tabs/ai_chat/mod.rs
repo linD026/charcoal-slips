@@ -117,7 +117,11 @@ impl CCslipsApp {
                     .or_insert_with(|| pane.editor.flat_text().to_string());
             }
         }
-        Some(crate::ai::runtime::WorkspaceContext { root, open_buffers })
+        Some(crate::ai::runtime::WorkspaceContext {
+            root,
+            session_id: self.chat.active_session.id.clone(),
+            open_buffers,
+        })
     }
 
     /// Captures the focused document snapshot + focus span for AI tools whenever a file is open.
@@ -608,7 +612,7 @@ impl CCslipsApp {
                         if ui
                             .button("Clear DB Only")
                             .on_hover_text(
-                                "Delete saved PMM rows from .ccslips/ccslips.db (keeps current chat; closing with non-empty PMM saves it again).",
+                                "Delete saved PMM rows from .ccslips/ccslips.db (keeps current chat; switching sessions or closing with non-empty PMM saves it again).",
                             )
                             .clicked()
                         {
@@ -703,14 +707,24 @@ impl CCslipsApp {
     }
 
     /// Clears chat timeline, PMM memory, ephemeral session sub-agent notes, and UI toggle flags.
-    fn clear_chat_with_ui_flags(&mut self, ctx: &egui::Context) {
+    pub(crate) fn clear_chat_with_ui_flags_mode(
+        &mut self,
+        ctx: &egui::Context,
+        cancel_summaries: bool,
+        prune_notes: bool,
+    ) {
         let ids = self.chat.collect_ui_toggle_ids();
-        self.chat.clear_all();
-        let wd = self.config.build.working_directory.trim();
-        if !wd.is_empty()
-            && let Ok(canon_root) = std::fs::canonicalize(wd)
-        {
-            let _ = crate::ai::subagent_notes::prune_session_tasks(&canon_root);
+        self.chat.clear_chat_state(cancel_summaries);
+        self.chat.session_confirm_delete = None;
+        if cancel_summaries {
+            self.chat.session_summary_error = None;
+        }
+        if prune_notes {
+            self.chat.sync_active_session_from_memory(true);
+            let sid = self.chat.active_session.id.clone();
+            if let Some(canon_root) = self.canonical_workspace_root() {
+                let _ = crate::ai::subagent_notes::prune_session_tasks(&canon_root, &sid);
+            }
         }
         ctx.data_mut(|d| {
             for id in ids {
@@ -719,17 +733,26 @@ impl CCslipsApp {
         });
     }
 
+    fn clear_chat_with_ui_flags(&mut self, ctx: &egui::Context) {
+        self.clear_chat_with_ui_flags_mode(ctx, true, true);
+    }
+
     /// Deletes saved PMM rows from `.ccslips/ccslips.db`, optionally clearing session chat too.
     fn clear_pmm_db_logged(&mut self, ctx: &egui::Context, clear_session: bool) {
         if clear_session {
             self.clear_chat_with_ui_flags(ctx);
         }
-        match crate::ai::pmm::db::clear_pmm(std::path::Path::new(crate::DB_PATH)) {
-            Ok(deleted) if clear_session => self.append_log(&format!(
-                "[AI] Cleared chat and deleted {} PMM message(s) from {}",
-                deleted,
-                crate::DB_PATH
-            )),
+        let sid = self.chat.active_session.id.clone();
+        let db = std::path::Path::new(crate::DB_PATH);
+        match crate::ai::pmm::db::clear_pmm_for_session(db, &sid) {
+            Ok(deleted) if clear_session => {
+                let _ = crate::ai::sessions::reset_session_stats_if_exists(db, &sid);
+                self.append_log(&format!(
+                    "[AI] Cleared chat and deleted {} PMM message(s) from {}",
+                    deleted,
+                    crate::DB_PATH
+                ));
+            }
             Ok(deleted) => self.append_log(&format!(
                 "[AI] Deleted {} saved PMM message(s) from {}",
                 deleted,

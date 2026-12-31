@@ -1,5 +1,6 @@
 //! Floating status window for inspecting, pinning, opening, and pruning host-managed
-//! sub-agent note files (`.ccslips/META_AGENT_NOTE.md` and `.ccslips/subagents/`).
+//! sub-agent note files under `.ccslips/sessions/<session-id>/`
+//! (`META_AGENT_NOTE.md` and `subagents/`).
 
 use crate::CCslipsApp;
 use crate::ai::subagent_notes::{
@@ -11,7 +12,6 @@ use crate::ui::theme::{UiPalette, pill_badge_tip};
 use crate::ui::windows::floating_window;
 use crate::utils::format_bytes;
 use eframe::egui;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 enum NotesAction {
@@ -29,10 +29,7 @@ impl CCslipsApp {
             return;
         }
         let palette = UiPalette::from_app(self);
-        let wd = self.config.build.working_directory.trim().to_string();
-        let canon_root = (!wd.is_empty())
-            .then(|| fs::canonicalize(&wd).ok())
-            .flatten();
+        let canon_root = self.canonical_workspace_root();
         let max_tasks = self.config.ai.subagent_notes_max_tasks.max(1);
         let mut is_open = self.chat.show_notes_window;
         let mut action: Option<NotesAction> = None;
@@ -52,7 +49,8 @@ impl CCslipsApp {
                         );
                         return;
                     };
-                    let index = load_meta_index(root);
+                    let sid = self.chat.active_session.id.clone();
+                    let index = load_meta_index(root, &sid);
                     let total_tasks = index.persistent.len() + index.session.len();
                     let total_files = index.total_files();
                     let total_bytes = index.total_bytes();
@@ -123,7 +121,7 @@ impl CCslipsApp {
                                 );
                             } else {
                                 for task in index.persistent.iter().rev() {
-                                    render_task_card(ui, root, task, true, &palette, &mut action);
+                                    render_task_card(ui, root, &sid, task, true, &palette, &mut action);
                                 }
                             }
 
@@ -144,7 +142,7 @@ impl CCslipsApp {
                                 );
                             } else {
                                 for task in index.session.iter().rev() {
-                                    render_task_card(ui, root, task, false, &palette, &mut action);
+                                    render_task_card(ui, root, &sid, task, false, &palette, &mut action);
                                 }
                             }
                         });
@@ -154,8 +152,9 @@ impl CCslipsApp {
         self.chat.show_notes_window = is_open;
 
         if let (Some(root), Some(act)) = (canon_root.as_deref(), action) {
+            let sid = self.chat.active_session.id.clone();
             match act {
-                NotesAction::PruneSession => match prune_session_tasks(root) {
+                NotesAction::PruneSession => match prune_session_tasks(root, &sid) {
                     Ok(n) => self.append_log(&format!(
                         "[AI] Pruned {} session sub-agent note task(s).",
                         n
@@ -165,14 +164,14 @@ impl CCslipsApp {
                 NotesAction::Pin {
                     task_id,
                     persistent,
-                } => match set_task_persistent(root, &task_id, persistent, max_tasks) {
+                } => match set_task_persistent(root, &sid, &task_id, persistent, max_tasks) {
                     Ok(()) => {
                         let label = if persistent { "persistent" } else { "session" };
                         self.append_log(&format!("[AI] Moved task {} to {}.", task_id, label));
                     }
                     Err(e) => self.append_log(&format!("[AI] Failed to update task pin: {}", e)),
                 },
-                NotesAction::Remove(task_id) => match remove_task(root, &task_id) {
+                NotesAction::Remove(task_id) => match remove_task(root, &sid, &task_id) {
                     Ok(_) => {
                         self.append_log(&format!("[AI] Removed sub-agent note task {}.", task_id))
                     }
@@ -189,6 +188,7 @@ impl CCslipsApp {
 fn render_task_card(
     ui: &mut egui::Ui,
     canon_root: &Path,
+    session_id: &str,
     task: &TaskNoteEntry,
     is_persistent: bool,
     palette: &UiPalette,
@@ -255,7 +255,15 @@ fn render_task_card(
             ui.add_space(2.0);
         }
         for sub in &task.subagents {
-            render_collapsible_subagent_row(ui, canon_root, &task.task_id, sub, palette, action);
+            render_collapsible_subagent_row(
+                ui,
+                canon_root,
+                session_id,
+                &task.task_id,
+                sub,
+                palette,
+                action,
+            );
         }
     });
 }
@@ -364,6 +372,7 @@ fn paint_chevron_and_dot(
 fn render_collapsible_subagent_row(
     ui: &mut egui::Ui,
     canon_root: &Path,
+    session_id: &str,
     task_id: &str,
     sub: &crate::ai::subagent_notes::SubagentNoteRecord,
     palette: &UiPalette,
@@ -375,7 +384,7 @@ fn render_collapsible_subagent_row(
         .ctx()
         .data(|d| d.get_temp::<bool>(toggle_id))
         .unwrap_or(is_failed);
-    let full_path = resolve_note_path(canon_root, &sub.file_rel).ok();
+    let full_path = resolve_note_path(canon_root, session_id, &sub.file_rel).ok();
 
     ui.add_space(2.0);
     let mut header_toggled = false;

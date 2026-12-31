@@ -391,6 +391,24 @@ impl CCslipsApp {
                             ui.label(egui::RichText::new("Settings -> AI").strong().code());
                             ui.label(".");
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new("6.").strong());
+                            ui.label("Session Ledger: Click the");
+                            ui.label(egui::RichText::new("Sessions").strong().code());
+                            ui.label("button beside");
+                            ui.label(egui::RichText::new("Perf").strong().code());
+                            ui.label("on the");
+                            ui.label(egui::RichText::new("Chat").strong().code());
+                            ui.label("tab to create, switch, fork (hardlink copy-on-write notes under");
+                            ui.label(egui::RichText::new(".ccslips/sessions/").strong().code());
+                            ui.label("), pin, tag, delete,");
+                            ui.label(egui::RichText::new("Summarize").strong().code());
+                            ui.label("(1–2 word title + abstract via");
+                            ui.label(egui::RichText::new("summarize_session").strong().code());
+                            ui.label("), or");
+                            ui.label(egui::RichText::new("Export MD").strong().code());
+                            ui.label("chats. Switching is disabled while generating, compressing, or queued.");
+                        });
                     });
 
                     ui.add_space(12.0);
