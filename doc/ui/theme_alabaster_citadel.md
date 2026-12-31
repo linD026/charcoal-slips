@@ -123,7 +123,7 @@ All 10 overlays are true-alpha RGBA PNGs embedded via `include_bytes!` in `src/u
 | `chat_left.png` | `640×640` | `ChatLeft` (top-left nested geometric orbits) |
 | `chat_right.png` | `640×640` | `ChatRight` (bottom-right signature squares interlocking nested-square centerpiece) |
 | `sidebar.png` | `320×768` | `Sidebar` (vertical column anchored bottom-center with `M05` vertical spire mutation) |
-| `pane_bg_left.png` | `2048×2048` | `PaneBgLeft` (top-left responsive `fit_slot_rect` capped at `2048×2048`, lighter sparse-left to dense-right cyan/steel-blue/amber square chains, 2-square links, and 1-square fading rays, tapering before the bottom/right seam) |
+| `pane_bg_left.png` | `2048×2048` | `PaneBgLeft` (top-left responsive `fit_slot_rect` capped at `2048×2048`, minimal cyan/steel-blue/amber square chains tucked into the left/top-left corner leaving center/right clear) |
 | `pane_bg_right.png` | `2048×2048` | `PaneBgRight` (bottom-right responsive `fit_slot_rect` capped at `2048×2048`, drafting rings with muted `M09` minimal 2-frame + cap mutation, plus sparse-left to dense-right cyan/steel-blue/amber square chains, 2-square links, and 1-square fading rays) |
 | `popup_list.png` | `220×220` | `PopupList` (fit-to-bounds compact `M03` stepped 4-square stair) |
 | `popup_detail.png` | `360×300` | `PopupDetail` (bottom-right `M08` inverted L-corner cluster) |

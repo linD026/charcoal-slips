@@ -126,7 +126,7 @@ Textures are positioned declaratively via `slot_placement(DecorSlot)` and `revea
 | `chat_left.png` | `ChatLeft` (top-left anchored reveal rect, `0.85×` × `0.14`) |
 | `chat_right.png` | `ChatRight` (bottom-right anchored reveal rect, `1.00×` × `0.14`) |
 | `sidebar.png` | `Sidebar` (bottom-center reveal rect, `0.42×` × `0.14`) |
-| `pane_bg_left.png` | `PaneBgLeft` (top-left responsive `fit_slot_rect` capped at `2048×2048`, lighter sparse-left to dense-right celestial constellations fading downward and before the right seam; General `0.25×`, Central `0.22×`) |
+| `pane_bg_left.png` | `PaneBgLeft` (top-left responsive `fit_slot_rect` capped at `2048×2048`, minimal celestial constellations tucked into the left/top-left corner leaving center/right clear; General `0.25×`, Central `0.22×`) |
 | `pane_bg_right.png` | `PaneBgRight` (bottom-right responsive `fit_slot_rect` capped at `2048×2048`, sparse-left to dense-right celestial constellations, 2-dot segments, and 1-dot fading rays; General `0.35×`, Central `0.30×`) |
 | `popup_list.png` | `PopupList` (bottom-center inside `ui.min_rect()`, `0.55×` × `0.14`) |
 | `popup_detail.png` | `PopupDetail` (bottom-right; detail `0.55×`, hover `0.50×`) |
