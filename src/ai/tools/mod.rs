@@ -13,6 +13,7 @@ pub mod list_paras;
 pub mod memory;
 pub mod read_file;
 pub mod report_status;
+pub mod session_summary;
 pub mod subagent_notes;
 
 use serde_json::Value;
@@ -96,6 +97,7 @@ pub fn all_tools() -> &'static [ToolSpec] {
         grammar::GRAMMAR_TOOL,
         fork_subagents::FORK_SUBAGENTS_TOOL,
         report_status::REPORT_STATUS_TOOL,
+        session_summary::SUMMARIZE_SESSION_TOOL,
         subagent_notes::LIST_SUBAGENT_NOTES_TOOL,
         subagent_notes::READ_SUBAGENT_NOTE_TOOL,
     ]

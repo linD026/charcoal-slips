@@ -28,6 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SUMMARY_REQ_ID: AtomicU64 = AtomicU64::new(1);
 
 /// One entry rendered in the right-panel `💬 Chat` timeline (stateful chat turn or tool run).
 #[derive(Clone, Debug)]
@@ -163,6 +164,7 @@ impl ChatEntry {
 #[derive(Clone, Debug)]
 struct QueuedJob {
     job_id: u64,
+    session_id: String,
     config: AiConfig,
     user_prompt: String,
     document_context: Option<(String, usize, usize, bool)>,
@@ -181,12 +183,14 @@ impl QueuedJob {
             .map_or(0, |(s, _, _, _)| s.capacity());
         let ws_bytes = self.workspace_context.as_ref().map_or(0, |ws| {
             ws.root.capacity()
+                + ws.session_id.capacity()
                 + ws.open_buffers
                     .iter()
                     .map(|(k, v)| k.capacity() + v.capacity())
                     .sum::<usize>()
         });
-        self.user_prompt.capacity()
+        self.session_id.capacity()
+            + self.user_prompt.capacity()
             + self.direct_tool_name.as_ref().map_or(0, String::capacity)
             + doc_bytes
             + ws_bytes
@@ -194,7 +198,7 @@ impl QueuedJob {
 }
 
 /// Complete runtime state for the right-panel Chat tab and its PMM history.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ChatState {
     pub entries: Vec<ChatEntry>,
     pub memory: ConversationMemory,
@@ -218,12 +222,73 @@ pub struct ChatState {
     pub show_context_window: bool,
     /// Opens the Subagent Notes status window (`Notes` button beside `Memory`).
     pub show_notes_window: bool,
+    /// Opens the Session Ledger floating window (top-right `Sessions` button beside `Perf` on `Chat`).
+    pub show_sessions_window: bool,
+    /// Active session metadata persisted to `ai_sessions` on switch and exit.
+    pub active_session: crate::ai::sessions::SessionMeta,
+    /// Cached list of sessions displayed inside the Session Ledger window.
+    pub sessions_list: Vec<crate::ai::sessions::SessionMeta>,
+    /// Currently inspected session ID inside the Session Ledger window.
+    pub selected_session_id: String,
+    /// Filter query typed inside the Session Ledger search box.
+    pub session_search: String,
+    /// Draft tag text typed into the inspector's `+ tag` input.
+    pub session_new_tag: String,
+    /// Pending 1-click delete confirmation target session ID.
+    pub session_confirm_delete: Option<String>,
+    /// In-flight background session summary request target ID, if any.
+    pub summarizing_session_id: Option<String>,
+    /// Cooperative cancel token `(session_id, request_id, flag)` for the active background summary.
+    session_summary_cancel: Option<(String, u64, Arc<AtomicBool>)>,
+    /// Last error `(session_id, message)` from a failed session summary request.
+    pub session_summary_error: Option<(String, String)>,
     /// Toggled by the `Subagent Note` button beside `Compress`; forces summary-only note manifests.
     pub force_subagent_notes: bool,
     /// Cached estimated token usage so per-frame UI bars avoid re-scanning PMM every frame.
     usage_cache: RefCell<Option<(ContextUsageKey, ContextUsageBreakdown)>>,
     /// Cached `(workspace_root, byte_len, checked_at)` for `.ccslips/AGENT_MEMORY.md`.
     memory_file_cache: RefCell<Option<(PathBuf, Option<u64>, Instant)>>,
+}
+
+impl Default for ChatState {
+    fn default() -> Self {
+        let main = crate::ai::sessions::SessionMeta::new_empty(
+            crate::ai::sessions::DEFAULT_SESSION_ID,
+            crate::ai::sessions::DEFAULT_SESSION_TITLE,
+            true,
+        );
+        Self {
+            entries: Vec::new(),
+            memory: ConversationMemory::default(),
+            input: String::new(),
+            dismissed_selection: None,
+            available_models: Vec::new(),
+            models_loading: false,
+            models_error: None,
+            is_generating: false,
+            active_cancel: None,
+            pending_queue: VecDeque::new(),
+            is_compressing: false,
+            compression_error: None,
+            compression_gen: 0,
+            shared_cooldown: Arc::new(EndpointCooldown::default()),
+            show_context_window: false,
+            show_notes_window: false,
+            show_sessions_window: false,
+            selected_session_id: main.id.clone(),
+            sessions_list: vec![main.clone()],
+            active_session: main,
+            session_search: String::new(),
+            session_new_tag: String::new(),
+            session_confirm_delete: None,
+            summarizing_session_id: None,
+            session_summary_cancel: None,
+            session_summary_error: None,
+            force_subagent_notes: false,
+            usage_cache: RefCell::new(None),
+            memory_file_cache: RefCell::new(None),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +308,97 @@ struct ContextUsageKey {
 impl ChatState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the ID of the currently active session.
+    pub fn active_session_id(&self) -> &str {
+        &self.active_session.id
+    }
+
+    /// Returns `true` when generation, PMM compression, or queued pending requests are active.
+    pub fn is_busy(&self) -> bool {
+        self.is_generating || self.is_compressing || !self.pending_queue.is_empty()
+    }
+
+    /// Cancels an active background session summary (for `session_id` if given, or any if `None`).
+    pub fn cancel_session_summary(&mut self, session_id: Option<&str>) {
+        let matches = match (&self.session_summary_cancel, session_id) {
+            (Some((id, _, _)), Some(target)) => id == target,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if matches && let Some((_, _, flag)) = self.session_summary_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        let clear_id = match (&self.summarizing_session_id, session_id) {
+            (Some(id), Some(target)) => id == target,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if clear_id {
+            self.summarizing_session_id = None;
+        }
+    }
+
+    /// Returns `true` if a `SessionSummaryFinished` event should be accepted and persisted.
+    pub fn should_accept_summary(
+        &self,
+        session_id: &str,
+        request_id: u64,
+        cancelled: bool,
+    ) -> bool {
+        if cancelled {
+            return false;
+        }
+        let exists = self.active_session.id == session_id
+            || self.sessions_list.iter().any(|s| s.id == session_id);
+        if !exists {
+            return false;
+        }
+        if request_id == 0 {
+            return true;
+        }
+        self.session_summary_cancel
+            .as_ref()
+            .is_some_and(|(id, req_id, _)| id == session_id && *req_id == request_id)
+    }
+
+    /// Sorts `sessions_list` in canonical DB order (`pinned DESC, updated_at DESC`).
+    pub fn sort_sessions_list(&mut self) {
+        self.sessions_list.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+    }
+
+    /// Mirrors `active_session` stats (`token_count`, `msg_count`, previews, optional `updated_at`)
+    /// into its `sessions_list` slot in a single pass, inserting the slot if missing.
+    pub fn mirror_active_stats_to_list(&mut self, bump_updated_at: bool) {
+        let active_id = self.active_session.id.as_str();
+        if let Some(slot) = self.sessions_list.iter_mut().find(|s| s.id == active_id) {
+            slot.token_count = self.active_session.token_count;
+            slot.msg_count = self.active_session.msg_count;
+            slot.preview_user = self.active_session.preview_user.clone();
+            slot.preview_assistant = self.active_session.preview_assistant.clone();
+            if bump_updated_at {
+                slot.updated_at = self.active_session.updated_at.clone();
+            }
+            slot.is_active = true;
+        } else {
+            self.sessions_list.insert(0, self.active_session.clone());
+        }
+    }
+
+    /// Refreshes the active session's cached `token_count`, `msg_count`, and preview snippets
+    /// from `self.memory`, mirroring only stats (never clobbering unblurred title/description/tags).
+    pub fn sync_active_session_from_memory(&mut self, bump_updated_at: bool) {
+        self.active_session
+            .refresh_stats_from_memory(&self.memory, bump_updated_at);
+        self.mirror_active_stats_to_list(bump_updated_at);
+        if bump_updated_at {
+            self.sort_sessions_list();
+        }
     }
 
     /// Reconstructs visible `ChatEntry` timeline cards from `self.memory` after loading from DB.
@@ -511,6 +667,7 @@ impl ChatState {
                     });
                     if needs_rebuild {
                         self.rebuild_memory();
+                        self.sync_active_session_from_memory(status == AiStatus::Done && !stopped);
                     }
                 }
                 if self
@@ -580,6 +737,69 @@ impl ChatState {
                         )
                     };
                     Some((fallback_error.is_some(), note))
+                }
+            }
+            AiEvent::SessionSummaryFinished {
+                session_id,
+                request_id,
+                cancelled,
+                result,
+            } => {
+                if request_id > 0 {
+                    // Ignore stale or superseded background summaries without touching newer state.
+                    let matches_active = self
+                        .session_summary_cancel
+                        .as_ref()
+                        .is_some_and(|(id, req_id, _)| id == &session_id && *req_id == request_id);
+                    if !matches_active {
+                        return None;
+                    }
+                    self.session_summary_cancel = None;
+                    if self.summarizing_session_id.as_deref() == Some(session_id.as_str()) {
+                        self.summarizing_session_id = None;
+                    }
+                    if cancelled {
+                        return None;
+                    }
+                } else {
+                    // Direct chat-tool summary supersedes any in-flight background button summary.
+                    self.cancel_session_summary(Some(&session_id));
+                }
+
+                let exists = self.active_session.id == session_id
+                    || self.sessions_list.iter().any(|s| s.id == session_id);
+                if !exists || cancelled {
+                    return None;
+                }
+                match result {
+                    Ok((title, description)) => {
+                        if self
+                            .session_summary_error
+                            .as_ref()
+                            .is_some_and(|(id, _)| id == &session_id)
+                        {
+                            self.session_summary_error = None;
+                        }
+                        let now = crate::ai::sessions::now_rfc3339();
+                        if self.active_session.id == session_id {
+                            self.active_session.title = title.clone();
+                            self.active_session.description = description.clone();
+                            self.active_session.updated_at = now.clone();
+                        }
+                        if let Some(meta) =
+                            self.sessions_list.iter_mut().find(|s| s.id == session_id)
+                        {
+                            meta.title = title.clone();
+                            meta.description = description.clone();
+                            meta.updated_at = now;
+                        }
+                        self.sort_sessions_list();
+                        Some((false, format!("[AI] Summarized session as \"{}\"", title)))
+                    }
+                    Err(err) => {
+                        self.session_summary_error = Some((session_id, err.clone()));
+                        Some((true, format!("[AI] Session summary failed: {}", err)))
+                    }
                 }
             }
         }
@@ -689,15 +909,21 @@ impl ChatState {
         None
     }
 
-    /// Immediately signals any active background job to stop and drops all pending jobs.
-    /// Safe to call on `Clear` and app exit so detached threads stop promptly without writing
-    /// sub-agent notes or `AGENT_MEMORY.md`.
-    pub fn cancel_all(&mut self) {
+    /// Immediately signals active/pending chat jobs to stop without touching unrelated
+    /// background session summaries.
+    pub fn cancel_active_chat_jobs(&mut self) {
         if let Some((_, cancel)) = self.active_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
         self.pending_queue.clear();
         self.is_generating = false;
+    }
+
+    /// Immediately signals any active background job and session summary to stop and drops all
+    /// pending jobs. Safe to call on `Clear` and app exit.
+    pub fn cancel_all(&mut self) {
+        self.cancel_active_chat_jobs();
+        self.cancel_session_summary(None);
     }
 
     /// Dequeues and spawns the next FIFO pending job when no background job is active.
@@ -745,6 +971,7 @@ impl ChatState {
 
             spawn_agent_job(
                 job.job_id,
+                job.session_id,
                 job.config,
                 history,
                 job.user_prompt,
@@ -807,9 +1034,14 @@ impl ChatState {
         ids
     }
 
-    /// Clears both UI entries and PMM conversation memory, cancelling active/pending jobs.
-    pub fn clear_all(&mut self) {
-        self.cancel_all();
+    /// Clears UI entries and PMM memory. Pass `cancel_summaries = false` when switching/creating
+    /// sessions so unrelated background summaries for other sessions can finish cleanly.
+    pub fn clear_chat_state(&mut self, cancel_summaries: bool) {
+        if cancel_summaries {
+            self.cancel_all();
+        } else {
+            self.cancel_active_chat_jobs();
+        }
         self.entries.clear();
         self.entries.shrink_to(0);
         self.memory.clear();
@@ -820,10 +1052,16 @@ impl ChatState {
         self.memory_file_cache.borrow_mut().take();
     }
 
+    /// Clears both UI entries and PMM conversation memory, cancelling active/pending jobs and summaries.
+    pub fn clear_all(&mut self) {
+        self.clear_chat_state(true);
+    }
+
     /// Rebuilds PMM history in chronological order from completed `in_memory` entries,
     /// preserving any active compression checkpoint only if no leading messages were trimmed away.
     pub fn rebuild_memory(&mut self) {
         let next_gen = self.memory.generation().wrapping_add(1);
+        let next_content_gen = self.memory.content_generation().wrapping_add(1);
         let comp = self.snapshot_compression();
         let skip_leading = if comp.is_some() {
             self.memory.dropped_leading_count
@@ -838,8 +1076,8 @@ impl ChatState {
             skip_leading,
         );
         mem.dropped_leading_count = mem.dropped_leading_count.saturating_add(skip_leading);
-        // Keep `generation` monotonic across rebuilds so in-flight compressions cannot match stale state.
-        mem.set_min_generation(next_gen);
+        // Keep generations monotonic across rebuilds so in-flight compressions/previews stay aligned.
+        mem.set_min_generations(next_gen, next_content_gen);
         self.memory = mem;
         *self.usage_cache.borrow_mut() = None;
     }
@@ -881,6 +1119,22 @@ impl ChatState {
     /// Approximate heap bytes for `RightTab::Monitor` (entries + PMM + model list).
     pub fn approx_bytes(&self) -> usize {
         let mut bytes = self.memory.approx_bytes()
+            + self.active_session.approx_bytes()
+            + self.selected_session_id.capacity()
+            + self.session_search.capacity()
+            + self.session_new_tag.capacity()
+            + self
+                .session_confirm_delete
+                .as_ref()
+                .map_or(0, String::capacity)
+            + self
+                .summarizing_session_id
+                .as_ref()
+                .map_or(0, String::capacity)
+            + self
+                .session_summary_error
+                .as_ref()
+                .map_or(0, |(id, err)| id.capacity() + err.capacity())
             + self.input.capacity()
             + self.models_error.as_ref().map_or(0, String::capacity)
             + self.compression_error.as_ref().map_or(0, String::capacity)
@@ -891,7 +1145,11 @@ impl ChatState {
                 .map_or(0, |(p, _, _)| p.capacity())
             + self.entries.capacity() * size_of::<ChatEntry>()
             + self.pending_queue.capacity() * size_of::<QueuedJob>()
-            + self.available_models.capacity() * size_of::<String>();
+            + self.available_models.capacity() * size_of::<String>()
+            + self.sessions_list.capacity() * size_of::<crate::ai::sessions::SessionMeta>();
+        for sess in &self.sessions_list {
+            bytes += sess.approx_bytes();
+        }
         for model in &self.available_models {
             bytes += model.capacity();
         }
@@ -965,6 +1223,7 @@ fn build_memory_from_entries_with_compression(
 #[allow(clippy::too_many_arguments)]
 fn spawn_agent_job(
     job_id: u64,
+    session_id: String,
     config: AiConfig,
     history: Vec<OllamaMessage>,
     user_prompt: String,
@@ -980,6 +1239,7 @@ fn spawn_agent_job(
     thread::spawn(move || {
         run_agent_request(AgentRequest {
             job_id,
+            session_id,
             config,
             history,
             user_prompt,
@@ -1109,6 +1369,7 @@ pub fn rerun_entry(
 
     chat.pending_queue.push_back(QueuedJob {
         job_id: new_job_id,
+        session_id: chat.active_session.id.clone(),
         config,
         user_prompt: old.memory_user_prompt,
         document_context,
@@ -1155,6 +1416,7 @@ fn dispatch_request(
     chat.entries.push(initial);
     chat.pending_queue.push_back(QueuedJob {
         job_id,
+        session_id: chat.active_session.id.clone(),
         config,
         user_prompt: memory_user_prompt,
         document_context,
@@ -1236,6 +1498,102 @@ pub fn compress_pmm_memory(
         });
         egui_ctx.request_repaint();
     });
+}
+
+/// Input source for [`start_session_summary`]: either an in-memory active snapshot or an
+/// inactive session loaded off the UI thread from SQLite.
+pub enum SummarySource {
+    Memory {
+        prior_summary: Option<String>,
+        messages: Vec<OllamaMessage>,
+    },
+    Db {
+        db_path: PathBuf,
+    },
+}
+
+/// Summarizes a session's messages (plus optional compressed summary) into a
+/// `(1–2 word title, concise abstract)` pair on a background thread with cancellation + retry.
+pub fn start_session_summary(
+    chat: &mut ChatState,
+    config: AiConfig,
+    session_id: String,
+    source: SummarySource,
+    tx: Sender<AiEvent>,
+    egui_ctx: egui::Context,
+) {
+    if chat.summarizing_session_id.is_some() {
+        return;
+    }
+    let request_id = NEXT_SUMMARY_REQ_ID.fetch_add(1, Ordering::Relaxed);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cooldown = Arc::clone(&chat.shared_cooldown);
+    chat.summarizing_session_id = Some(session_id.clone());
+    chat.session_summary_cancel = Some((session_id.clone(), request_id, Arc::clone(&cancel)));
+    chat.session_summary_error = None;
+    egui_ctx.request_repaint();
+
+    thread::spawn(move || {
+        let (cancelled, result) = match source {
+            SummarySource::Memory {
+                prior_summary,
+                messages,
+            } => map_summary_result(
+                crate::ai::tools::session_summary::run_session_summary_request(
+                    &config,
+                    prior_summary.as_deref(),
+                    &messages,
+                    Some(cancel.as_ref()),
+                    Some(cooldown.as_ref()),
+                ),
+            ),
+            SummarySource::Db { db_path } => {
+                match crate::ai::pmm::db::load_session_summary_data(&db_path, &session_id) {
+                    Ok(data) => {
+                        let msgs: Vec<OllamaMessage> = data
+                            .messages
+                            .into_iter()
+                            .map(|(role, content)| {
+                                OllamaMessage::with_role_and_content(&role, content)
+                            })
+                            .collect();
+                        map_summary_result(
+                            crate::ai::tools::session_summary::run_session_summary_request(
+                                &config,
+                                data.summary.as_deref(),
+                                &msgs,
+                                Some(cancel.as_ref()),
+                                Some(cooldown.as_ref()),
+                            ),
+                        )
+                    }
+                    Err(err) => (
+                        false,
+                        Err(format!("Failed to load session messages: {err}")),
+                    ),
+                }
+            }
+        };
+        let _ = tx.send(AiEvent::SessionSummaryFinished {
+            session_id,
+            request_id,
+            cancelled,
+            result,
+        });
+        egui_ctx.request_repaint();
+    });
+}
+
+fn map_summary_result(
+    res: Result<(String, String), crate::ai::endpoints::types::OllamaError>,
+) -> (bool, Result<(String, String), String>) {
+    match res {
+        Ok(pair) => (false, Ok(pair)),
+        Err(crate::ai::endpoints::types::OllamaError::Cancelled) => {
+            (true, Err("Stopped by user".to_string()))
+        }
+        Err(err) => (false, Err(err.to_string())),
+    }
 }
 
 /// Queries available models on a background thread (`/api/tags` for Ollama, `/models` for
@@ -1401,5 +1759,86 @@ mod tests {
         assert_eq!(chat.active_cancel.as_ref().map(|(id, _)| *id), Some(q2_id));
         chat.cancel_all();
         assert!(!chat.is_generating);
+    }
+
+    #[test]
+    fn is_busy_includes_pending_queue_and_summary_cancel_ignores_deleted_session() {
+        let mut chat = ChatState::default();
+        assert!(!chat.is_busy());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        chat.pending_queue.push_back(QueuedJob {
+            job_id: 99,
+            session_id: "main".into(),
+            config: crate::config::CCslipsConfig::default().ai,
+            user_prompt: "queued".into(),
+            document_context: None,
+            workspace_context: None,
+            direct_tool_name: None,
+            force_subagent_notes: false,
+            tx,
+            egui_ctx: egui::Context::default(),
+        });
+        assert!(chat.is_busy());
+        chat.pending_queue.clear();
+        assert!(!chat.is_busy());
+
+        // Deleting a summarizing session cancels its token and ignores late completion events.
+        let flag = Arc::new(AtomicBool::new(false));
+        chat.summarizing_session_id = Some("deleted_s".into());
+        chat.session_summary_cancel = Some(("deleted_s".into(), 7, Arc::clone(&flag)));
+        chat.cancel_session_summary(Some("deleted_s"));
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(chat.summarizing_session_id.is_none());
+        let evt = chat.handle_event(AiEvent::SessionSummaryFinished {
+            session_id: "deleted_s".into(),
+            request_id: 7,
+            cancelled: false,
+            result: Ok(("Ghost".into(), "Should be ignored.".into())),
+        });
+        assert!(evt.is_none());
+        assert_eq!(chat.active_session.title, "Main");
+
+        // Cancelling a background summary for an existing session produces no error banner/log.
+        let flag2 = Arc::new(AtomicBool::new(false));
+        chat.summarizing_session_id = Some("main".into());
+        chat.session_summary_cancel = Some(("main".into(), 8, Arc::clone(&flag2)));
+        let cancel_evt = chat.handle_event(AiEvent::SessionSummaryFinished {
+            session_id: "main".into(),
+            request_id: 8,
+            cancelled: true,
+            result: Err("Stopped by user".into()),
+        });
+        assert!(cancel_evt.is_none());
+        assert!(chat.session_summary_error.is_none());
+        assert!(chat.summarizing_session_id.is_none());
+
+        // Direct chat-tool summary (request_id = 0) cancels an active background summary for the same session.
+        let flag3 = Arc::new(AtomicBool::new(false));
+        chat.summarizing_session_id = Some("main".into());
+        chat.session_summary_cancel = Some(("main".into(), 9, Arc::clone(&flag3)));
+        assert!(chat.should_accept_summary("main", 0, false));
+        let tool_evt = chat.handle_event(AiEvent::SessionSummaryFinished {
+            session_id: "main".into(),
+            request_id: 0,
+            cancelled: false,
+            result: Ok(("New Title".into(), "New abstract.".into())),
+        });
+        assert!(tool_evt.is_some());
+        assert!(flag3.load(Ordering::Relaxed));
+        assert_eq!(chat.active_session.title, "New Title");
+        // Late background completion (request_id = 9) is ignored.
+        assert!(!chat.should_accept_summary("main", 9, false));
+        let late_evt = chat.handle_event(AiEvent::SessionSummaryFinished {
+            session_id: "main".into(),
+            request_id: 9,
+            cancelled: false,
+            result: Ok(("Stale".into(), "Stale abstract.".into())),
+        });
+        assert!(late_evt.is_none());
+        assert_eq!(chat.active_session.title, "New Title");
+
+        let base_bytes = chat.approx_bytes();
+        chat.session_search = "x".repeat(64);
+        assert!(chat.approx_bytes() > base_bytes);
     }
 }

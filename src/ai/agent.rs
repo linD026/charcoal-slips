@@ -38,6 +38,8 @@ pub enum AgentPhase {
 /// Parameters for one background streaming AI run (Chat or unified tool).
 pub struct AgentRequest {
     pub job_id: u64,
+    /// Active session ID targeted by `summarize_session` and sub-agent notes (independent of workspace).
+    pub session_id: String,
     pub config: AiConfig,
     /// PMM history for stateful Chat requests; empty for stateless prompt-only tools.
     pub history: Vec<OllamaMessage>,
@@ -63,8 +65,10 @@ pub struct AgentRequest {
 
 /// Persists a sub-agent wave unless cancelled; when cancelled, skips writing and removes any
 /// existing note files for `task_id` so cancelled waves leave zero host artifacts behind.
+#[allow(clippy::too_many_arguments)]
 fn finalize_wave_notes(
     root: Option<&std::path::Path>,
+    session_id: &str,
     task_id: &str,
     req_snippet: &str,
     outcomes: &[crate::ai::subagent::SubagentOutcome],
@@ -76,7 +80,7 @@ fn finalize_wave_notes(
         return Vec::new();
     };
     if cancelled {
-        let _ = crate::ai::subagent_notes::remove_task(root, task_id);
+        let _ = crate::ai::subagent_notes::remove_task(root, session_id, task_id);
         return Vec::new();
     }
     let clean_req = req_snippet
@@ -84,7 +88,7 @@ fn finalize_wave_notes(
         .filter(|(h, _)| h.starts_with("[Subagent Notes Index]"))
         .map_or(req_snippet, |(_, rest)| rest);
     crate::ai::subagent_notes::persist_wave_notes(
-        root, task_id, clean_req, outcomes, task_roles, max_tasks,
+        root, session_id, task_id, clean_req, outcomes, task_roles, max_tasks,
     )
     .unwrap_or_default()
 }
@@ -93,6 +97,7 @@ fn finalize_wave_notes(
 pub fn run_agent_request(req: AgentRequest) {
     let AgentRequest {
         job_id,
+        session_id,
         config,
         history,
         user_prompt,
@@ -106,7 +111,7 @@ pub fn run_agent_request(req: AgentRequest) {
         egui_ctx,
     } = req;
 
-    let workspace = SharedWorkspace::new(workspace_context);
+    let workspace = SharedWorkspace::new(workspace_context, &session_id);
     let has_doc = document_context.is_some();
     let has_workspace = workspace.has_workspace();
     let has_any_tool = has_doc || has_workspace;
@@ -131,7 +136,7 @@ pub fn run_agent_request(req: AgentRequest) {
     };
     let finish_cancelled = |usage: TokenUsage, final_text: String, tid: Option<&str>| {
         if let (Some(root), Some(task_id)) = (workspace.canon_root(), tid) {
-            let _ = crate::ai::subagent_notes::remove_task(root, task_id);
+            let _ = crate::ai::subagent_notes::remove_task(root, workspace.session_id(), task_id);
         }
         let _ = tx.send(AiEvent::Finished {
             job_id,
@@ -173,6 +178,7 @@ pub fn run_agent_request(req: AgentRequest) {
     let effective_user_prompt = if let Some(root) = workspace.canon_root()
         && let Some(meta_idx) = crate::ai::subagent_notes::render_meta_index_compact(
             root,
+            workspace.session_id(),
             config.subagent_meta_max_bytes,
             config.subagent_notes_max_tasks.max(5),
         ) {
@@ -309,7 +315,45 @@ pub fn run_agent_request(req: AgentRequest) {
             let args_str = call.function.arguments.to_string();
             let tool_start = Instant::now();
 
-            let (result_text, followup_prompt, previews) = if name == "fork_subagents" {
+            let (result_text, followup_prompt, previews) = if name == "summarize_session" {
+                match crate::ai::tools::session_summary::execute_summarize_session_args(
+                    &call.function.arguments,
+                ) {
+                    Ok((title, description)) => {
+                        if is_cancelled() {
+                            (
+                                "Cancelled before updating session metadata.".to_string(),
+                                None,
+                                Vec::new(),
+                            )
+                        } else {
+                            let _ = tx.send(AiEvent::SessionSummaryFinished {
+                                session_id: workspace.session_id().to_string(),
+                                request_id: 0,
+                                cancelled: false,
+                                result: Ok((title.clone(), description.clone())),
+                            });
+                            egui_ctx.request_repaint();
+                            (
+                                format!(
+                                    "Updated session title to \"{}\" and abstract to \"{}\".",
+                                    title, description
+                                ),
+                                Some(
+                                    crate::ai::tools::session_summary::SUMMARIZE_SESSION_TOOL
+                                        .followup_prompt,
+                                ),
+                                Vec::new(),
+                            )
+                        }
+                    }
+                    Err(err) => (
+                        format!("Invalid `summarize_session` arguments: {}", err),
+                        None,
+                        Vec::new(),
+                    ),
+                }
+            } else if name == "fork_subagents" {
                 if phase == AgentPhase::Join || transitioned_to_join {
                     (
                         "`fork_subagents` was already executed in this run; synthesize the joined results instead."
@@ -349,6 +393,7 @@ pub fn run_agent_request(req: AgentRequest) {
                             let wave_cancelled = is_cancelled();
                             let persisted = finalize_wave_notes(
                                 workspace.canon_root(),
+                                workspace.session_id(),
                                 &task_id,
                                 &req_snippet,
                                 &outcomes,
@@ -484,7 +529,7 @@ mod tests {
         let start = doc.find("Second").unwrap();
         let end = start + "Second para.".len();
         let doc_index = SharedDocIndex::new(Some((doc.to_string(), start, end, true)));
-        let ws = SharedWorkspace::new(None);
+        let ws = SharedWorkspace::new(None, "main");
         let ws_limits = WorkspaceToolLimits {
             read_file_max_lines: 400,
             read_file_max_bytes: 24_576,
@@ -624,6 +669,7 @@ mod tests {
         // First persist normally so an existing note file and META_AGENT_NOTE.md entry exist.
         let saved = finalize_wave_notes(
             Some(canon.as_path()),
+            "main",
             task_id,
             "req",
             &outcomes,
@@ -637,6 +683,7 @@ mod tests {
         // Cancelling removes the existing task note and skips creating new files.
         let cancelled_res = finalize_wave_notes(
             Some(canon.as_path()),
+            "main",
             task_id,
             "req",
             &outcomes,
@@ -649,6 +696,7 @@ mod tests {
         assert!(
             finalize_wave_notes(
                 Some(canon.as_path()),
+                "main",
                 "task_cancel_2",
                 "req",
                 &outcomes,
@@ -658,7 +706,7 @@ mod tests {
             )
             .is_empty()
         );
-        let idx = crate::ai::subagent_notes::load_meta_index(&canon);
+        let idx = crate::ai::subagent_notes::load_meta_index(&canon, "main");
         assert!(idx.session.is_empty() && idx.persistent.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -17,6 +17,7 @@ pub mod endpoints;
 pub mod pmm;
 pub mod response;
 pub mod runtime;
+pub mod sessions;
 pub mod subagent;
 pub mod subagent_notes;
 pub mod tools;
@@ -424,5 +425,12 @@ pub enum AiEvent {
         strategy: String,
         covered_count: usize,
         fallback_error: Option<String>,
+    },
+    SessionSummaryFinished {
+        session_id: String,
+        /// `0` for direct chat-tool `summarize_session` calls; monotonic `> 0` for background button runs.
+        request_id: u64,
+        cancelled: bool,
+        result: Result<(String, String), String>,
     },
 }

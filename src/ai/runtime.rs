@@ -52,31 +52,49 @@ impl SharedDocIndex {
     }
 }
 
-/// Immutable workspace root and open-editor buffer snapshot passed to background AI runs.
+/// Immutable workspace root, active session ID, and open-editor buffer snapshot passed to background AI runs.
 #[derive(Clone, Debug, Default)]
 pub struct WorkspaceContext {
     pub root: PathBuf,
+    pub session_id: String,
     pub open_buffers: HashMap<PathBuf, String>,
 }
 
-/// Shares a canonicalized workspace root and open-editor snapshots across main and sub-agents.
+/// Shares a canonicalized workspace root, active session ID, and open-editor snapshots across main and sub-agents.
 pub struct SharedWorkspace {
     canon_root: Option<PathBuf>,
+    session_id: String,
     open_buffers: HashMap<PathBuf, String>,
 }
 
 impl SharedWorkspace {
-    pub fn new(ctx: Option<WorkspaceContext>) -> Self {
+    pub fn new(ctx: Option<WorkspaceContext>, session_id: &str) -> Self {
+        let resolved_sid = {
+            let trimmed = session_id.trim();
+            if !trimmed.is_empty() {
+                trimmed.to_string()
+            } else if let Some(ws_sid) = ctx
+                .as_ref()
+                .map(|ws| ws.session_id.trim())
+                .filter(|s| !s.is_empty())
+            {
+                ws_sid.to_string()
+            } else {
+                crate::ai::sessions::DEFAULT_SESSION_ID.to_string()
+            }
+        };
         match ctx {
             Some(ws) => {
                 let canon_root = std::fs::canonicalize(&ws.root).ok();
                 Self {
                     canon_root,
+                    session_id: resolved_sid,
                     open_buffers: ws.open_buffers,
                 }
             }
             None => Self {
                 canon_root: None,
+                session_id: resolved_sid,
                 open_buffers: HashMap::new(),
             },
         }
@@ -88,6 +106,10 @@ impl SharedWorkspace {
 
     pub fn canon_root(&self) -> Option<&Path> {
         self.canon_root.as_deref()
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
     }
 
     pub fn open_buffers(&self) -> &HashMap<PathBuf, String> {
@@ -489,7 +511,12 @@ pub(crate) fn execute_common_tool(
     }
 
     if spec.name == "list_subagent_notes" {
-        let out = execute_list_subagent_notes(args, workspace.canon_root(), agent_ctx);
+        let out = execute_list_subagent_notes(
+            args,
+            workspace.canon_root(),
+            workspace.session_id(),
+            agent_ctx,
+        );
         let follow = !out.contains("(already listed above");
         return (out, follow.then_some(spec.followup_prompt), Vec::new());
     }
@@ -498,6 +525,7 @@ pub(crate) fn execute_common_tool(
         let out = execute_read_subagent_note(
             args,
             workspace.canon_root(),
+            workspace.session_id(),
             ws_limits.subagent_note_read_max_lines,
             ws_limits.subagent_note_read_max_bytes,
             agent_ctx,
