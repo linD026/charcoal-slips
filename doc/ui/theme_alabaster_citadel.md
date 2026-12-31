@@ -99,7 +99,7 @@ Used in both AI Chat responses and General Panel Markdown preview tabs (`src/ui/
 | H1 (`h1`) | `#1A2433` + `1px` bottom rule `#8C6A3A` at `55%` alpha (`140/255`) |
 | H2 (`heading`) | `#1F4E79` + `1px` bottom rule `#C5D8EE` (`border`) |
 | H3–H6 | 60/40 blend of `h1` and `heading` (`#1C354F`) |
-| Inline `**bold**` (`bold`) | Deep cobalt `#233E63` (color-only distinction, no extra bold font; headings and table headers override `bold` so they retain their own colors) |
+| Inline `**bold**` (`bold`) | Steel sapphire blue `#1B5E9E` (color-only distinction, no extra bold font; headings and table headers override `bold` so they retain their own colors) |
 | Top-level bullets / ordered markers (`accent`) | `#8C6A3A` |
 | Nested bullets (`nested_accent`) | `#5A7A9A` |
 | Inline code (`code_fg` / `code_bg`) | `#1C6E58` on `#F1F6FC` (`c.input_bg`) |

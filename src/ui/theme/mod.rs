@@ -534,7 +534,7 @@ impl UiPalette {
                     muted: c.text_secondary,
                     h1: c.text_primary,
                     heading: egui::Color32::from_rgb(0x1F, 0x4E, 0x79),
-                    bold: egui::Color32::from_rgb(0x23, 0x3E, 0x63),
+                    bold: egui::Color32::from_rgb(0x1B, 0x5E, 0x9E),
                     accent: egui::Color32::from_rgb(0x8C, 0x6A, 0x3A),
                     nested_accent: egui::Color32::from_rgb(0x5A, 0x7A, 0x9A),
                     quote_accent: egui::Color32::from_rgb(0x3D, 0x60, 0x85),
