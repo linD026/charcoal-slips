@@ -546,6 +546,11 @@ mod tests {
         let a3 = ThemeAssets::get_for(&ctx, true);
         assert_eq!(a1.chat_left.id(), a2.chat_left.id());
         assert_eq!(a1.chat_right.id(), a2.chat_right.id());
+        assert_eq!(a1.pane_bg_left.id(), a2.pane_bg_left.id());
+        assert_eq!(a1.pane_bg_right.id(), a2.pane_bg_right.id());
+        assert_ne!(a1.pane_bg_left.id(), a1.pane_bg_right.id());
+        assert_ne!(a1.pane_bg_left.id(), l1.pane_bg_left.id());
+        assert_ne!(a1.pane_bg_right.id(), l1.pane_bg_right.id());
         assert_eq!(a1.modal_crest.id(), a2.modal_crest.id());
         assert_ne!(a1.modal_bg.id(), l1.modal_bg.id());
         assert_ne!(a1.toolbar.id(), l1.toolbar.id());

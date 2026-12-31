@@ -115,7 +115,7 @@ Used in both AI Chat responses and General Panel Markdown preview tabs (`src/ui/
 
 ## 6. Standardized Theme Pack & Decorative PNG Assets (`src/ui/theme/alabaster/figs/`)
 
-All 9 overlays are true-alpha RGBA PNGs embedded via `include_bytes!` in `src/ui/theme/load_theme.rs` and cached per-context inside `ThemeAssets::get_for(ctx, false)` (toggling dark/light drops the inactive texture set immediately). While `chat_right.png` retains the signature squares centerpiece nested inside thin framing lines and a `45°` diamond ring, the other interlocking slots each use a distinct mutated overlapping-square layout (varied frame counts, overlap topology, notch positions, floating caps, and cyan/steel/amber role swaps) rather than repeating one stamp:
+All 10 overlays are true-alpha RGBA PNGs embedded via `include_bytes!` in `src/ui/theme/load_theme.rs` and cached per-context inside `ThemeAssets::get_for(ctx, false)` (toggling dark/light drops the inactive texture set immediately). While `chat_right.png` retains the signature squares centerpiece nested inside thin framing lines and a `45°` diamond ring, the other interlocking slots each use a distinct mutated overlapping-square layout (varied frame counts, overlap topology, notch positions, floating caps, and cyan/steel/amber role swaps) rather than repeating one stamp:
 
 | Asset (`src/ui/theme/alabaster/figs/`) | Size | `DecorSlot` / Role |
 | --- | --- | --- |
