@@ -107,6 +107,7 @@ Used in both AI Chat responses and General Panel Markdown preview tabs (`src/ui/
 | Inline code (`code_fg` / `code_bg`) | `#DEC078` on `#1E1D28` |
 | Fenced code block (`block_bg` / `border`) | `#EAE5DD` (`body`) on `#100F17`, `1px` `#2C293A` border + `2px` `#C8A25A` left bar |
 | Blockquote (`quote_bg` / `quote_accent`) | `rgba(77,106,158,0.08)` wash + `2px` `#5B7DB8` left bar (`nested_accent` for nested quotes) |
+| Inline links `[label](url)` (`link`) | `#7FA3E0` (`c.decor_blue_accent`), underlined, pointing-hand cursor and soft hover wash; hover card shows scheme pill (`HTTPS`/`HTTP`/`MAILTO`/`ANCHOR`/`PATH`/`LINK`), action hint, and wrapped URL (`c.text_secondary` for non-openable targets) |
 | Horizontal rule (`---`) | `1px` gradient `transparent -> #C8A25A -> transparent` |
 | Tables (`table_header_bg` / `table_stripe_bg`) | `#1D1B28` header + `#C8A25A` (`60%`) bottom rule; alternating rows with `#13121B`; `#2C293A` grid |
 | Checked task box | `#5B7DB8` (`quote_accent`) fill with `#F5EFE6` checkmark |

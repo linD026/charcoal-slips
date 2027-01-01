@@ -3,8 +3,10 @@
 //! Supports headings (`#`–`######`), fenced code blocks, display math (`$$...$$`,
 //! `\[...\]`) and inline math (`$...$`), recursive/nested blockquotes (`>`, `>>`),
 //! nested unordered (`-`, `*`, `+`) and ordered (`1.`, `1)`) lists with painted
-//! vector bullets, task checkboxes (`[ ]`/`[x]`), GFM pipe tables (`| h | ... |`),
-//! horizontal rules, and inline `**bold**`, `*italic*`, `` `code` ``, and
+//! vector bullets and indented continuation blocks (code blocks, blockquotes,
+//! math, tables, and prose), task checkboxes (`[ ]`/`[x]`), GFM pipe tables
+//! (`| h | ... |`), horizontal rules, clickable `[label](url)` links with URL
+//! hover cards, and inline `**bold**`, `*italic*`, `` `code` ``, and
 //! `~~strikethrough~~` spans without external dependencies.
 
 use eframe::egui;
@@ -13,6 +15,8 @@ use std::borrow::Cow;
 
 /// Maximum blockquote recursion depth to guard against pathological input.
 const MAX_QUOTE_DEPTH: usize = 6;
+/// Maximum list recursion depth to guard against pathological input.
+const MAX_LIST_DEPTH: usize = 6;
 
 /// Color and typography configuration passed to [`render_markdown`].
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +37,7 @@ pub struct MarkdownStyle {
     pub border: egui::Color32,
     pub table_header_bg: egui::Color32,
     pub table_stripe_bg: egui::Color32,
+    pub link: egui::Color32,
 }
 
 /// One inline formatting span extracted from a single line of Markdown text.
@@ -44,6 +49,17 @@ enum InlineSpan<'a> {
     Code(&'a str),
     Strike(&'a str),
     Math(&'a str),
+    Link { label: &'a str, url: &'a str },
+}
+
+/// Security and presentation classification for a parsed `[label](url)` destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkKind {
+    Web,
+    Mailto,
+    Anchor,
+    Relative,
+    Other,
 }
 
 /// Parsed list marker kind for an unordered, ordered, or task list item.
@@ -319,14 +335,15 @@ fn render_table_cell_content(
             continue;
         }
         if let Some(item) = parse_list_item(line) {
-            render_list_item_row(ui, &item, 0, 0.0, style, font_size, bold);
+            render_list_item_row(ui, &item, 0, 0.0, style, font_size, bold, None, 0, 0);
         } else {
             render_inline_markdown_styled(ui, line, style, font_size, bold);
         }
     }
 }
 
-/// Renders one unordered, ordered, or task list item row with hanging-indent text wrapping.
+/// Renders one unordered, ordered, or task list item row with hanging-indent text wrapping
+/// and optional indented continuation blocks aligned to the item's text column.
 #[allow(clippy::too_many_arguments)]
 fn render_list_item_row(
     ui: &mut egui::Ui,
@@ -336,6 +353,9 @@ fn render_list_item_row(
     style: &MarkdownStyle,
     font_size: f32,
     bold: bool,
+    continuation_body: Option<&str>,
+    quote_depth: usize,
+    next_list_depth: usize,
 ) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
@@ -363,10 +383,14 @@ fn render_list_item_row(
                 paint_task_checkbox(ui, checked, font_size, style);
             }
         }
-        // Wrap continuation lines cleanly at the text column rather than under the marker.
+        // Wrap continuation lines and nested blocks cleanly at the text column rather than under the marker.
         ui.vertical(|ui| {
             ui.set_width(ui.available_width());
             render_inline_markdown_styled(ui, item.text, style, font_size, bold);
+            if let Some(body) = continuation_body {
+                ui.add_space(1.5);
+                render_markdown_inner(ui, body, style, quote_depth, next_list_depth);
+            }
         });
     });
 }
@@ -534,7 +558,170 @@ fn flush_plain<'a>(spans: &mut Vec<InlineSpan<'a>>, input: &'a str, start: usize
     }
 }
 
-/// Parses inline `**bold**`, `*italic*`, `` `code` ``, and `~~strikethrough~~` spans.
+/// Parses an inline `[label](url)` Markdown link starting at `start` (the `[` byte).
+/// Supports balanced nested brackets in `label`, backtick code spans inside `label`,
+/// balanced parentheses or `<...>` angle brackets in `url`, and optional quoted titles.
+fn parse_markdown_link(input: &str, start: usize) -> Option<(&str, &str, usize)> {
+    let bytes = input.as_bytes();
+    if bytes.get(start) != Some(&b'[') || crate::utils::is_escaped_byte(bytes, start) {
+        return None;
+    }
+
+    let mut i = start + 1;
+    let mut bracket_depth = 1usize;
+    let mut in_code = false;
+    let mut close_bracket = None;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'`' if !crate::utils::is_escaped_byte(bytes, i) => {
+                in_code = !in_code;
+            }
+            b'[' if !in_code && !crate::utils::is_escaped_byte(bytes, i) => {
+                bracket_depth += 1;
+            }
+            b']' if !in_code && !crate::utils::is_escaped_byte(bytes, i) => {
+                bracket_depth -= 1;
+                if bracket_depth == 0 {
+                    close_bracket = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += input[i..].chars().next().map_or(1, char::len_utf8);
+    }
+
+    let close_bracket = close_bracket?;
+    if bytes.get(close_bracket + 1) != Some(&b'(') {
+        return None;
+    }
+
+    let mut j = close_bracket + 2;
+    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+
+    let (url, close_paren) = if bytes.get(j) == Some(&b'<') {
+        let dest_start = j + 1;
+        let mut k = dest_start;
+        let mut dest_end = None;
+        while k < bytes.len() {
+            if bytes[k] == b'>' && !crate::utils::is_escaped_byte(bytes, k) {
+                dest_end = Some(k);
+                break;
+            }
+            k += input[k..].chars().next().map_or(1, char::len_utf8);
+        }
+        let dest_end = dest_end?;
+        let mut after = dest_end + 1;
+        while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+            after += 1;
+        }
+        let end_paren = find_link_closing_paren(input, after)?;
+        (&input[dest_start..dest_end], end_paren)
+    } else {
+        let dest_start = j;
+        let mut k = dest_start;
+        let mut paren_depth = 0usize;
+        let mut end_paren = None;
+        while k < bytes.len() {
+            match bytes[k] {
+                b'(' if !crate::utils::is_escaped_byte(bytes, k) => {
+                    paren_depth += 1;
+                }
+                b')' if !crate::utils::is_escaped_byte(bytes, k) => {
+                    if paren_depth == 0 {
+                        end_paren = Some(k);
+                        break;
+                    }
+                    paren_depth -= 1;
+                }
+                _ => {}
+            }
+            k += input[k..].chars().next().map_or(1, char::len_utf8);
+        }
+        let end_paren = end_paren?;
+        let raw_dest = input[dest_start..end_paren].trim();
+        let dest = strip_optional_link_title(raw_dest);
+        (dest, end_paren)
+    };
+
+    if url.is_empty() || url.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    let label = &input[start + 1..close_bracket];
+    Some((label, url, close_paren + 1))
+}
+
+/// Finds the closing `)` after an angle-bracketed link destination (skipping an optional title).
+fn find_link_closing_paren(input: &str, start: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if bytes.get(start) == Some(&b')') {
+        return Some(start);
+    }
+    let quote = match bytes.get(start).copied() {
+        Some(q @ (b'"' | b'\'')) => q,
+        _ => return None,
+    };
+    let mut k = start + 1;
+    while k < bytes.len() {
+        if bytes[k] == quote && !crate::utils::is_escaped_byte(bytes, k) {
+            let mut after = k + 1;
+            while after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                after += 1;
+            }
+            return (bytes.get(after) == Some(&b')')).then_some(after);
+        }
+        k += input[k..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+/// Strips an optional trailing `"title"` or `'title'` separated by ASCII whitespace.
+fn strip_optional_link_title(raw_dest: &str) -> &str {
+    if let Some((idx, _)) = raw_dest.char_indices().find(|(_, c)| c.is_whitespace()) {
+        let rest = raw_dest[idx..].trim();
+        let has_title = (rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2)
+            || (rest.starts_with('\'') && rest.ends_with('\'') && rest.len() >= 2);
+        if has_title {
+            return &raw_dest[..idx];
+        }
+    }
+    raw_dest
+}
+
+/// Classifies a link URL so only safe external schemes (`http`, `https`, `mailto`) are opened.
+fn classify_link_url(url: &str) -> LinkKind {
+    if url.starts_with('#') {
+        return LinkKind::Anchor;
+    }
+    if let Some(colon) = url.find(':') {
+        let prefix = &url[..colon];
+        let is_scheme = !prefix.is_empty()
+            && prefix.as_bytes()[0].is_ascii_alphabetic()
+            && prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+        if is_scheme {
+            let rest = &url[colon + 1..];
+            if (prefix.eq_ignore_ascii_case("http") || prefix.eq_ignore_ascii_case("https"))
+                && rest.starts_with("//")
+            {
+                return LinkKind::Web;
+            }
+            if prefix.eq_ignore_ascii_case("mailto") {
+                return LinkKind::Mailto;
+            }
+            return LinkKind::Other;
+        }
+    }
+    LinkKind::Relative
+}
+
+/// Parses inline `**bold**`, `*italic*`, `` `code` ``, `~~strikethrough~~`, `$math$`, and
+/// `[label](url)` link spans.
 fn parse_inline_spans(input: &str) -> Vec<InlineSpan<'_>> {
     let mut spans = Vec::new();
     let bytes = input.as_bytes();
@@ -580,6 +767,17 @@ fn parse_inline_spans(input: &str) -> Vec<InlineSpan<'_>> {
             flush_plain(&mut spans, input, plain_start, i);
             spans.push(InlineSpan::Math(&input[i + 1..close_idx]));
             i = close_idx + 1;
+            plain_start = i;
+            continue;
+        }
+
+        // Inline link: [label](url) (before emphasis so `*`/`_` inside URLs stay intact).
+        if bytes[i] == b'['
+            && let Some((label, url, next_i)) = parse_markdown_link(input, i)
+        {
+            flush_plain(&mut spans, input, plain_start, i);
+            spans.push(InlineSpan::Link { label, url });
+            i = next_i;
             plain_start = i;
             continue;
         }
@@ -677,8 +875,8 @@ fn render_inline_markdown_styled(
     bold: bool,
 ) {
     let spans = parse_inline_spans(text);
-    // Fast-path: skip recursive `spans_contain_math` scan on lines without `$`.
-    if !text.contains('$') || !spans_contain_math(&spans) {
+    // Fast-path: skip recursive scan on lines without `$` (math) or `[` (links).
+    if (!text.contains('$') && !text.contains('[')) || !spans_contain_interactive(&spans) {
         let mut job = LayoutJob::default();
         append_inline_spans_to_job(&mut job, &spans, style, size, bold, false, false);
         ui.add(egui::Label::new(job).wrap(true));
@@ -691,11 +889,11 @@ fn render_inline_markdown_styled(
     });
 }
 
-fn spans_contain_math(spans: &[InlineSpan<'_>]) -> bool {
+fn spans_contain_interactive(spans: &[InlineSpan<'_>]) -> bool {
     spans.iter().any(|span| match span {
-        InlineSpan::Math(_) => true,
+        InlineSpan::Math(_) | InlineSpan::Link { .. } => true,
         InlineSpan::Bold(s) | InlineSpan::Italic(s) | InlineSpan::Strike(s) => {
-            spans_contain_math(&parse_inline_spans(s))
+            spans_contain_interactive(&parse_inline_spans(s))
         }
         InlineSpan::Plain(_) | InlineSpan::Code(_) => false,
     })
@@ -727,6 +925,196 @@ fn build_inline_text_format(
         fmt.strikethrough = egui::Stroke::new(1.0, style.muted);
     }
     fmt
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_link_label_spans_to_job(
+    job: &mut LayoutJob,
+    spans: &[InlineSpan<'_>],
+    style: &MarkdownStyle,
+    size: f32,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    link_color: egui::Color32,
+) {
+    let prop = egui::FontId::proportional(size);
+    let mono = egui::FontId::monospace((size - 0.5).max(11.0));
+    let underline = egui::Stroke::new(1.0, link_color);
+
+    for span in spans {
+        match span {
+            InlineSpan::Plain(s) => {
+                let mut fmt = egui::TextFormat::simple(prop.clone(), link_color);
+                if bold {
+                    fmt.extra_letter_spacing = 0.15;
+                }
+                if italic {
+                    fmt.italics = true;
+                }
+                if strike {
+                    fmt.strikethrough = egui::Stroke::new(1.0, style.muted);
+                }
+                fmt.underline = underline;
+                job.append(s, 0.0, fmt);
+            }
+            InlineSpan::Bold(s) => {
+                append_link_label_spans_to_job(
+                    job,
+                    &parse_inline_spans(s),
+                    style,
+                    size,
+                    true,
+                    italic,
+                    strike,
+                    link_color,
+                );
+            }
+            InlineSpan::Italic(s) => {
+                append_link_label_spans_to_job(
+                    job,
+                    &parse_inline_spans(s),
+                    style,
+                    size,
+                    bold,
+                    true,
+                    strike,
+                    link_color,
+                );
+            }
+            InlineSpan::Strike(s) => {
+                append_link_label_spans_to_job(
+                    job,
+                    &parse_inline_spans(s),
+                    style,
+                    size,
+                    bold,
+                    italic,
+                    true,
+                    link_color,
+                );
+            }
+            InlineSpan::Code(s) => {
+                let mut fmt = egui::TextFormat::simple(mono.clone(), link_color);
+                fmt.background = style.code_bg;
+                fmt.underline = underline;
+                job.append(s, 0.0, fmt);
+            }
+            InlineSpan::Math(tex) => {
+                let mut fmt = egui::TextFormat::simple(mono.clone(), link_color);
+                fmt.underline = underline;
+                job.append(tex, 0.0, fmt);
+            }
+            InlineSpan::Link { label, url } => {
+                let inner = if label.is_empty() { *url } else { *label };
+                let mut fmt = egui::TextFormat::simple(prop.clone(), link_color);
+                fmt.underline = underline;
+                job.append(inner, 0.0, fmt);
+            }
+        }
+    }
+}
+
+/// Renders one `[label](url)` link with URL styling, hover highlight, hover card, and click-to-open.
+#[allow(clippy::too_many_arguments)]
+fn render_link_span(
+    ui: &mut egui::Ui,
+    label: &str,
+    url: &str,
+    style: &MarkdownStyle,
+    size: f32,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+) {
+    let kind = classify_link_url(url);
+    let openable = matches!(kind, LinkKind::Web | LinkKind::Mailto);
+    let link_color = if openable { style.link } else { style.muted };
+
+    let mut job = LayoutJob::default();
+    if label.is_empty() {
+        let mut fmt = egui::TextFormat::simple(egui::FontId::proportional(size), link_color);
+        fmt.underline = egui::Stroke::new(1.0, link_color);
+        job.append(url, 0.0, fmt);
+    } else {
+        append_link_label_spans_to_job(
+            &mut job,
+            &parse_inline_spans(label),
+            style,
+            size,
+            bold,
+            italic,
+            strike,
+            link_color,
+        );
+    }
+
+    let sense = if openable {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let mut resp = ui.add(egui::Label::new(job).wrap(true).sense(sense));
+    if openable {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if resp.hovered() {
+        let wash = egui::Color32::from_rgba_unmultiplied(
+            link_color.r(),
+            link_color.g(),
+            link_color.b(),
+            24,
+        );
+        ui.painter()
+            .rect_filled(resp.rect.expand2(egui::vec2(1.0, 0.0)), 2.0, wash);
+    }
+
+    let scheme_label = match kind {
+        LinkKind::Web if url.len() >= 5 && url[..5].eq_ignore_ascii_case("https") => "HTTPS",
+        LinkKind::Web => "HTTP",
+        LinkKind::Mailto => "MAILTO",
+        LinkKind::Anchor => "ANCHOR",
+        LinkKind::Relative => "PATH",
+        LinkKind::Other => "LINK",
+    };
+    let hint = match kind {
+        LinkKind::Web => "Click to open in browser",
+        LinkKind::Mailto => "Click to open mail client",
+        LinkKind::Anchor => "Section anchor",
+        LinkKind::Relative => "Relative path (not opened externally)",
+        LinkKind::Other => "Unsupported link scheme",
+    };
+    let badge_col = if openable { style.link } else { style.muted };
+    let url_color = if openable { style.link } else { style.body };
+    let tip_url_size = (style.font_size - 1.0).max(11.0);
+    let tip_hint_size = (style.font_size - 1.5).max(10.5);
+
+    resp = resp.on_hover_ui(|ui| {
+        ui.set_max_width(420.0);
+        ui.horizontal(|ui| {
+            crate::ui::theme::pill_badge(ui, scheme_label, badge_col, true);
+            ui.label(
+                egui::RichText::new(hint)
+                    .size(tip_hint_size)
+                    .color(style.muted),
+            );
+        });
+        ui.add_space(3.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(url)
+                    .size(tip_url_size)
+                    .monospace()
+                    .color(url_color)
+                    .underline(),
+            )
+            .wrap(true),
+        );
+    });
+
+    if openable && resp.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -789,9 +1177,9 @@ fn append_inline_spans_to_job(
                 fmt.background = style.code_bg;
                 job.append(s, 0.0, fmt);
             }
-            // Invariant: callers check `!spans_contain_math(&spans)` before taking this fast path.
-            InlineSpan::Math(_) => {
-                unreachable!("math spans route through render_inline_spans_flow")
+            // Invariant: callers check `!spans_contain_interactive(&spans)` before taking this fast path.
+            InlineSpan::Math(_) | InlineSpan::Link { .. } => {
+                unreachable!("math and link spans route through render_inline_spans_flow")
             }
         }
     }
@@ -875,6 +1263,9 @@ fn render_inline_spans_flow(
             }
             InlineSpan::Math(tex) => {
                 crate::ui::math::render_inline_math(ui, tex, size, style.heading);
+            }
+            InlineSpan::Link { label, url } => {
+                render_link_span(ui, label, url, style, size, bold, italic, strike);
             }
         }
     }
@@ -976,6 +1367,103 @@ fn split_leading_indent(raw: &str) -> (usize, &str) {
         }
     }
     (spaces, &raw[byte_idx..])
+}
+
+/// Strips up to `max_cols` leading indentation columns (tabs count as 4 spaces),
+/// preserving any remaining columns when a tab crosses the boundary.
+fn strip_leading_cols(raw: &str, max_cols: usize) -> Cow<'_, str> {
+    let mut cols = 0usize;
+    let mut byte_idx = 0usize;
+    for ch in raw.chars() {
+        if cols >= max_cols {
+            break;
+        }
+        match ch {
+            ' ' => {
+                cols += 1;
+                byte_idx += 1;
+            }
+            '\t' => {
+                if cols + 4 > max_cols {
+                    let rem = cols + 4 - max_cols;
+                    let mut owned = String::with_capacity(rem + raw.len() - (byte_idx + 1));
+                    for _ in 0..rem {
+                        owned.push(' ');
+                    }
+                    owned.push_str(&raw[byte_idx + 1..]);
+                    return Cow::Owned(owned);
+                }
+                cols += 4;
+                byte_idx += 1;
+            }
+            _ => break,
+        }
+    }
+    Cow::Borrowed(&raw[byte_idx..])
+}
+
+/// Collects indented continuation lines belonging to a list item starting after its header line.
+///
+/// Blank lines are included only when followed by another indented continuation line (so trailing
+/// blank lines stay outside the item). Lines inside an open fenced code block stay attached until
+/// the closing fence. Returns `(dedented_body, next_line_idx)` where `next_line_idx` is the first
+/// line after the item body.
+fn collect_list_item_body(
+    lines: &[&str],
+    start: usize,
+    item_indent: usize,
+) -> (Option<String>, usize) {
+    let mut j = start;
+    let mut body_end = start;
+    let mut in_fence = false;
+    let mut min_indent = usize::MAX;
+
+    while j < lines.len() {
+        let line = lines[j];
+        let trimmed = line.trim();
+
+        if in_fence {
+            j += 1;
+            body_end = j;
+            if trimmed.starts_with("```") {
+                in_fence = false;
+            }
+            continue;
+        }
+
+        if trimmed.is_empty() {
+            j += 1;
+            continue;
+        }
+
+        let (indent, _) = split_leading_indent(line);
+        if indent <= item_indent {
+            break;
+        }
+
+        min_indent = min_indent.min(indent);
+        if trimmed.starts_with("```") {
+            in_fence = true;
+        }
+        j += 1;
+        body_end = j;
+    }
+
+    if body_end <= start {
+        return (None, start);
+    }
+
+    let strip_cols = if min_indent == usize::MAX {
+        0
+    } else {
+        min_indent
+    };
+    let dedented = lines[start..body_end]
+        .iter()
+        .map(|l| strip_leading_cols(l, strip_cols))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (Some(dedented), body_end)
 }
 
 /// Parses an unordered (`-`, `*`, `+`, `•`), task (`- [ ]`/`- [x]`), or ordered (`1.`, `1)`) item
@@ -1096,13 +1584,19 @@ pub fn render_markdown(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle) {
     } else {
         None
     };
-    render_markdown_inner(ui, text, style, 0);
+    render_markdown_inner(ui, text, style, 0, 0);
     if let Some(prev) = prev_sel {
         ui.visuals_mut().selection.bg_fill = prev;
     }
 }
 
-fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, quote_depth: usize) {
+fn render_markdown_inner(
+    ui: &mut egui::Ui,
+    text: &str,
+    style: &MarkdownStyle,
+    quote_depth: usize,
+    list_depth: usize,
+) {
     let lines: Vec<&str> = text.lines().collect();
     let mut i = 0;
 
@@ -1120,10 +1614,11 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
         // Fenced code block: ```lang ... ```
         if let Some(lang) = trimmed.strip_prefix("```") {
             let lang = lang.trim();
+            let (fence_indent, _) = split_leading_indent(raw);
             i += 1;
             let mut code_lines = Vec::new();
             while i < lines.len() && !lines[i].trim_start().starts_with("```") {
-                code_lines.push(lines[i]);
+                code_lines.push(strip_leading_cols(lines[i], fence_indent));
                 i += 1;
             }
             if i < lines.len() {
@@ -1145,7 +1640,11 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                         ui.label(egui::RichText::new(lang).monospace().color(style.muted));
                         ui.add_space(2.0);
                     }
-                    let code = code_lines.join("\n");
+                    let code = code_lines
+                        .iter()
+                        .map(Cow::as_ref)
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(code)
@@ -1318,7 +1817,7 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
                             },
                             ..*style
                         };
-                        render_markdown_inner(ui, &joined, &inner_style, quote_depth + 1);
+                        render_markdown_inner(ui, &joined, &inner_style, quote_depth + 1, 0);
                     } else {
                         render_inline_markdown(ui, &joined, style, style.font_size);
                     }
@@ -1340,42 +1839,33 @@ fn render_markdown_inner(ui: &mut egui::Ui, text: &str, style: &MarkdownStyle, q
             continue;
         }
 
-        // Unordered, ordered, and task lists (preserving nested indentation levels).
-        if parse_list_item(raw).is_some() {
-            let mut indent_stack: Vec<usize> = Vec::new();
-            while i < lines.len()
-                && let Some(item) = parse_list_item(lines[i])
-            {
-                let level = match indent_stack.last().copied() {
-                    None => {
-                        indent_stack.push(item.indent_spaces);
-                        0
-                    }
-                    Some(top) if item.indent_spaces > top => {
-                        indent_stack.push(item.indent_spaces);
-                        indent_stack.len() - 1
-                    }
-                    Some(top) if item.indent_spaces == top => indent_stack.len() - 1,
-                    Some(_) => {
-                        while indent_stack
-                            .last()
-                            .is_some_and(|&ind| ind > item.indent_spaces)
-                        {
-                            indent_stack.pop();
-                        }
-                        if indent_stack.last().copied() != Some(item.indent_spaces) {
-                            indent_stack.push(item.indent_spaces);
-                        }
-                        indent_stack.len().saturating_sub(1)
-                    }
-                };
-                let level = level.min(6);
-                let left_pad = 6.0 + level as f32 * 18.0;
-                render_list_item_row(ui, &item, level, left_pad, style, style.font_size, false);
-                ui.add_space(1.5);
-                i += 1;
+        // Unordered, ordered, and task lists (preserving nested lists and indented continuation blocks).
+        if let Some(item) = parse_list_item(raw) {
+            let level = list_depth.min(MAX_LIST_DEPTH);
+            // Nested list bodies already start inside the parent item's text column.
+            let left_pad = if list_depth == 0 { 6.0 } else { 0.0 };
+            let (body, next_i) = if list_depth < MAX_LIST_DEPTH {
+                collect_list_item_body(&lines, i + 1, item.indent_spaces)
+            } else {
+                (None, i + 1)
+            };
+            render_list_item_row(
+                ui,
+                &item,
+                level,
+                left_pad,
+                style,
+                style.font_size,
+                false,
+                body.as_deref(),
+                quote_depth,
+                (list_depth + 1).min(MAX_LIST_DEPTH),
+            );
+            ui.add_space(1.5);
+            i = next_i;
+            if i >= lines.len() || parse_list_item(lines[i]).is_none() {
+                ui.add_space(2.0);
             }
-            ui.add_space(2.0);
             continue;
         }
 
@@ -1500,6 +1990,7 @@ mod tests {
             border: egui::Color32::GRAY,
             table_header_bg: egui::Color32::DARK_GRAY,
             table_stripe_bg: egui::Color32::BLACK,
+            link: egui::Color32::LIGHT_BLUE,
         };
         let md = "\
 > Outer quote
@@ -1541,7 +2032,9 @@ $$
             parse_inline_spans("Costs $5 and $10."),
             vec![InlineSpan::Plain("Costs $5 and $10.")]
         );
-        assert!(spans_contain_math(&parse_inline_spans("**$FOO_{a/b}$**")));
+        assert!(spans_contain_interactive(&parse_inline_spans(
+            "**$FOO_{a/b}$**"
+        )));
     }
 
     #[test]
@@ -1606,6 +2099,7 @@ $$
             border: egui::Color32::GRAY,
             table_header_bg: egui::Color32::DARK_GRAY,
             table_stripe_bg: egui::Color32::BLACK,
+            link: egui::Color32::LIGHT_BLUE,
         };
         let md = "\
 | Aspect | Notes |
@@ -1647,6 +2141,7 @@ $$
             border: egui::Color32::GRAY,
             table_header_bg: egui::Color32::DARK_GRAY,
             table_stripe_bg: egui::Color32::BLACK,
+            link: egui::Color32::LIGHT_BLUE,
         };
         let md = "\
 The Two Prongs and Why They're Coherent
@@ -1669,5 +2164,241 @@ The Two Prongs and Why They're Coherent
                 });
             });
         }
+    }
+
+    fn test_style() -> MarkdownStyle {
+        MarkdownStyle {
+            font_size: 14.0,
+            body: egui::Color32::WHITE,
+            muted: egui::Color32::GRAY,
+            h1: egui::Color32::WHITE,
+            heading: egui::Color32::WHITE,
+            bold: egui::Color32::WHITE,
+            accent: egui::Color32::from_rgb(0xC8, 0xA2, 0x5A),
+            nested_accent: egui::Color32::GRAY,
+            quote_accent: egui::Color32::from_rgb(0x5B, 0x7D, 0xB8),
+            quote_bg: egui::Color32::BLACK,
+            code_fg: egui::Color32::YELLOW,
+            code_bg: egui::Color32::DARK_GRAY,
+            block_bg: egui::Color32::BLACK,
+            border: egui::Color32::GRAY,
+            table_header_bg: egui::Color32::DARK_GRAY,
+            table_stripe_bg: egui::Color32::BLACK,
+            link: egui::Color32::from_rgb(0x7F, 0xA3, 0xE0),
+        }
+    }
+
+    #[test]
+    fn collects_indented_list_item_blocks_and_preserves_trailing_blank() {
+        let md = "\
+* First item
+    ```rust
+    fn a() {}
+    ```
+
+    > quote inside item
+
+    ```sh
+    echo ok
+    ```
+
+* Second item
+";
+        let lines: Vec<&str> = md.lines().collect();
+        let (body, next_i) = collect_list_item_body(&lines, 1, 0);
+        let body = body.expect("item should collect indented blocks");
+        assert_eq!(
+            body,
+            "```rust\nfn a() {}\n```\n\n> quote inside item\n\n```sh\necho ok\n```"
+        );
+        // Trailing blank line before `* Second item` stays outside the item body.
+        assert_eq!(lines[next_i], "");
+        assert_eq!(lines[next_i + 1], "* Second item");
+
+        // Partial tab strip preserves remaining column indentation.
+        assert_eq!(strip_leading_cols("\tfoo", 2), "  foo");
+        assert_eq!(strip_leading_cols("    bar", 4), "bar");
+
+        // Unindented line inside an open fence stays attached and does not reset min_indent to 0.
+        let fenced_md = "\
+* Item
+    ```sh
+raw line
+    ```
+    > note
+";
+        let fenced_lines: Vec<&str> = fenced_md.lines().collect();
+        let (fenced_body, fenced_next) = collect_list_item_body(&fenced_lines, 1, 0);
+        assert_eq!(fenced_next, fenced_lines.len());
+        assert_eq!(fenced_body.as_deref(), Some("```sh\nraw line\n```\n> note"));
+    }
+
+    #[test]
+    fn renders_list_item_code_and_quote_blocks_indented_under_item() {
+        let ctx = egui::Context::default();
+        let style = test_style();
+        let md = "\
+* Item with blocks
+    ```rust
+    let x = 1;
+    ```
+    > note inside item
+
+```rust
+let top = 2;
+```
+";
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(520.0, 500.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_markdown(ui, md, &style);
+            });
+        });
+
+        let mut accent_bars = Vec::new();
+        let mut quote_bars = Vec::new();
+        for clipped in out.shapes {
+            if let egui::Shape::Rect(r) = clipped.shape
+                && (r.rect.width() - 2.0).abs() < 0.1
+            {
+                if r.fill == style.accent {
+                    accent_bars.push(r.rect.left());
+                } else if r.fill == style.quote_accent {
+                    quote_bars.push(r.rect.left());
+                }
+            }
+        }
+        assert_eq!(
+            accent_bars.len(),
+            2,
+            "expected nested and top-level code bars"
+        );
+        assert_eq!(quote_bars.len(), 1, "expected nested quote bar");
+        // Indented code block and quote bar must sit cleanly inside the item's text column.
+        assert!(
+            accent_bars[0] > accent_bars[1] + 15.0,
+            "nested code bar ({}) should be indented past top-level code bar ({})",
+            accent_bars[0],
+            accent_bars[1]
+        );
+        assert!(
+            (quote_bars[0] - accent_bars[0]).abs() < 1.0,
+            "nested quote bar ({}) should align with nested code bar ({})",
+            quote_bars[0],
+            accent_bars[0]
+        );
+    }
+
+    #[test]
+    fn parses_and_classifies_markdown_links() {
+        let spans = parse_inline_spans(
+            "See [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)), \
+             [**Docs**](https://example.com/a_b*c \"Title\"), \
+             `[code](https://ignored.example)`, \\[esc\\](https://ignored.example), and [](https://bare.example).",
+        );
+        assert_eq!(
+            spans,
+            vec![
+                InlineSpan::Plain("See "),
+                InlineSpan::Link {
+                    label: "Rust",
+                    url: "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                },
+                InlineSpan::Plain(", "),
+                InlineSpan::Link {
+                    label: "**Docs**",
+                    url: "https://example.com/a_b*c",
+                },
+                InlineSpan::Plain(", "),
+                InlineSpan::Code("[code](https://ignored.example)"),
+                InlineSpan::Plain(", \\[esc\\](https://ignored.example), and "),
+                InlineSpan::Link {
+                    label: "",
+                    url: "https://bare.example",
+                },
+                InlineSpan::Plain("."),
+            ]
+        );
+        assert!(spans_contain_interactive(&spans));
+
+        assert_eq!(classify_link_url("https://example.com"), LinkKind::Web);
+        assert_eq!(classify_link_url("HTTP://example.com"), LinkKind::Web);
+        assert_eq!(classify_link_url("mailto:a@b.com"), LinkKind::Mailto);
+        assert_eq!(classify_link_url("#section-1"), LinkKind::Anchor);
+        assert_eq!(classify_link_url("doc/ui/ui.md"), LinkKind::Relative);
+        assert_eq!(classify_link_url("javascript:alert(1)"), LinkKind::Other);
+    }
+
+    #[test]
+    fn clicking_safe_link_opens_url_while_unsafe_link_does_not() {
+        let ctx = egui::Context::default();
+        let style = test_style();
+        let md = "[Open](https://example.com)\n\n[Blocked](javascript:alert(1))";
+
+        let mut link_rects = Vec::new();
+        let frame0 = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_markdown(ui, md, &style);
+            });
+        });
+        for clipped in &frame0.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                let text = t.galley.job.text.as_str();
+                if text == "Open" || text == "Blocked" {
+                    link_rects.push((text.to_string(), clipped.shape.visual_bounding_rect()));
+                }
+            }
+        }
+        assert_eq!(link_rects.len(), 2);
+
+        let click_at = |pos: egui::Pos2| {
+            let mut events_down = egui::RawInput::default();
+            events_down.events.push(egui::Event::PointerMoved(pos));
+            events_down.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let _ = ctx.run(events_down, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_markdown(ui, md, &style);
+                });
+            });
+            let mut events_up = egui::RawInput::default();
+            events_up.events.push(egui::Event::PointerMoved(pos));
+            events_up.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            ctx.run(events_up, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    render_markdown(ui, md, &style);
+                });
+            })
+        };
+
+        let open_pos = link_rects[0].1.center();
+        let open_out = click_at(open_pos);
+        assert_eq!(
+            open_out
+                .platform_output
+                .open_url
+                .as_ref()
+                .map(|u| u.url.as_str()),
+            Some("https://example.com")
+        );
+
+        let blocked_pos = link_rects[1].1.center();
+        let blocked_out = click_at(blocked_pos);
+        assert!(blocked_out.platform_output.open_url.is_none());
     }
 }

@@ -701,6 +701,7 @@ impl UiPalette {
                     border: egui::Color32::from_rgb(0x2C, 0x29, 0x3A),
                     table_header_bg: egui::Color32::from_rgb(0x1D, 0x1B, 0x28),
                     table_stripe_bg: egui::Color32::from_rgb(0x13, 0x12, 0x1B),
+                    link: c.decor_blue_accent,
                 }
             } else {
                 // Calm, low-glare editorial Markdown tokens for **Alabaster Citadel**.
@@ -721,6 +722,7 @@ impl UiPalette {
                     border: c.line_inner_wall,
                     table_header_bg: egui::Color32::from_rgb(0xE6, 0xEF, 0xFA),
                     table_stripe_bg: egui::Color32::from_rgb(0xF7, 0xFA, 0xFE),
+                    link: c.decor_blue_accent,
                 }
             }
         } else {
@@ -741,6 +743,7 @@ impl UiPalette {
                 border: self.assistant_border,
                 table_header_bg: self.subtle_bg,
                 table_stripe_bg: self.subtle_bg.linear_multiply(0.35),
+                link: self.info,
             }
         }
     }
